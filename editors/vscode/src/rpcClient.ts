@@ -98,7 +98,7 @@ export class ViceRpcClient {
   }
 
   public getBackoffRemainingMs(): number {
-    return Math.max(0, this.backoffUntilMs - Date.now());
+    return Math.min(this.backoffMaxMs, Math.max(0, this.backoffUntilMs - Date.now()));
   }
 
   public getConsecutiveCrashes(): number {
@@ -130,6 +130,11 @@ export class ViceRpcClient {
     });
     this.proc = child;
 
+    // Prevent unhandled 'error' events (e.g. EPIPE) when writing to a closing worker stdin.
+    child.stdin.on("error", () => {
+      // Handled per-write via callbacks and worker close/error lifecycle.
+    });
+
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       if (this.proc === child) {
@@ -155,7 +160,8 @@ export class ViceRpcClient {
       this.rejectAll(new Error(`vice serve spawn error: ${err.message}`));
     });
 
-    child.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+    // Wait for 'close' rather than 'exit' so trailing stderr chunks are flushed into stderrTail.
+    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
       if (this.proc !== child) {
         return;
       }
@@ -183,12 +189,14 @@ export class ViceRpcClient {
       return false;
     }
     const child = this.proc;
-    if (!child || !child.stdin.writable) {
+    if (!child || !child.stdin.writable || child.stdin.destroyed) {
       return false;
     }
     try {
       const payload = JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n";
-      child.stdin.write(payload, "utf8");
+      child.stdin.write(payload, "utf8", () => {
+        // Ignore async write errors (e.g. EPIPE) on best-effort notifications.
+      });
       return true;
     } catch {
       return false;
@@ -228,15 +236,23 @@ export class ViceRpcClient {
         }, effectiveTimeout);
       }
       this.pending.set(id, entry);
-      child.stdin.write(payload, "utf8", (err) => {
-        if (err) {
-          this.pending.delete(id);
-          if (entry.timer) {
-            clearTimeout(entry.timer);
+      try {
+        child.stdin.write(payload, "utf8", (err) => {
+          if (err) {
+            this.pending.delete(id);
+            if (entry.timer) {
+              clearTimeout(entry.timer);
+            }
+            reject(err);
           }
-          reject(err);
+        });
+      } catch (err) {
+        this.pending.delete(id);
+        if (entry.timer) {
+          clearTimeout(entry.timer);
         }
-      });
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -245,7 +261,7 @@ export class ViceRpcClient {
     const child = this.proc;
     this.proc = null;
     this.resetBuffer();
-    if (!child || child.exitCode !== null) {
+    if (!child || child.exitCode !== null || child.pid === undefined) {
       this.rejectAll(new Error("ViceRpcClient shut down"));
       return;
     }
@@ -324,6 +340,7 @@ export class ViceRpcClient {
     const child = this.proc;
     this.proc = null;
     this.resetBuffer();
+    this.recordCrash(true);
     if (child) {
       try {
         child.kill();
