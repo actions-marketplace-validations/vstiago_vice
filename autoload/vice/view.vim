@@ -3,6 +3,16 @@
 let s:syncing = 0
 let s:diff_seq = 0
 let s:reg_families = {}
+let s:reg_families_riscv = {}
+let s:reg_families_amdgpu = {}
+
+function! s:register_groups(target, groups) abort
+  for l:grp in a:groups
+    for l:reg in l:grp
+      let a:target[l:reg] = l:grp
+    endfor
+  endfor
+endfunction
 
 function! s:init_reg_families() abort
   if !empty(s:reg_families)
@@ -33,25 +43,176 @@ function! s:init_reg_families() abort
   for l:n in range(0, 31)
     call add(l:groups, ['v' . l:n, 'q' . l:n, 'd' . l:n, 's' . l:n, 'h' . l:n, 'b' . l:n])
   endfor
-  for l:grp in l:groups
-    for l:reg in l:grp
-      let s:reg_families[l:reg] = l:grp
-    endfor
+  " Non-colliding RISC-V and AMDGPU fallback entries (active even without arch detection)
+  call extend(l:groups, [
+        \ ['zero'], ['ra'], ['gp'], ['tp'],
+        \ ['vcc', 'vcc_lo', 'vcc_hi'],
+        \ ['exec', 'exec_lo', 'exec_hi'],
+        \ ['flat_scratch', 'flat_scratch_lo', 'flat_scratch_hi'],
+        \ ['scc'], ['m0'],
+        \ ])
+  for l:n in range(0, 7)
+    call add(l:groups, ['a' . l:n])
   endfor
+  for l:n in range(0, 6)
+    call add(l:groups, ['t' . l:n])
+  endfor
+  for l:n in range(0, 7)
+    call add(l:groups, ['f' . l:n, 'ft' . l:n])
+  endfor
+  for l:n in range(0, 1)
+    call add(l:groups, ['f' . (8 + l:n), 'fs' . l:n])
+  endfor
+  for l:n in range(0, 7)
+    call add(l:groups, ['f' . (10 + l:n), 'fa' . l:n])
+  endfor
+  for l:n in range(2, 11)
+    call add(l:groups, ['f' . (16 + l:n), 'fs' . l:n])
+  endfor
+  for l:n in range(8, 11)
+    call add(l:groups, ['f' . (20 + l:n), 'ft' . l:n])
+  endfor
+  for l:n in range(32, 255)
+    call add(l:groups, ['v' . l:n])
+  endfor
+  for l:n in range(32, 105)
+    call add(l:groups, ['s' . l:n])
+  endfor
+  for l:n in range(0, 15)
+    call add(l:groups, ['ttmp' . l:n])
+  endfor
+  call s:register_groups(s:reg_families, l:groups)
+
+  " Full RISC-V ABI <-> canonical register families (avoids ARM64 xN/wN collisions)
+  let l:rv = [
+        \ ['x0', 'zero'],
+        \ ['x1', 'ra'],
+        \ ['x2', 'sp'],
+        \ ['x3', 'gp'],
+        \ ['x4', 'tp'],
+        \ ['x5', 't0'],
+        \ ['x6', 't1'],
+        \ ['x7', 't2'],
+        \ ['x8', 's0', 'fp'],
+        \ ['x9', 's1'],
+        \ ]
+  for l:n in range(0, 7)
+    call add(l:rv, ['x' . (10 + l:n), 'a' . l:n])
+  endfor
+  for l:n in range(2, 11)
+    call add(l:rv, ['x' . (16 + l:n), 's' . l:n])
+  endfor
+  for l:n in range(3, 6)
+    call add(l:rv, ['x' . (25 + l:n), 't' . l:n])
+  endfor
+  for l:n in range(0, 7)
+    call add(l:rv, ['f' . l:n, 'ft' . l:n])
+  endfor
+  for l:n in range(0, 1)
+    call add(l:rv, ['f' . (8 + l:n), 'fs' . l:n])
+  endfor
+  for l:n in range(0, 7)
+    call add(l:rv, ['f' . (10 + l:n), 'fa' . l:n])
+  endfor
+  for l:n in range(2, 11)
+    call add(l:rv, ['f' . (16 + l:n), 'fs' . l:n])
+  endfor
+  for l:n in range(8, 11)
+    call add(l:rv, ['f' . (20 + l:n), 'ft' . l:n])
+  endfor
+  call s:register_groups(s:reg_families_riscv, l:rv)
+
+  " Full AMDGPU register families (keeps VGPR vN strictly distinct from SGPR sN)
+  let l:amd = [
+        \ ['vcc', 'vcc_lo', 'vcc_hi'],
+        \ ['exec', 'exec_lo', 'exec_hi'],
+        \ ['flat_scratch', 'flat_scratch_lo', 'flat_scratch_hi'],
+        \ ['scc'],
+        \ ['m0'],
+        \ ]
+  for l:n in range(0, 255)
+    call add(l:amd, ['v' . l:n])
+    call add(l:amd, ['a' . l:n])
+  endfor
+  for l:n in range(0, 105)
+    call add(l:amd, ['s' . l:n])
+  endfor
+  for l:n in range(0, 15)
+    call add(l:amd, ['ttmp' . l:n])
+  endfor
+  call s:register_groups(s:reg_families_amdgpu, l:amd)
+endfunction
+
+function! s:detect_reg_arch(bufnr, window_lines) abort
+  let l:pane = vice#core#get_pane_for_buf(a:bufnr)
+  let l:cid = empty(l:pane) ? '' : tolower(get(l:pane, 'compiler_id', ''))
+  let l:target = ''
+  if !empty(l:pane) && type(l:pane.last_result) == v:t_dict
+    let l:comp = get(l:pane.last_result, 'compiler', {})
+    if type(l:comp) == v:t_dict
+      let l:cid = empty(get(l:comp, 'id', '')) ? l:cid : tolower(l:comp.id)
+      let l:target = tolower(get(l:comp, 'target', ''))
+    endif
+  endif
+  if empty(l:target)
+    let l:itarget = getbufvar(a:bufnr, 'vice_inspect_target', '')
+    if type(l:itarget) == v:t_string
+      let l:target = tolower(l:itarget)
+    endif
+  endif
+  if l:cid ==# 'amdgpu' || l:cid ==# 'hip' || l:cid ==# 'rocm' || l:cid ==# 'amdgcn'
+        \ || l:target =~# 'amdgcn\|amdgpu\|gfx\d'
+    return 'amdgpu'
+  endif
+  if l:target =~# 'riscv'
+    return 'riscv'
+  endif
+  for l:ln in a:window_lines
+    if l:ln =~# '\.amdgcn_target\|\.amdhsa_kernel\|\<s_endpgm\>\|\<s_waitcnt\>\|\<s_load_b\|\<s_mov_b\|\<v_fma_\|\<v_add_\|\<v_mov_\|\<v_lshl\|\<global_load_\|\<global_store_\|\<ds_read_\|\<ds_write_\|\<vcc_lo\>\|\<vcc_hi\>\|\<exec_lo\>\|\<exec_hi\>\|\<ttmp\d\+\>'
+      return 'amdgpu'
+    endif
+  endfor
+  for l:ln in a:window_lines
+    if l:ln =~# '\<\(addi\|addiw\|auipc\|jalr\|jal\|lui\|slli\|srli\|srai\|beqz\|bnez\|bgeu\|bltu\|flw\|fsw\|fld\|fsd\|fmv\.\|fadd\.\|fsub\.\|fmul\.\|mv\|zero\|ra\|gp\|tp\|fa[0-7]\|ft[0-9]\|ft1[01]\|fs[0-9]\|fs1[01]\)\>'
+      return 'riscv'
+    endif
+  endfor
+  return ''
 endfunction
 
 function! s:is_func_boundary(line) abort
   if a:line =~# '^define\s'
     return 1
   endif
-  if a:line =~# '^[^ \t].*:\s*$' && a:line !~# '^\(\.L\|LBB\|\$L\|\$LN\)'
+  if a:line =~# '^\s*\([a-zA-Z0-9_.]*\.\)\?func\s\+\(private\s\+\|public\s\+\|nested\s\+\)\?@'
+    return 1
+  endif
+  if a:line =~# '^\s*(func\>'
+    return 1
+  endif
+  if a:line =~# '^\S\+\s\+STEXT\>' || a:line =~# '^\s*TEXT\s\+\S\+(SB)'
+    return 1
+  endif
+  if a:line =~# '^[^ \t].*:\s*\([;#].*\)\?$' && a:line !~# '^\(\.L\|LBB\|\$L\|\$LN\)'
     return 1
   endif
   return 0
 endfunction
 
-function! s:extract_reg_or_ssa_token(line, col1, ft) abort
+function! s:lookup_reg_family(word, arch) abort
+  if a:arch ==# 'amdgpu' && has_key(s:reg_families_amdgpu, a:word)
+    return s:reg_families_amdgpu[a:word]
+  elseif a:arch ==# 'riscv' && has_key(s:reg_families_riscv, a:word)
+    return s:reg_families_riscv[a:word]
+  elseif has_key(s:reg_families, a:word)
+    return s:reg_families[a:word]
+  endif
+  return []
+endfunction
+
+function! s:extract_reg_or_ssa_token(line, col1, ft, ...) abort
   call s:init_reg_families()
+  let l:arch = a:0 > 0 ? a:1 : ''
   if empty(a:line) || a:col1 < 1
     return {}
   endif
@@ -60,7 +221,7 @@ function! s:extract_reg_or_ssa_token(line, col1, ft) abort
     let l:idx = len(a:line) - 1
   endif
 
-  " 1. Check for %token (LLVM SSA %var/%0 OR AT&T x86 register %eax/%rax)
+  " 1. Check for %token (LLVM/MLIR SSA %var/%0 OR AT&T x86 register %eax/%rax)
   if a:line[l:idx] =~# '[%A-Za-z0-9_.$]'
     let l:s = l:idx
     while l:s > 0 && a:line[l:s - 1] =~# '[A-Za-z0-9_.$]'
@@ -76,14 +237,17 @@ function! s:extract_reg_or_ssa_token(line, col1, ft) abort
     let l:tok = strpart(a:line, l:s, l:e - l:s + 1)
     if l:tok =~# '^%[A-Za-z0-9_.$]\+$'
       let l:bare = tolower(strpart(l:tok, 1))
-      if a:ft !=# 'llvm' && has_key(s:reg_families, l:bare)
-        return {'kind': 'reg', 'members': s:reg_families[l:bare]}
+      if a:ft !=# 'llvm' && a:ft !=# 'mlir'
+        let l:members = s:lookup_reg_family(l:bare, l:arch)
+        if !empty(l:members)
+          return {'kind': 'reg', 'members': l:members}
+        endif
       endif
       return {'kind': 'ssa', 'token': l:tok}
     endif
   endif
 
-  " 2. Check for plain register name (Intel x86-64 or ARM64)
+  " 2. Check for plain register name (x86-64, ARM64, RISC-V, AMDGPU)
   if a:line[l:idx] !~# '[A-Za-z0-9_]'
     return {}
   endif
@@ -99,8 +263,9 @@ function! s:extract_reg_or_ssa_token(line, col1, ft) abort
     return {}
   endif
   let l:word = tolower(strpart(a:line, l:s, l:e - l:s + 1))
-  if has_key(s:reg_families, l:word)
-    return {'kind': 'reg', 'members': s:reg_families[l:word]}
+  let l:members = s:lookup_reg_family(l:word, l:arch)
+  if !empty(l:members)
+    return {'kind': 'reg', 'members': l:members}
   endif
   return {}
 endfunction
@@ -124,7 +289,13 @@ function! vice#view#highlight_reg_under_cursor(bufnr) abort
   let l:line = getline('.')
   let l:col1 = col('.')
   let l:ft = getbufvar(a:bufnr, '&filetype', '')
-  let l:tok = s:extract_reg_or_ssa_token(l:line, l:col1, l:ft)
+  let l:total = line('$')
+  let l:min_ln = max([1, l:cur_lnum - 400])
+  let l:max_ln = min([l:total, l:cur_lnum + 400])
+  " Read the ±400-line window once instead of issuing hundreds of getline(ln) calls.
+  let l:window = getline(l:min_ln, l:max_ln)
+  let l:arch = s:detect_reg_arch(a:bufnr, l:window)
+  let l:tok = s:extract_reg_or_ssa_token(l:line, l:col1, l:ft, l:arch)
   if empty(l:tok)
     let l:prev = get(s:reg_hl_cache, a:bufnr, {})
     if get(l:prev, 'key', 'x') ==# '' && get(l:prev, 'tick', -2) == l:tick
@@ -135,19 +306,13 @@ function! vice#view#highlight_reg_under_cursor(bufnr) abort
     return 0
   endif
 
-  let l:tok_key = l:tok.kind . ':' . (l:tok.kind ==# 'ssa' ? l:tok.token : join(l:tok.members, ','))
+  let l:tok_key = l:arch . ':' . l:tok.kind . ':' . (l:tok.kind ==# 'ssa' ? l:tok.token : join(l:tok.members, ','))
   let l:prev = get(s:reg_hl_cache, a:bufnr, {})
   if get(l:prev, 'line', -1) == l:cur_lnum
         \ && get(l:prev, 'key', '') ==# l:tok_key
         \ && get(l:prev, 'tick', -2) == l:tick
     return get(l:prev, 'count', 0)
   endif
-
-  let l:total = line('$')
-  let l:min_ln = max([1, l:cur_lnum - 400])
-  let l:max_ln = min([l:total, l:cur_lnum + 400])
-  " Read the ±400-line window once instead of issuing hundreds of getline(ln) calls.
-  let l:window = getline(l:min_ln, l:max_ln)
 
   let l:start_ln = l:cur_lnum
   while l:start_ln > l:min_ln && !s:is_func_boundary(l:window[l:start_ln - l:min_ln])
@@ -933,6 +1098,14 @@ function! vice#view#on_compile_response(src_bufnr, pane_id, sent_tick, err, res,
   if get(a:res, 'ok', 0)
     let l:text_lines = map(copy(get(a:res, 'lines', [])), 'get(v:val, "text", "")')
     call s:write_scratch_lines(l:pane.dst_bufnr, l:text_lines)
+    let l:res_comp = get(a:res, 'compiler', {})
+    let l:res_cid = type(l:res_comp) == v:t_dict ? get(l:res_comp, 'id', '') : ''
+    if !empty(l:res_cid)
+      let l:want_ft = vice#core#scratch_filetype(l:res_cid, l:pane.src_bufnr)
+      if getbufvar(l:pane.dst_bufnr, '&filetype', '') !=# l:want_ft
+        call setbufvar(l:pane.dst_bufnr, '&filetype', l:want_ft)
+      endif
+    endif
     call vice#compat#clear_reg_highlights(l:pane.dst_bufnr)
     let l:pane.last_result = a:res
     let l:pane.stale = 0
@@ -997,6 +1170,39 @@ function! s:safe_move_win_cursor(winid, bufnr, target_line) abort
   silent! call win_execute(a:winid, 'call cursor(' . l:clamped . ', 1) | silent! normal! zv')
 endfunction
 
+function! s:sync_src_line_to_mirrors(sess, src_line, skip_pane_id) abort
+  let l:line_key = string(a:src_line)
+  for l:pid in vice#view#sorted_pane_ids(a:sess.mirrors)
+    if !empty(a:skip_pane_id) && l:pid ==# a:skip_pane_id
+      continue
+    endif
+    let l:pane = a:sess.mirrors[l:pid]
+    if type(l:pane.last_result) != v:t_dict || !get(l:pane.last_result, 'ok', 0)
+      continue
+    endif
+    let l:s2a = get(get(l:pane.last_result, 'mappings', {}), 'source_to_asm', {})
+    let l:targets = get(l:s2a, l:line_key, [])
+    if !empty(l:targets)
+      let l:tline = s:to_int(l:targets[0], 0)
+      if l:tline >= 1
+        call s:safe_move_win_cursor(bufwinid(l:pane.dst_bufnr), l:pane.dst_bufnr, l:tline)
+      endif
+    endif
+  endfor
+  let l:ibuf = vice#core#get_inspect_buf(a:sess.src_bufnr)
+  if l:ibuf > 0 && bufexists(l:ibuf)
+    let l:imaps = getbufvar(l:ibuf, 'vice_inspect_mappings', {})
+    let l:is2a = type(l:imaps) == v:t_dict ? get(l:imaps, 'source_to_asm', {}) : {}
+    let l:itargets = get(l:is2a, l:line_key, [])
+    if !empty(l:itargets)
+      let l:itline = s:to_int(l:itargets[0], 0)
+      if l:itline >= 1
+        call s:safe_move_win_cursor(bufwinid(l:ibuf), l:ibuf, l:itline)
+      endif
+    endif
+  endif
+endfunction
+
 function! vice#view#on_cursor_moved(bufnr) abort
   if bufnr('%') != a:bufnr
     return
@@ -1018,36 +1224,10 @@ function! vice#view#on_cursor_moved(bufnr) abort
   let s:syncing = 1
   try
     if a:bufnr == l:sess.src_bufnr
-      " Source -> sync all open mirror panes.
-      let l:line_key = string(l:cur_line)
-      for l:pane in values(l:sess.mirrors)
-        if type(l:pane.last_result) != v:t_dict || !get(l:pane.last_result, 'ok', 0)
-          continue
-        endif
-        let l:s2a = get(get(l:pane.last_result, 'mappings', {}), 'source_to_asm', {})
-        let l:targets = get(l:s2a, l:line_key, [])
-        if !empty(l:targets)
-          let l:tline = s:to_int(l:targets[0], 0)
-          if l:tline >= 1
-            let l:winid = bufwinid(l:pane.dst_bufnr)
-            call s:safe_move_win_cursor(l:winid, l:pane.dst_bufnr, l:tline)
-          endif
-        endif
-      endfor
-      let l:ibuf = vice#core#get_inspect_buf(l:sess.src_bufnr)
-      if l:ibuf > 0 && bufexists(l:ibuf)
-        let l:imaps = getbufvar(l:ibuf, 'vice_inspect_mappings', {})
-        let l:is2a = type(l:imaps) == v:t_dict ? get(l:imaps, 'source_to_asm', {}) : {}
-        let l:itargets = get(l:is2a, l:line_key, [])
-        if !empty(l:itargets)
-          let l:itline = s:to_int(l:itargets[0], 0)
-          if l:itline >= 1
-            call s:safe_move_win_cursor(bufwinid(l:ibuf), l:ibuf, l:itline)
-          endif
-        endif
-      endif
+      " Source -> sync all open mirror panes and inspect buffer.
+      call s:sync_src_line_to_mirrors(l:sess, l:cur_line, '')
     else
-      " Mirror -> sync back to primary source buffer (only when file_id == 0).
+      " Mirror A -> sync back to primary source buffer and sibling mirror panes (only when file_id == 0).
       let l:pane = vice#core#get_pane_for_buf(a:bufnr)
       if empty(l:pane) || type(l:pane.last_result) != v:t_dict || !get(l:pane.last_result, 'ok', 0)
         return
@@ -1059,6 +1239,7 @@ function! vice#view#on_cursor_moved(bufnr) abort
         if l:src_line >= 1
           let l:src_winid = bufwinid(l:sess.src_bufnr)
           call s:safe_move_win_cursor(l:src_winid, l:sess.src_bufnr, l:src_line)
+          call s:sync_src_line_to_mirrors(l:sess, l:src_line, l:pane.pane_id)
         endif
       endif
     endif
@@ -1260,10 +1441,14 @@ function! vice#view#foldexpr(lnum) abort
 endfunction
 
 function! vice#view#explain_opcode(query) abort
+  let l:cur_buf = bufnr('%')
+  let l:cur_line = line('.')
+  if empty(a:query) && vice#compat#focus_hover(l:cur_buf, l:cur_line)
+    return 1
+  endif
   if !vice#rpc#ensure_started()
     return 0
   endif
-  let l:cur_buf = bufnr('%')
   let l:pane = vice#core#get_pane_for_buf(l:cur_buf)
   let l:comp_id = empty(l:pane) ? '' : get(l:pane, 'compiler_id', '')
   let l:target = ''
@@ -1296,10 +1481,14 @@ function! vice#view#explain_opcode(query) abort
   if !empty(l:target)
     let l:params.target = l:target
   endif
-  return vice#rpc#request('explain_opcode', l:params, function('s:on_explain_response'))
+  return vice#rpc#request(
+        \ 'explain_opcode',
+        \ l:params,
+        \ {err, res -> s:on_explain_response(l:cur_buf, l:cur_line, err, res)}
+        \ )
 endfunction
 
-function! s:on_explain_response(err, res) abort
+function! s:on_explain_response(origin_buf, origin_line, err, res) abort
   if type(a:err) == v:t_dict
     call vice#compat#notify('Explain failed: ' . get(a:err, 'message', ''), 'error')
     return
@@ -1311,7 +1500,7 @@ function! s:on_explain_response(err, res) abort
     return
   endif
   let l:lines = get(a:res, 'lines', [])
-  call vice#compat#show_hover(l:lines)
+  call vice#compat#show_hover(l:lines, a:origin_buf, a:origin_line)
 endfunction
 
 function! s:extract_jump_target(line_text, cword) abort
@@ -1575,7 +1764,8 @@ function! vice#view#render_source_heat(sess) abort
   if !empty(l:cur_pane) && l:cur_pane.src_bufnr == a:sess.src_bufnr && type(l:cur_pane.last_result) == v:t_dict && get(l:cur_pane.last_result, 'ok', 0)
     let l:pane = l:cur_pane
   else
-    for l:p in values(a:sess.mirrors)
+    for l:pid in vice#view#sorted_pane_ids(a:sess.mirrors)
+      let l:p = a:sess.mirrors[l:pid]
       if type(l:p.last_result) == v:t_dict && get(l:p.last_result, 'ok', 0)
         let l:pane = l:p
         break
@@ -1583,9 +1773,11 @@ function! vice#view#render_source_heat(sess) abort
     endfor
   endif
   if empty(l:pane)
+    let a:sess.source_cost_pane_id = ''
     call s:clear_source_cost_state(a:sess)
     return 0
   endif
+  let a:sess.source_cost_pane_id = l:pane.pane_id
   let l:src = a:sess.src_bufnr
   let l:params = {'pane_id': l:pane.pane_id, 'file_id': 0}
   return vice#rpc#request(
