@@ -75,7 +75,7 @@ git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
 
 | Command | Description |
 |---|---|
-| `:ViceOpen [compiler] [flags...]` | Open a synchronized output pane (auto-routes C/C++, CUDA, MLIR, Python, SQL, Java, Rust, Go, Zig; e.g. `:ViceOpen clang -O2`, `:ViceOpen cuda-ptx`, `:ViceOpen llvm-mca`, `:ViceOpen python-dis -O1`). |
+| `:ViceOpen [compiler] [flags...]` | Open a synchronized output pane across 28 built-in adapters (auto-routes 20 primary compilers/languages; 8 auxiliary views such as `llvm-ir`, `llvm-mca`, `cuda-sass`, `wasm`, `objdump`, `preprocess`, `python-ast`, `haskell-core` are selected explicitly). |
 | `:ViceCompare [A] vs [B]` | Open two synchronized mirrors side-by-side (filetype-aware defaults: `-O0 vs -O3` for C/C++, `-O0 vs -O1` for Python, `opt-level=0 vs 3` for Rust, `/Od vs /O2` for MSVC; try `:ViceCompare clang -O2 vs llvm-ir -O1`). |
 | `:ViceFlags [flags...]` | Update compiler flags on the current pane/session and recompile immediately. |
 | `:ViceRemarks [missed\|passed\|analysis\|all\|off]` | Show structured optimization remarks (Clang optimization records/`-Rpass*`, GCC `-fopt-info`, rustc `-C remark`) as end-of-line virtual text (`ViceRemarkMissed/Passed/Analysis`; signs + echo on Vim 8.2), a `'vice remarks'` quickfix list, and `]r`/`[r` jumps. No argument toggles `off` ↔ `g:vice_remarks_default`; a pass filter (literal or fnmatch glob, e.g. `loop-vectorize`) filters. |
@@ -86,7 +86,7 @@ git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
 | `:ViceToggleJumps` | Toggle Unicode CFG jump-arrow lanes in assembly scratch panes (x86-64, ARM64, PTX, RISC-V). |
 | `:ViceMcaHeatmap` | Toggle inline per-instruction `llvm-mca` latency/RThroughput badges (`[3c · 1.0 RT]`) and 3-tier heat highlights. |
 | `:ViceSourceHeat` | Toggle source-side cost heatmap (`[N insns · Bc · Kc]` EOL badges, gutter/line heat, and buffer totals in `b:vice_status`). |
-| `:ViceMatrix [--preset NAME] [--discover] [--include-mca] [compilers/flags...]` | Compile the buffer across multiple compilers/versions in parallel with best/worst highlights and `<CR>` jump-to-mirror. |
+| `:ViceMatrix [--preset NAME] [--discover] [--include-mca\|--mca] [compilers/flags...]` | Compile the buffer across multiple compilers/versions in parallel with best/worst highlights and `<CR>` jump-to-mirror. |
 | `:ViceShowInlined` (`gD`) | Toggle `// inlined from <file>:<line>` virtual-text annotations; press `gD` to jump directly to the inlined header line. |
 | `:ViceInspectBin {file} [symbol]` | List defined symbols in a compiled binary (`.o`/`.so`/ELF/Mach-O/PE) and press `<CR>` to disassemble with DWARF/PDB source mapping. |
 | `:ViceProfile [file\|off\|clear] [symbol]` | Read-only hot-line heat & hotspot quickfix overlay from `perf script`, `perf annotate`, or CSV (never runs `perf record`). Pass `off` or `clear` (or no args) to remove. |
@@ -96,7 +96,7 @@ git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
 | `:ViceToggleSyntax` | Flip active mirror(s) between Intel and AT&T syntax and recompile immediately. |
 | `:ViceToggleDemangle` | Toggle symbol demangling on active mirror(s) and recompile immediately. |
 | `:ViceToggleMetrics` | Toggle inline per-source-line instruction-count virtual text (`[N insns]`). |
-| `:[range]ViceContext[!] [markdown\|json]` | Copy selected source + exact mapped assembly/IR + flags to clipboard (`+`) and unnamed register (`"`); add `!` to open in a `vice://context` buffer. |
+| `:[range]ViceContext[!] [markdown\|md\|json]` | Copy selected source + exact mapped assembly/IR + flags to clipboard (`+`) and unnamed register (`"`); add `!` to open in a `vice://context` buffer. |
 | `:ViceCompilers` | List detected built-in and user-configured compilers. |
 | `:ViceTrust [path]` | Trust a project `.vice.toml` or `compile_commands.json` by canonical path + SHA-256 hash. |
 | `:ViceCheckHealth` | Check Python 3.11+ engine discovery and compiler availability (Vim; Neovim also supports `:checkhealth vice`). |
@@ -182,7 +182,7 @@ vice compile path/to/file.cpp --compiler clang --args "-O2" --format json --pret
 # Inspect LLVM IR from the CLI
 vice compile path/to/file.cpp --compiler llvm-ir --args "-O1" --format text
 
-# Explain any x86-64, ARM64, PTX, RISC-V, Python, JVM, or WebAssembly opcode offline
+# Explain any x86-64, ARM64, RISC-V, PTX, AMDGPU, SPIR-V, Python, JVM, or WebAssembly opcode offline
 vice explain cmovg
 vice explain mma.sync --arch ptx
 
