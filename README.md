@@ -6,6 +6,106 @@ No web APIs, no uploading private code, no embedded `+python3` build headaches, 
 
 ---
 
+## Requirements
+
+- **Editor**: Vim 8.2+ / 9+ or Neovim 0.10+
+- **Python**: Python 3.11+ on `PATH` (no external Python packages required)
+- **Compiler**: `clang`/`clang++` and/or `gcc`/`g++` (or any custom compiler configured in `compilers.toml`)
+
+---
+
+## Installation
+
+### Neovim (`lazy.nvim`)
+```lua
+{
+  "vstiago/vice",
+  config = function()
+    require("vice").setup({
+      default_compiler = "auto",
+      syntax = "intel", -- automatically gated to x86/x86-64 targets
+      debounce_ms = 400,
+      keymaps = {
+        open = "<leader>vo",
+        compare = "<leader>vd",
+        close = "<leader>vc",
+        toggle_highlight = "<leader>vh",
+        context = "<leader>vx",
+      },
+    })
+  end,
+}
+```
+
+### Vim (`vim-plug`)
+```vim
+Plug 'vstiago/vice'
+
+" Optional configuration & <Plug> mappings:
+let g:vice_default_compiler = 'auto'
+let g:vice_debounce_ms = 400
+
+nmap <leader>vo <Plug>(ViceOpen)
+nmap <leader>vd <Plug>(ViceCompare)
+nmap <leader>vc <Plug>(ViceClose)
+nmap <leader>vh <Plug>(ViceToggleHighlight)
+nmap <leader>vx <Plug>(ViceContext)
+xmap <leader>vx <Plug>(ViceContext)
+```
+
+### Native Vim / Neovim Packages
+```bash
+git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
+```
+
+`doc/tags` is gitignored, so generate local help tags once after cloning (or updating) so `:help vice` works:
+```vim
+:helptags ~/.vim/pack/plugins/start/vice/doc
+" Or for all installed packages:
+:helptags ALL
+```
+
+### Verify your setup
+- **Neovim**: `:checkhealth vice`
+- **Vim**: `:ViceCheckHealth`
+
+---
+
+## Quickstart Commands
+
+| Command | Description |
+|---|---|
+| `:ViceOpen [compiler] [flags...]` | Open a synchronized output pane (auto-routes C/C++, CUDA, MLIR, Python, SQL, Java, Rust, Go, Zig; e.g. `:ViceOpen clang -O2`, `:ViceOpen cuda-ptx`, `:ViceOpen llvm-mca`, `:ViceOpen python-dis -O1`). |
+| `:ViceCompare [A] vs [B]` | Open two synchronized mirrors side-by-side (filetype-aware defaults: `-O0 vs -O3` for C/C++, `-O0 vs -O1` for Python, `opt-level=0 vs 3` for Rust, `/Od vs /O2` for MSVC; try `:ViceCompare clang -O2 vs llvm-ir -O1`). |
+| `:ViceFlags [flags...]` | Update compiler flags on the current pane/session and recompile immediately. |
+| `:ViceRemarks [missed\|passed\|analysis\|all\|off]` | Show structured optimization remarks (Clang optimization records/`-Rpass*`, GCC `-fopt-info`, rustc `-C remark`) as end-of-line virtual text (`ViceRemarkMissed/Passed/Analysis`; signs + echo on Vim 8.2), a `'vice remarks'` quickfix list, and `]r`/`[r` jumps. No argument toggles `off` ↔ `g:vice_remarks_default`; a pass filter (literal or fnmatch glob, e.g. `loop-vectorize`) filters. |
+| `:ViceExplain [mnemonic]` (`K`) | Show offline opcode documentation (**326 opcodes across 9 ISAs**: x86-64, ARM64, RISC-V, CUDA PTX, AMDGPU, SPIR-V, Python, JVM, WebAssembly) in a floating window / popup. |
+| `:ViceSnapshot[!] [label\|clear\|git [ref]]` | Pin the current compiled output — or any Git revision (`:ViceSnapshot git main`, `HEAD~1`) — as a refactor baseline; live recompiles show instruction deltas (`[snap: -4 insns]`) and `+`/`-`/`~` gutter diff cues. |
+| `:VicePasses[!] [flags...]` | Open the interactive LLVM (`-mllvm -print-after-all`) or MLIR (`mlir-opt --mlir-print-ir-after-all`) optimization pass pipeline explorer with per-pass IR diffs; add `!` to include unchanged no-op passes. |
+| `:VicePreprocess [flags...]` | Expand C/C++ macros and `#include`s (`-E`) in a live synchronized pane with system-header collapsing. |
+| `:ViceToggleJumps` | Toggle Unicode CFG jump-arrow lanes in assembly scratch panes (x86-64, ARM64, PTX, RISC-V). |
+| `:ViceMcaHeatmap` | Toggle inline per-instruction `llvm-mca` latency/RThroughput badges (`[3c · 1.0 RT]`) and 3-tier heat highlights. |
+| `:ViceSourceHeat` | Toggle source-side cost heatmap (`[N insns · Bc · Kc]` EOL badges, gutter/line heat, and buffer totals in `b:vice_status`). |
+| `:ViceMatrix [--preset NAME] [--discover] [--include-mca] [compilers/flags...]` | Compile the buffer across multiple compilers/versions in parallel with best/worst highlights and `<CR>` jump-to-mirror. |
+| `:ViceShowInlined` (`gD`) | Toggle `// inlined from <file>:<line>` virtual-text annotations; press `gD` to jump directly to the inlined header line. |
+| `:ViceInspectBin {file} [symbol]` | List defined symbols in a compiled binary (`.o`/`.so`/ELF/Mach-O/PE) and press `<CR>` to disassemble with DWARF/PDB source mapping. |
+| `:ViceProfile [file\|off\|clear] [symbol]` | Read-only hot-line heat & hotspot quickfix overlay from `perf script`, `perf annotate`, or CSV (never runs `perf record`). Pass `off` or `clear` (or no args) to remove. |
+| `:ViceSize {binary}` | Foldable `Section -> Namespace -> Symbol` binary size tree; press `<CR>` on any symbol to disassemble via `:ViceInspectBin`. |
+| `:ViceToggleHighlight` | Toggle color-coded source↔output line highlights (light & dark theme aware). |
+| `:ViceToggleRegHighlight` | Toggle live register-family (`eax`↔`rax`, `w0`↔`x0`) and LLVM SSA (`%val`) def-use highlighting under the cursor. |
+| `:ViceToggleSyntax` | Flip active mirror(s) between Intel and AT&T syntax and recompile immediately. |
+| `:ViceToggleDemangle` | Toggle symbol demangling on active mirror(s) and recompile immediately. |
+| `:ViceToggleMetrics` | Toggle inline per-source-line instruction-count virtual text (`[N insns]`). |
+| `:[range]ViceContext[!] [markdown\|json]` | Copy selected source + exact mapped assembly/IR + flags to clipboard (`+`) and unnamed register (`"`); add `!` to open in a `vice://context` buffer. |
+| `:ViceCompilers` | List detected built-in and user-configured compilers. |
+| `:ViceTrust [path]` | Trust a project `.vice.toml` or `compile_commands.json` by canonical path + SHA-256 hash. |
+| `:ViceCheckHealth` | Check Python 3.11+ engine discovery and compiler availability (Vim; Neovim also supports `:checkhealth vice`). |
+| `:ViceClose` | Close the current mirror (or all mirrors for the current source buffer). |
+
+See `:help vice` ([doc/vice.txt](doc/vice.txt)) or browse the searchable [online HTML documentation](https://vstiago.github.io/vice/docs.html).
+
+---
+
 ## See It in Action
 
 ### Live Compilation & Bidirectional Source↔Assembly Sync
@@ -67,100 +167,7 @@ Run `M-x vice-open` inside Emacs 27.1+ for zero-external-dep NDJSON JSON-RPC 2.0
 - **Interactive assembly UX & deep codegen workflows**: Press `K` (`:ViceExplain`) on any **x86-64, ARM64, RISC-V, CUDA PTX, AMDGPU, SPIR-V, Python, JVM, or WebAssembly** instruction for an offline opcode explanation (**326 opcodes across 9 ISAs**, lazy-loaded from packaged `data/opcodes.json`); visualize branch structure with `:ViceToggleJumps` Unicode CFG jump arrows; spot bottlenecks inline with `:ViceMcaHeatmap` per-instruction latency/RThroughput badges, source-side `:ViceSourceHeat` cost heatmaps, and read-only `:ViceProfile` overlays (`perf script`, `perf annotate`, CSV); compare multiple compilers and versions in parallel with `:ViceMatrix`; inspect inlined header callsites with `:ViceShowInlined` and jump to them via `gD`; highlight register-family and LLVM SSA `%value` def-use under the cursor; pin a live or Git baseline (`:ViceSnapshot` / `:ViceSnapshot git [ref]`) to watch instruction deltas (`[snap: -4 insns]`) and `+`/`-`/`~` diff cues; step through LLVM or MLIR optimization passes interactively with `:VicePasses`; inspect compiled `.o`/`.so`/ELF/Mach-O/PE binaries with DWARF/PDB source mapping (`:ViceInspectBin`), foldable size trees (`:ViceSize`), and debugger PC highlights (`nvim-dap` / `:Termdebug`); jump to branch/call targets with `gd`/`<CR>`; fold functions with `za`/`zM`/`zR`; toggle inline instruction counts (`[3 insns]`) with `:ViceToggleMetrics`; and show Clang/GCC/rustc optimization remarks (missed/passed/analysis) as inline virtual text with a quickfix list and `]r`/`[r` navigation via `:ViceRemarks`.
 - **Multi-pane comparisons with semantic diff cues**: Open synchronized mirrors (`:ViceCompare clang -O0 vs clang -O3`, or `:ViceCompare clang -O2 vs llvm-ir -O1`) with color-coded source↔output highlighting, **label-normalized semantic diff signs** (`+`/`-`/`~`, ignoring synthetic `.LBB0_1` vs `.L3` label differences), bidirectional cursor sync, and dimmed `[STALE]` retention on transient syntax errors.
 - **Extensible by design**: Add any local compiler declaratively via user-owned `compilers.toml` (`gas`, `llvm-ir`, or `passthrough` parsers), or ship third-party Python adapters via the `vice.compilers` entry-point group (see [`docs/WRITING_A_PLUGIN.md`](docs/WRITING_A_PLUGIN.md), [`examples/vice-ml-plugin/`](examples/vice-ml-plugin/), and trust-gated [`examples/vice-jit-plugin/`](examples/vice-jit-plugin/)).
-- **AI-friendly & CI-ready**: Export selected source + exact mapped assembly/IR + flags via `:ViceContext`, gate PRs with the reusable composite GitHub Action (`action.yml`, `.vice-ci.toml`, `vice ci-check`), run CI codegen regression checks with `vice diff baseline.cpp candidate.cpp --fail-on-regression 5 --format markdown` or `vice diff --git HEAD~1 file.cpp`, gate binary size growth with `vice size base.elf --diff head.elf --fail-on-growth 5`, inspect binaries and profiles with `vice inspect` / `vice profile`, script structured Schema v1 JSON with `vice compile --format json`, or connect MCP-compatible AI agents directly via the zero-dependency **`vice mcp` v3** server (**9 tools**: `compile_code`, `compare_compilers`, `compare_implementations`, `analyze_performance`, `explain_opcode`, `list_compilers`, `inspect_binary`, `profile_hotspots`, `binary_size`).
-
----
-
-## Requirements
-
-- **Editor**: Vim 8.2+ / 9+ or Neovim 0.10+
-- **Python**: Python 3.11+ on `PATH` (no external Python packages required)
-- **Compiler**: `clang`/`clang++` and/or `gcc`/`g++` (or any custom compiler configured in `compilers.toml`)
-
----
-
-## Installation
-
-### Neovim (`lazy.nvim`)
-```lua
-{
-  "vstiago/vice",
-  config = function()
-    require("vice").setup({
-      default_compiler = "auto",
-      syntax = "intel", -- automatically gated to x86/x86-64 targets
-      debounce_ms = 400,
-      keymaps = {
-        open = "<leader>vo",
-        compare = "<leader>vd",
-        close = "<leader>vc",
-        toggle_highlight = "<leader>vh",
-        context = "<leader>vx",
-      },
-    })
-  end,
-}
-```
-
-### Vim (`vim-plug`)
-```vim
-Plug 'vstiago/vice'
-
-" Optional configuration & <Plug> mappings:
-let g:vice_default_compiler = 'auto'
-let g:vice_debounce_ms = 400
-
-nmap <leader>vo <Plug>(ViceOpen)
-nmap <leader>vd <Plug>(ViceCompare)
-nmap <leader>vc <Plug>(ViceClose)
-nmap <leader>vh <Plug>(ViceToggleHighlight)
-nmap <leader>vx <Plug>(ViceContext)
-xmap <leader>vx <Plug>(ViceContext)
-```
-
-### Native Vim / Neovim Packages
-```bash
-git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
-```
-
-### Verify your setup
-- **Neovim**: `:checkhealth vice`
-- **Vim**: `:ViceCheckHealth`
-
----
-
-## Quickstart Commands
-
-| Command | Description |
-|---|---|
-| `:ViceOpen [compiler] [flags...]` | Open a synchronized output pane (auto-routes C/C++, CUDA, MLIR, Python, SQL, Java, Rust, Go, Zig; e.g. `:ViceOpen clang -O2`, `:ViceOpen cuda-ptx`, `:ViceOpen llvm-mca`, `:ViceOpen python-dis -O1`). |
-| `:ViceCompare [A] vs [B]` | Open two synchronized mirrors side-by-side (filetype-aware defaults: `-O0 vs -O3` for C/C++, `-O0 vs -O1` for Python, `opt-level=0 vs 3` for Rust, `/Od vs /O2` for MSVC; try `:ViceCompare clang -O2 vs llvm-ir -O1`). |
-| `:ViceFlags [flags...]` | Update compiler flags on the current pane/session and recompile immediately. |
-| `:ViceRemarks [missed\|passed\|analysis\|all\|off]` | Show structured optimization remarks (Clang optimization records/`-Rpass*`, GCC `-fopt-info`, rustc `-C remark`) as end-of-line virtual text (`ViceRemarkMissed/Passed/Analysis`; signs + echo on Vim 8.2), a `'vice remarks'` quickfix list, and `]r`/`[r` jumps. No argument toggles `off` ↔ `g:vice_remarks_default`; a pass filter (literal or fnmatch glob, e.g. `loop-vectorize`) filters. |
-| `:ViceExplain [mnemonic]` (`K`) | Show offline opcode documentation (**326 opcodes across 9 ISAs**: x86-64, ARM64, RISC-V, CUDA PTX, AMDGPU, SPIR-V, Python, JVM, WebAssembly) in a floating window / popup. |
-| `:ViceSnapshot[!] [label\|clear\|git [ref]]` | Pin the current compiled output — or any Git revision (`:ViceSnapshot git main`, `HEAD~1`) — as a refactor baseline; live recompiles show instruction deltas (`[snap: -4 insns]`) and `+`/`-`/`~` gutter diff cues. |
-| `:VicePasses[!] [flags...]` | Open the interactive LLVM (`-mllvm -print-after-all`) or MLIR (`mlir-opt --mlir-print-ir-after-all`) optimization pass pipeline explorer with per-pass IR diffs; add `!` to include unchanged no-op passes. |
-| `:VicePreprocess [flags...]` | Expand C/C++ macros and `#include`s (`-E`) in a live synchronized pane with system-header collapsing. |
-| `:ViceToggleJumps` | Toggle Unicode CFG jump-arrow lanes in assembly scratch panes (x86-64, ARM64, PTX, RISC-V). |
-| `:ViceMcaHeatmap` | Toggle inline per-instruction `llvm-mca` latency/RThroughput badges (`[3c · 1.0 RT]`) and 3-tier heat highlights. |
-| `:ViceSourceHeat` | Toggle source-side cost heatmap (`[N insns · Bc · Kc]` EOL badges, gutter/line heat, and buffer totals in `b:vice_status`). |
-| `:ViceMatrix [compilers/flags...]` | Compile the buffer across multiple compilers/versions in parallel with best/worst highlights and `<CR>` jump-to-mirror. |
-| `:ViceShowInlined` (`gD`) | Toggle `// inlined from <file>:<line>` virtual-text annotations; press `gD` to jump directly to the inlined header line. |
-| `:ViceInspectBin {file} [symbol]` | List defined symbols in a compiled binary (`.o`/`.so`/ELF/Mach-O/PE) and press `<CR>` to disassemble with DWARF/PDB source mapping. |
-| `:ViceProfile [file] [symbol]` | Read-only hot-line heat & hotspot quickfix overlay from `perf script`, `perf annotate`, or CSV (never runs `perf record`). |
-| `:ViceSize {binary}` | Foldable `Section -> Namespace -> Symbol` binary size tree; press `<CR>` on any symbol to disassemble via `:ViceInspectBin`. |
-| `:ViceToggleHighlight` | Toggle color-coded source↔output line highlights (light & dark theme aware). |
-| `:ViceToggleRegHighlight` | Toggle live register-family (`eax`↔`rax`, `w0`↔`x0`) and LLVM SSA (`%val`) def-use highlighting under the cursor. |
-| `:ViceToggleSyntax` | Flip active mirror(s) between Intel and AT&T syntax and recompile immediately. |
-| `:ViceToggleDemangle` | Toggle symbol demangling on active mirror(s) and recompile immediately. |
-| `:ViceToggleMetrics` | Toggle inline per-source-line instruction-count virtual text (`[N insns]`). |
-| `:[range]ViceContext[!] [markdown\|json]` | Copy selected source + exact mapped assembly/IR + flags to clipboard (`+`) and unnamed register (`"`); add `!` to open in a `vice://context` buffer. |
-| `:ViceCompilers` | List detected built-in and user-configured compilers. |
-| `:ViceTrust [path]` | Trust a project `.vice.toml` or `compile_commands.json` by canonical path + SHA-256 hash. |
-| `:ViceCheckHealth` | Check Python 3.11+ engine discovery and compiler availability (Vim; Neovim also supports `:checkhealth vice`). |
-| `:ViceClose` | Close the current mirror (or all mirrors for the current source buffer). |
-
-See `:help vice` ([doc/vice.txt](doc/vice.txt)) or browse the searchable [online HTML documentation](https://vstiago.github.io/vice/docs.html).
+- **AI-friendly & CI-ready**: Export selected source + exact mapped assembly/IR + flags via `:ViceContext`, use **14 CLI subcommands** (`compile`, `diff`, `ci-check`, `cost`, `matrix`, `passes`, `inspect`, `profile`, `size`, `explain`, `list-compilers`, `trust`, `serve`, `mcp`), gate PRs with the reusable composite GitHub Action (`action.yml`, `.vice-ci.toml`, `vice ci-check`), run CI codegen regression checks with `vice diff baseline.cpp candidate.cpp --fail-on-regression 5 --format markdown` or `vice diff --git HEAD~1 file.cpp`, gate binary size growth with `vice size base.elf --diff head.elf --fail-on-growth 5`, inspect binaries and profiles with `vice inspect` / `vice profile`, script structured Schema v1 JSON with `vice compile --format json`, or connect MCP-compatible AI agents directly via the zero-dependency **`vice mcp` v3** server (**11 tools**: `compile_code`, `compare_compilers`, `compare_implementations`, `analyze_performance`, `opt_pipeline`, `source_cost`, `explain_opcode`, `inspect_binary`, `profile_hotspots`, `binary_size`, `list_compilers`; 24 built-in adapters allowed in untrusted MCP, 4 excluded: `preprocess`, `haskell`, `haskell-core`, `nim`).
 
 ---
 
@@ -219,9 +226,9 @@ Point any MCP-compatible AI client (Claude Code, Cursor, Antigravity, etc.) at `
   }
 }
 ```
-Exposes 9 tools: `compile_code`, `compare_compilers`, `compare_implementations`, `analyze_performance`, `explain_opcode`, `inspect_binary`, `profile_hotspots`, `binary_size`, and `list_compilers`.
+Exposes **11 tools**: `compile_code`, `compare_compilers`, `compare_implementations`, `analyze_performance`, `opt_pipeline`, `source_cost`, `explain_opcode`, `inspect_binary`, `profile_hotspots`, `binary_size`, and `list_compilers`. Responses use compact JSON and return actionable `isError: true` hints on policy, flag, adapter, or path rejections.
 
-MCP compiler flags pass through a per-compiler **allowlist** (unknown flags are rejected), `source_path`, `inspect_binary`, `profile_hotspots`, and `binary_size` paths must stay inside `--workspace-root` (default: the current directory; symlinks are refused for profile, size, and sibling `.pdb` files), and custom `compilers.toml` compilers accept MCP flags only when they declare `mcp_allowed_args = ["-O2", "-march=*"]`. See [SECURITY.md](SECURITY.md).
+In untrusted MCP mode, **24 built-in adapters** are allowed (`clang`, `gcc`, `llvm-ir`, `llvm-mca`, `objdump`, `wasm`, `rustc`, `msvc`, `zig`, `go`, `python-dis`, `python-ast`, `java`, `sqlite`, `cuda-ptx`, `cuda-sass`, `mlir`, `node-v8`, `luajit`, `amdgpu`, `spirv`, `swift`, `ocaml`, `odin`) and **4 are excluded** (`preprocess`, `haskell`, `haskell-core`, `nim`). MCP compiler flags pass through a per-compiler **allowlist** (unknown flags are rejected), `source_path`, `inspect_binary`, `profile_hotspots`, and `binary_size` paths must stay inside `--workspace-root` (default: the current directory; symlinks are refused for profile, size, and sibling `.pdb` files), and custom `compilers.toml` compilers accept MCP flags only when they declare `mcp_allowed_args = ["-O2", "-march=*"]`. See [SECURITY.md](SECURITY.md).
 
 ### GitHub Action (`.vice-ci.toml` PR Guard)
 Gate codegen and binary-size regressions directly on pull requests with a sticky Markdown comment:
