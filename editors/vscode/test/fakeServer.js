@@ -25,16 +25,72 @@ function fakeCompile(req) {
   return result;
 }
 
+const recordedNotifications = [];
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
   if (!line.trim()) {
     return;
   }
   const req = JSON.parse(line);
+  if (req.id === undefined) {
+    recordedNotifications.push(req);
+    return;
+  }
   if (req.method === "ping") {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { pong: true } }) + "\n");
   } else if (req.method === "echo") {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: req.params }) + "\n");
+  } else if (req.method === "get_notifications") {
+    process.stdout.write(
+      JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { notifications: recordedNotifications } }) + "\n",
+    );
+  } else if (req.method === "spam_stderr") {
+    const targetBytes = (req.params && req.params.bytes) || 1024 * 1024;
+    const chunk = "E".repeat(1023) + "\n";
+    let written = 0;
+    const writeMore = () => {
+      while (written < targetBytes) {
+        const ok = process.stderr.write(chunk);
+        written += chunk.length;
+        if (!ok) {
+          process.stderr.once("drain", writeMore);
+          return;
+        }
+      }
+      process.stdout.write(
+        JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { ok: true, bytes: written } }) + "\n",
+      );
+    };
+    writeMore();
+  } else if (req.method === "oversize_response") {
+    const targetBytes = (req.params && req.params.bytes) || 17 * 1024 * 1024;
+    const chunkText = (req.params && req.params.char) || "A";
+    const chunk = chunkText.repeat(64 * 1024);
+    let sent = 0;
+    process.stdout.write('{"jsonrpc":"2.0","id":' + req.id + ',"result":"');
+    const writeMore = () => {
+      while (sent < targetBytes) {
+        const ok = process.stdout.write(chunk);
+        sent += Buffer.byteLength(chunk, "utf8");
+        if (!ok) {
+          process.stdout.once("drain", writeMore);
+          return;
+        }
+      }
+      process.stdout.write('"}\n');
+    };
+    writeMore();
+  } else if (req.method === "slow") {
+    const delayMs = (req.params && req.params.delayMs) || 300;
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { slow: true } }) + "\n");
+    }, delayMs);
+  } else if (req.method === "crash_now") {
+    const msg = (req.params && req.params.message) || "fatal test crash";
+    process.stderr.write(msg + "\n", () => {
+      process.exit(2);
+    });
   } else if (req.method === "compile") {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: fakeCompile(req) }) + "\n");
   } else if (req.method === "source_cost") {
