@@ -9,18 +9,22 @@ from typing import Any
 
 import pytest
 
+from vice_core import binary_size
 from vice_core import mcp_server as mcp_mod
 from vice_core import opt_pipeline as opt_pipeline_mod
 from vice_core.config import WorkspaceTrustStore
+from vice_core.flag_policy import adapter_flag_policy, check_args
 from vice_core.mcp_server import (
     ERR_INVALID_PARAMS,
     ERR_METHOD_NOT_FOUND,
     TOOLS_SPEC,
     McpServer,
+    _default_compare_args,
+    _default_perf_args,
     _is_mcp_adapter_allowed,
 )
 from vice_core.parsers.opt_pipeline import OptPass, OptPipelineResult
-from vice_core.registry import _BUILTIN_ADAPTER_SPECS, CompilerRegistry
+from vice_core.registry import _BUILTIN_ADAPTER_SPECS, _BUILTIN_ALIASES, CompilerRegistry
 from vice_core.schema import AsmLine, CompilationResult, CompileRequest, CompilerInfo
 
 
@@ -367,3 +371,131 @@ def test_mcp_source_cost_tool_happy_path_and_policies(tmp_path: Path) -> None:
     bad_adapter = _mcp_call(srv, "source_cost", {"source_text": "", "compiler_id": "preprocess"})
     assert bad_adapter["result"]["isError"] is True
     assert bad_adapter["result"]["structuredContent"]["error_kind"] == "security_boundary"
+
+
+def test_mcp_default_flags_pass_flag_policy_for_all_allowed_adapters_and_aliases(
+    tmp_path: Path,
+) -> None:
+    """Non-mocked check: every allowed built-in adapter & alias default passes flag_policy."""
+    reg = CompilerRegistry(user_config_path=tmp_path / "missing.toml", load_plugins=False)
+    allowed_ids: list[str] = []
+    for spec in _BUILTIN_ADAPTER_SPECS:
+        adapter = reg.get(spec.id)
+        assert adapter is not None
+        if not _is_mcp_adapter_allowed(adapter):
+            continue
+        allowed_ids.append(spec.id)
+        policy = adapter_flag_policy(adapter)
+        lang = adapter.languages[0] if adapter.languages else "cpp"
+        for args in (
+            _default_compare_args(spec.id, lang, side="left", registry=reg),
+            _default_compare_args(spec.id, lang, side="right", registry=reg),
+            _default_perf_args(spec.id, lang, registry=reg),
+        ):
+            check_args(args, policy, source=f"default:{spec.id}")
+        # Language-based auto routing must also satisfy the adapter's policy.
+        for args in (
+            _default_compare_args("auto", lang, side="left", registry=reg),
+            _default_compare_args("auto", lang, side="right", registry=reg),
+            _default_perf_args("auto", lang, registry=reg),
+        ):
+            if spec.id != "msvc":
+                check_args(args, policy, source=f"auto:{lang}->{spec.id}")
+
+    assert len(allowed_ids) == 24
+
+    for alias, target_id in _BUILTIN_ALIASES.items():
+        if target_id not in allowed_ids:
+            continue
+        adapter = reg.get(alias)
+        assert adapter is not None
+        policy = adapter_flag_policy(adapter)
+        lang = adapter.languages[0] if adapter.languages else "cpp"
+        left = _default_compare_args(alias, lang, side="left", registry=reg)
+        right = _default_compare_args(alias, lang, side="right", registry=reg)
+        perf = _default_perf_args(alias, lang, registry=reg)
+        assert left == _default_compare_args(target_id, lang, side="left", registry=reg)
+        assert right == _default_compare_args(target_id, lang, side="right", registry=reg)
+        assert perf == _default_perf_args(target_id, lang, registry=reg)
+        for args in (left, right, perf):
+            check_args(args, policy, source=f"alias:{alias}")
+
+    # Spot-check non-GNU languages produce their native flags.
+    assert _default_compare_args("rustc", "rust", side="left", registry=reg) == (
+        "-C",
+        "opt-level=0",
+    )
+    assert _default_compare_args("zig", "zig", side="right", registry=reg) == ("-O", "ReleaseFast")
+    assert _default_compare_args("swift", "swift", side="left", registry=reg) == ("-Onone",)
+    assert _default_compare_args("ocaml", "ocaml", side="left", registry=reg) == ("-Oclassic",)
+    assert _default_compare_args("odin", "odin", side="right", registry=reg) == ("-o:speed",)
+    assert _default_perf_args("nim", "nim", registry=reg) == ("-opt:speed",)
+
+
+def test_mcp_rejects_workspace_root_as_source_path(tmp_path: Path) -> None:
+    srv = McpServer(workspace_root=tmp_path)
+    for bad in (".", str(tmp_path)):
+        resp = _mcp_call(srv, "compile_code", {"source_text": "x = 1\n", "source_path": bad})
+        assert resp["result"]["isError"] is True
+        assert resp["result"]["structuredContent"]["error_kind"] == "invalid_path"
+
+
+def test_mcp_null_compiler_ids_and_mca_skip_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[CompileRequest] = []
+
+    def fake_compile(req: CompileRequest, **_: Any) -> CompilationResult:
+        seen.append(req)
+        return CompilationResult(
+            ok=False,
+            error_kind="compile_error",
+            compiler=CompilerInfo(id=req.compiler_id, executable="fake"),
+        )
+
+    monkeypatch.setattr(mcp_mod, "compile_source", fake_compile)
+    srv = McpServer(workspace_root=tmp_path)
+
+    _mcp_call(
+        srv,
+        "compare_compilers",
+        {
+            "source_text": "int f(){return 1;}",
+            "filetype": "cpp",
+            "left_compiler": None,
+            "right_compiler": None,
+        },
+    )
+    assert [r.compiler_id for r in seen] == ["auto", "auto"]
+    assert [r.extra_args for r in seen] == [("-O0",), ("-O3",)]
+
+    # analyze_performance skips llvm-mca when the primary compile fails.
+    seen.clear()
+    resp = _mcp_call(
+        srv,
+        "analyze_performance",
+        {"source_text": "broken", "filetype": "cpp", "compiler_id": None},
+    )
+    assert resp["result"]["isError"] is True
+    assert len(seen) == 1
+    assert seen[0].compiler_id == "auto"
+
+
+def test_mcp_binary_error_classification_distinguishes_non_path_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dummy = tmp_path / "a.elf"
+    dummy.write_bytes(b"\x7fELF")
+    srv = McpServer(workspace_root=tmp_path)
+
+    bad_sym = _mcp_call(srv, "inspect_binary", {"path": "a.elf", "symbol": "--bad"})
+    assert bad_sym["result"]["isError"] is True
+    assert bad_sym["result"]["structuredContent"]["error_kind"] == "invalid_symbol"
+
+    def fake_size(*_args: Any, **_kwargs: Any) -> Any:
+        raise binary_size.BinarySizeError("fail_on_growth_pct must be a finite number")
+
+    monkeypatch.setattr(binary_size, "analyze_binary_size", fake_size)
+    bad_size = _mcp_call(srv, "binary_size", {"path": "a.elf"})
+    assert bad_size["result"]["isError"] is True
+    assert bad_size["result"]["structuredContent"]["error_kind"] == "binary_size_error"

@@ -54,7 +54,8 @@ def test_mcp_lists_inspect_binary_and_enforces_workspace_confinement(tmp_path: P
         {"name": "inspect_binary", "arguments": {"path": str(dummy_bin), "symbol": "--evil"}},
         req_id=3,
     )
-    assert "error" in bad_sym
+    assert bad_sym["result"]["isError"] is True
+    assert bad_sym["result"]["structuredContent"]["error_kind"] == "invalid_symbol"
 
 
 @pytest.mark.parametrize(
