@@ -7,6 +7,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.9.0] - 2026-12-26 — M17 Release
+
+### Security Hardening
+- **Untrusted-adapter policy & fail-closed checks**: Enforced declarative `safe_for_untrusted` capability checks and per-adapter `FlagPolicy` allowlists across `vice mcp` and `vice ci-check`, with scoped placeholder substitution and fail-closed defaults for untrusted callers.
+- **MCP & workspace confinement**: Isolated `vice mcp` defaults (plugins disabled unless opted in, empty workspace trust store, cleared runtime trust env vars, workspace-root confinement, and no-follow symlink refusal for file-reading tools and sibling `.pdb` discovery).
+- **Adapter, VCS & tooling safety**: Tightened SQLite VDBE `:memory:` operation allowlisting, confined compiler output files (Go, MSVC), isolated LuaJIT execution flags (`-E`), rejected symlinked build subdirectories during `compile_commands.json` discovery, hardened read-only `git show` ref validation, escaped Markdown code spans consistently via shared `_md.py`, restricted VS Code `vice.pythonPath` to user/application scope, marked Emacs `vice-command` `:risky t`, and SHA-pinned GitHub Actions and npm release tooling.
+
+### Added & Changed
+- **Adapter Correctness & Parsers**:
+  - Formalized adapter protocols and forwarded `on_process_start` hooks for reliable cancellation across multi-step adapters.
+  - Hardened pure parsers against line-0 edge cases, improved GCC/demangler fallbacks, and standardized `ParsedAssembly`, `max_lines`, and `project_args` contracts across all 28 built-in adapters.
+- **Core Architecture & Performance**:
+  - Extracted shared `_fs.py` confinement/no-follow readers and `run_captured_subprocess()`, consolidated process cleanup under single `ProcessTree` ownership, and refcounted `_PROCESS_LOCKS`.
+  - Offloaded long-running RPC handlers asynchronously via `_spawn_job()` with a live-thread job cap and strict parameter validation; language-filtered `:ViceMatrix` discovery and wired actual per-entry `llvm-mca` evaluation.
+  - Switched `CompilerRegistry` to lazy built-in loading (`_BUILTIN_ADAPTER_SPECS`), adopted an MCP dispatch table, bounded internal LRU/byte caches, and cleared all `# type: ignore` comments from `src/`.
+- **Vim / Neovim UX Parity**:
+  - Added visual toggles to Lua `setup()`, async streaming `:ViceTrust` discovery with editor-neutral notices, stale/cancel statusline safety, gated classic Vim `:Termdebug` `CursorMoved` hooks, and Vim 8.2 toggle warnings.
+  - Preserved user-defined `Vice*` highlight groups, enforced `nomodeline` and strict integer coercion on scratch panes, reused `:ViceInspectBin` panes with consistent `q` dismissal across secondary panes, and polished `:VicePasses`, `:ViceMatrix`, and `:ViceCheckHealth`.
+  - Completed command tab completions, fixed filetype detection (incl. MLIR passes), expanded RISC-V/AMDGPU register families, tightened MLIR/WAT/Python/Go function-folding boundaries, coordinated EOL virtual-text overlays with isolated remark signs, synchronized 2-mirror compare panes, improved hover floats, and assigned distinct 16-color `ctermbg` values.
+- **VS Code, Emacs, CLI & MCP v3**:
+  - **VS Code**: Added stderr draining, 16 MiB RX framing cap, crash backoff, platform-ordered `python3`/`python` auto-detection, tab/document cleanup, stale output retention, bidirectional cursor sync (source ↔ mirror and sibling mirrors), `vice` Output channel logging, and registry-verified `LANGUAGE_ID_MAP` coverage.
+  - **Emacs**: Added automatic light/dark overlay faces (`vice-sync-colors` / `vice-sync-light-colors`), exponential crash backoff, and compiler completion (`M-x vice-open` / `M-x vice-refresh-compilers`).
+  - **CLI**: Added `-c`/`--lang`/`--filetype` aliases, text remarks rendering, plain-text `vice size --diff`, `vice trust --format json`, `vice list-compilers` diagnostics, and MLIR headers in `vice passes`.
+  - **MCP v3 (11 tools)**: Added `opt_pipeline` and `source_cost`, switched to exact per-adapter default flags, compact JSON responses, and actionable `isError: true` rejection hints.
+- **Documentation**:
+  - Restructured `README.md` with Requirements, Installation (incl. `:helptags`), and Quickstart above the 9-GIF demo gallery.
+  - Synced `docs/USE_CASES.md`, `doc/vice.txt`, `website/docs.html` (fixed command-signature pipe preservation, `:ViceMatrix` card rendering, and bullet lists in `scripts/build_vimdoc_html.py`), `docs/ARCHITECTURE.md`, `docs/DESIGN_DECISIONS.md`, `AGENTS.md`, `editors/vscode/README.md`, `editors/emacs/README.md`, `website/index.html`, and `opcodes.py` docstring.
+
+---
+
 ## [0.8.0] - 2026-12-25 — M16 Release
 
 ### Added
