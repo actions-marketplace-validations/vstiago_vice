@@ -377,6 +377,25 @@ def format_size_markdown(report: SizeReport, *, top_n: int = 20) -> str:
     return "\n".join(lines) + "\n"
 
 
+def format_size_diff_text(diff: SizeDiffReport) -> str:
+    if not diff.ok:
+        return f"size diff error: {diff.error or 'unknown error'}\n"
+    sign = "+" if diff.delta_bytes > 0 else ""
+    status = "REGRESSION" if diff.regressed else "OK"
+    lines = [
+        f"Binary size diff ({status}): {diff.base_total_bytes}B -> "
+        f"{diff.cand_total_bytes}B ({sign}{diff.delta_bytes}B, {sign}{diff.growth_pct:.2f}%)",
+    ]
+    if diff.section_deltas:
+        lines.extend(["", "Sections:"])
+        for d in diff.section_deltas:
+            ds = "+" if d.delta_bytes > 0 else ""
+            lines.append(
+                f"  {d.name:<24} {d.base_bytes:>10d}B -> {d.cand_bytes:>10d}B ({ds}{d.delta_bytes}B)"
+            )
+    return "\n".join(lines) + "\n"
+
+
 def format_size_diff_markdown(diff: SizeDiffReport) -> str:
     sign = "+" if diff.delta_bytes > 0 else ""
     status = "REGRESSION" if diff.regressed else "OK"
