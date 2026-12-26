@@ -105,21 +105,93 @@ export interface CompilerDescriptor {
   source: string;
 }
 
-const LANGUAGE_ID_MAP: Record<string, string> = {
+export const LANGUAGE_ID_MAP: Readonly<Record<string, string>> = {
   c: "c",
   cpp: "cpp",
+  "objective-c": "c",
+  "objective-cpp": "cpp",
   "cuda-cpp": "cuda",
   cuda: "cuda",
+  hip: "hip",
+  glsl: "glsl",
+  hlsl: "hlsl",
+  wgsl: "spirv",
+  spirv: "spirv",
+  opencl: "opencl",
   mlir: "mlir",
+  llvm: "llvm-ir",
+  "llvm-ir": "llvm-ir",
+  wat: "wasm",
+  wast: "wasm",
   rust: "rust",
   go: "go",
   zig: "zig",
+  swift: "swift",
+  ocaml: "ocaml",
+  haskell: "haskell",
+  "literate haskell": "haskell",
+  nim: "nim",
+  odin: "odin",
   python: "python",
   java: "java",
+  javascript: "javascript",
+  javascriptreact: "javascript",
+  typescript: "javascript",
+  typescriptreact: "javascript",
+  lua: "lua",
   sql: "sql",
 };
 
-/** Map a VS Code TextDocument.languageId to a vice-core filetype tag. */
+const EXTENSION_TO_FILETYPE: Readonly<Record<string, string>> = {
+  ".c": "c",
+  ".m": "c",
+  ".mm": "cpp",
+  ".cc": "cpp",
+  ".cpp": "cpp",
+  ".cxx": "cpp",
+  ".h": "cpp",
+  ".hh": "cpp",
+  ".hpp": "cpp",
+  ".hxx": "cpp",
+  ".cu": "cuda",
+  ".cuh": "cuda",
+  ".hip": "hip",
+  ".glsl": "glsl",
+  ".comp": "glsl",
+  ".vert": "glsl",
+  ".frag": "glsl",
+  ".hlsl": "hlsl",
+  ".wgsl": "spirv",
+  ".spv": "spirv",
+  ".cl": "opencl",
+  ".mlir": "mlir",
+  ".ll": "llvm-ir",
+  ".wat": "wasm",
+  ".wast": "wasm",
+  ".rs": "rust",
+  ".go": "go",
+  ".zig": "zig",
+  ".swift": "swift",
+  ".ml": "ocaml",
+  ".mli": "ocaml",
+  ".hs": "haskell",
+  ".lhs": "haskell",
+  ".nim": "nim",
+  ".odin": "odin",
+  ".py": "python",
+  ".pyi": "python",
+  ".java": "java",
+  ".js": "javascript",
+  ".mjs": "javascript",
+  ".cjs": "javascript",
+  ".ts": "javascript",
+  ".tsx": "javascript",
+  ".jsx": "javascript",
+  ".lua": "lua",
+  ".sql": "sql",
+};
+
+/** Map a VS Code TextDocument.languageId (and optional filename) to a vice-core filetype tag. */
 export function mapLanguageIdToFiletype(languageId: string, fileName?: string): string {
   const mapped = LANGUAGE_ID_MAP[languageId.toLowerCase()];
   if (mapped) {
@@ -127,11 +199,12 @@ export function mapLanguageIdToFiletype(languageId: string, fileName?: string): 
   }
   if (fileName) {
     const lower = fileName.toLowerCase();
-    if (lower.endsWith(".cu") || lower.endsWith(".cuh")) {
-      return "cuda";
-    }
-    if (lower.endsWith(".mlir")) {
-      return "mlir";
+    const dotIdx = lower.lastIndexOf(".");
+    if (dotIdx !== -1) {
+      const extMapped = EXTENSION_TO_FILETYPE[lower.slice(dotIdx)];
+      if (extMapped) {
+        return extMapped;
+      }
     }
   }
   return languageId;
@@ -411,4 +484,125 @@ export function resolveGlobalPythonPath(
 ): string {
   const value = inspected?.globalValue;
   return typeof value === "string" ? value.trim() : "";
+}
+
+export interface RpcCommandCandidate {
+  command: string;
+  args: string[];
+  probeArgs: string[];
+}
+
+export const PYTHON_PROBE_ARGS: readonly string[] = [
+  "-c",
+  "import sys, vice_core; sys.exit(0 if sys.version_info >= (3, 11) else 1)",
+];
+
+/**
+ * Build ordered spawn candidates for `vice serve`.
+ * When `globalPythonPath` is configured (application scope only), only that interpreter is used.
+ * Otherwise tries `vice` on PATH, then platform-ordered `python3` / `python` interpreters.
+ */
+export function buildRpcCommandCandidates(
+  globalPythonPath: string,
+  platform: string = "linux",
+): RpcCommandCandidate[] {
+  const trimmed = globalPythonPath.trim();
+  if (trimmed) {
+    return [{ command: trimmed, args: ["-m", "vice_core", "serve"], probeArgs: [] }];
+  }
+  const pythonNames = platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  return [
+    { command: "vice", args: ["serve"], probeArgs: ["--version"] },
+    ...pythonNames.map((command) => ({
+      command,
+      args: ["-m", "vice_core", "serve"],
+      probeArgs: [...PYTHON_PROBE_ARGS],
+    })),
+  ];
+}
+
+/** Pick the first candidate whose probe succeeds (or has no probeArgs); falls back to index 0. */
+export function selectRpcCommandCandidate(
+  candidates: readonly RpcCommandCandidate[],
+  probe: (candidate: RpcCommandCandidate) => boolean,
+): RpcCommandCandidate {
+  for (const candidate of candidates) {
+    if (candidate.probeArgs.length === 0 || probe(candidate)) {
+      return candidate;
+    }
+  }
+  return candidates[0];
+}
+
+export interface CompileResponseGate {
+  latestSeq: number;
+  lastAppliedSeq: number;
+  lastAppliedTick: number;
+}
+
+/**
+ * Return true iff an async compile response is still the newest request for its pane
+ * and does not regress `buffer_tick` behind an already-applied response.
+ */
+export function shouldApplyCompileResult(
+  gate: CompileResponseGate,
+  requestSeq: number,
+  resultBufferTick: number | null | undefined,
+): boolean {
+  if (requestSeq < gate.latestSeq || requestSeq <= gate.lastAppliedSeq) {
+    return false;
+  }
+  if (typeof resultBufferTick === "number" && resultBufferTick < gate.lastAppliedTick) {
+    return false;
+  }
+  return true;
+}
+
+/** Map a 0-based primary source line to sorted 0-based assembly line numbers. */
+export function mapSourceLineToAsmLines(
+  result: CompilationResult | null | undefined,
+  sourceLine0: number,
+): number[] {
+  if (!result || !result.ok || sourceLine0 < 0) {
+    return [];
+  }
+  const raw = result.mappings?.source_to_asm?.[String(sourceLine0 + 1)];
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [];
+  }
+  const seen = new Set<number>();
+  for (const line1 of raw) {
+    if (typeof line1 === "number" && Number.isFinite(line1) && line1 >= 1) {
+      seen.add(line1 - 1);
+    }
+  }
+  return [...seen].sort((a, b) => a - b);
+}
+
+/** Map a 0-based assembly line to its 0-based primary source line (`file_id === 0`), or null. */
+export function mapAsmLineToSourceLine(
+  result: CompilationResult | null | undefined,
+  asmLine0: number,
+): number | null {
+  if (!result || !result.ok || asmLine0 < 0) {
+    return null;
+  }
+  const line1 = asmLine0 + 1;
+  const loc = result.mappings?.asm_to_source?.[String(line1)];
+  if (loc) {
+    if (loc.file_id === 0 && typeof loc.line === "number" && loc.line >= 1) {
+      return loc.line - 1;
+    }
+    return null;
+  }
+  const asmLine = result.lines?.find((l) => l.asm_line === line1);
+  if (
+    asmLine &&
+    asmLine.source_file_id === 0 &&
+    typeof asmLine.source_line === "number" &&
+    asmLine.source_line >= 1
+  ) {
+    return asmLine.source_line - 1;
+  }
+  return null;
 }
