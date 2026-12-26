@@ -92,9 +92,9 @@ def test_clear_trust_exec_env_returns_removed_keys(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("VICE_UNRELATED", "ok")
     removed = clear_trust_exec_env()
     assert "VICE_CUSTOM_TRUST_EXEC" in removed
-    assert "vice_lower_trust_exec" in removed
+    assert "vice_lower_trust_exec" in {k.lower() for k in removed}
     assert "VICE_CUSTOM_TRUST_EXEC" not in os.environ
-    assert "vice_lower_trust_exec" not in os.environ
+    assert not any(k.lower() == "vice_lower_trust_exec" for k in os.environ)
     assert os.environ["VICE_UNRELATED"] == "ok"
 
     monkeypatch.setenv("VICE_ML_TRUST_EXEC", "1")

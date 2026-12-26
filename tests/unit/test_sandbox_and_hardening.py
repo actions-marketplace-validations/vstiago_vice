@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -200,7 +201,7 @@ class TestAdapterIsolation:
         assert [out_spec.argv[i] for i in out_spec.template_indices] == ["/Fa{output}", "{input}"]
         assert seen_hooks == [True]
 
-    def test_luajit_passes_e_flag_and_clears_init_env(
+    def test_luajit_strips_lua_init_and_path_env_without_e_flag(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         captured: list[CommandSpec] = []
@@ -213,13 +214,43 @@ class TestAdapterIsolation:
         adapter = luajit_mod.LuaJitAdapter(executable_override="luajit")
         req = CompileRequest(source_text="return 1\n", filetype="lua")
         spec = adapter.build_command(req)
-        assert "-E" in spec.argv
-        assert spec.env == {"LUA_INIT": "", "LUA_INIT_5_1": ""}
+        expected_unset = (
+            "LUA_INIT",
+            "LUA_INIT_5_1",
+            "LUA_PATH",
+            "LUA_PATH_5_1",
+            "LUA_CPATH",
+            "LUA_CPATH_5_1",
+        )
+        assert "-E" not in spec.argv
+        assert spec.argv[1] == "-bl"
+        assert spec.unset_env == expected_unset
 
         adapter.execute(req, spec)
         assert len(captured) == 1
-        assert "-E" in captured[0].argv
-        assert captured[0].env == {"LUA_INIT": "", "LUA_INIT_5_1": ""}
+        assert "-E" not in captured[0].argv
+        assert captured[0].argv[1] == "-bl"
+        assert captured[0].unset_env == expected_unset
+
+    def test_run_command_spec_strips_unset_env_case_insensitively(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LUA_INIT", "@evil.lua")
+        monkeypatch.setenv("lua_path_5_1", "/tmp/evil/?.lua")
+        monkeypatch.setenv("VICE_KEEP_VAR", "ok")
+        spec = CommandSpec(
+            argv=(
+                sys.executable,
+                "-c",
+                "import os; print(os.environ.get('LUA_INIT'), os.environ.get('lua_path_5_1'), os.environ.get('VICE_KEEP_VAR'))",
+            ),
+            input_mode="stdin",
+            output_mode="stdout",
+            unset_env=("LUA_INIT", "LUA_PATH_5_1"),
+        )
+        res = runner.run_command_spec(spec, "", timeout_ms=10_000)
+        assert res.exit_code == 0
+        assert res.stdout.strip() == "None None ok"
 
 
 class TestTrustAndCompileDbHardening:

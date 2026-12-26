@@ -392,9 +392,15 @@ def run_command_spec(
             _sub_placeholder(spec.remarks_placeholder, str(remarks_file))
 
         env: dict[str, str] | None = None
-        if spec.env:
+        if spec.env or spec.unset_env:
             env = dict(os.environ)
-            env.update(spec.env)
+            if spec.unset_env:
+                drop = {name.upper() for name in spec.unset_env}
+                for key in list(env):
+                    if key.upper() in drop:
+                        del env[key]
+            if spec.env:
+                env.update(spec.env)
 
         captured = run_captured_subprocess(
             argv,
