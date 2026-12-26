@@ -484,6 +484,7 @@ call writefile([json_encode({
       \ 'hover': s:hover,
       \ 'next_syntax': s:next_syntax,
       \ 'next_demangle': s:next_demangle,
+      \ 'has_virt': vice#compat#has_virtual_text(),
       \ 'metrics_on': s:metrics_on,
       \ 'counts': s:counts,
       \ 'jumped_line': s:jumped_line,
@@ -500,9 +501,13 @@ qall!
     assert "imul" in str(hover[0]).lower()
     assert result["next_syntax"] == "att"
     assert result["next_demangle"] == 0
-    assert result["metrics_on"] == 1
     counts = result["counts"]
-    assert isinstance(counts, dict) and len(counts) >= 2
+    if result["has_virt"]:
+        assert result["metrics_on"] == 1
+        assert isinstance(counts, dict) and len(counts) >= 2
+    else:
+        assert result["metrics_on"] == 0
+        assert counts == {}
     assert int(str(result["jumped_line"])) > 1
 
 
@@ -1220,6 +1225,7 @@ call vice#compat#set_inlined(s:buf, {'3': '  // inlined from math.h:42'})
 call vice#compat#clear_inlined(s:buf)
 
 " Toggle state flips cleanly.
+let s:res.has_virt = vice#compat#has_virtual_text()
 let s:res.jumps_on = vice#view#toggle_jumps()
 let s:res.jumps_off = vice#view#toggle_jumps()
 let s:res.heat_on = vice#view#toggle_heatmap()
@@ -1237,9 +1243,10 @@ qa!
     assert res["plugs_ok"], res
     assert res["hl_ok"], res
     assert res["heatmap_applied"] == 2, res
-    assert res["jumps_on"] == 1 and res["jumps_off"] == 0, res
+    expected_virt = 1 if res["has_virt"] else 0
+    assert res["jumps_on"] == expected_virt and res["jumps_off"] == 0, res
     assert res["heat_on"] == 1 and res["heat_off"] == 0, res
-    assert res["inlined_on"] == 1 and res["inlined_off"] == 0, res
+    assert res["inlined_on"] == expected_virt and res["inlined_off"] == 0, res
 
 
 REMARKS_SRC = REPO_ROOT / "tests/fixtures/remarks/loops.c"
