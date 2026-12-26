@@ -45,7 +45,7 @@ from vice_core.flag_policy import (
     is_safe_value,
     match_denied_flag,
 )
-from vice_core.mcp_server import ERR_INVALID_PARAMS, McpServer
+from vice_core.mcp_server import McpServer
 from vice_core.registry import CompilerRegistry
 from vice_core.runner import RunResult, run_command_spec
 from vice_core.schema import CommandSpec, CompileRequest
@@ -220,8 +220,8 @@ def test_mcp_and_ci_reject_hardened_invalid_flags(tmp_path: Path) -> None:
             "compile_code",
             {"source_text": "", "compiler_id": compiler_id, "extra_args": bad_args},
         )
-        assert resp["error"]["code"] == ERR_INVALID_PARAMS, (compiler_id, bad_args, resp)
-        assert "Disallowed compiler flag" in resp["error"]["message"]
+        assert resp["result"]["isError"] is True, (compiler_id, bad_args, resp)
+        assert "Disallowed compiler flag" in resp["result"]["structuredContent"]["error"]
 
     src = tmp_path / "a.cpp"
     src.write_text("int f() { return 0; }\n", encoding="utf-8")

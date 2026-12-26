@@ -13,7 +13,7 @@ import pytest
 from vice_core import cli
 from vice_core import mcp_server as mcp_mod
 from vice_core.flag_policy import GNU_CC_POLICY, FlagPolicyError
-from vice_core.mcp_server import ERR_INVALID_PARAMS, McpServer, clear_trust_exec_env
+from vice_core.mcp_server import McpServer, clear_trust_exec_env
 from vice_core.registry import CompilerRegistry
 
 
@@ -112,12 +112,12 @@ def test_mcp_inspect_binary_confinement_without_symlinks(tmp_path: Path) -> None
     srv = McpServer(workspace_root=ws)
 
     resp_dir = _mcp_call(srv, "inspect_binary", {"path": str(inside_dir)})
-    assert resp_dir["error"]["code"] == ERR_INVALID_PARAMS
-    assert "regular file" in resp_dir["error"]["message"].lower()
+    assert resp_dir["result"]["isError"] is True
+    assert "regular file" in resp_dir["result"]["structuredContent"]["error"].lower()
 
     resp_esc = _mcp_call(srv, "inspect_binary", {"path": "../missing.o"})
-    assert resp_esc["error"]["code"] == ERR_INVALID_PARAMS
-    assert "outside" in resp_esc["error"]["message"].lower()
+    assert resp_esc["result"]["isError"] is True
+    assert "outside" in resp_esc["result"]["structuredContent"]["error"].lower()
 
 
 def test_mcp_inspect_binary_and_profile_hotspots_refuse_symlinks(tmp_path: Path) -> None:
@@ -137,16 +137,16 @@ def test_mcp_inspect_binary_and_profile_hotspots_refuse_symlinks(tmp_path: Path)
     srv = McpServer(workspace_root=ws)
 
     resp_sym = _mcp_call(srv, "inspect_binary", {"path": str(sym_bin)})
-    assert resp_sym["error"]["code"] == ERR_INVALID_PARAMS
-    assert "symlink" in resp_sym["error"]["message"].lower()
+    assert resp_sym["result"]["isError"] is True
+    assert "symlink" in resp_sym["result"]["structuredContent"]["error"].lower()
 
     resp_prof = _mcp_call(
         srv,
         "profile_hotspots",
         {"path": "sample.csv", "binary_path": str(sym_bin), "format": "csv"},
     )
-    assert resp_prof["error"]["code"] == ERR_INVALID_PARAMS
-    assert "symlink" in resp_prof["error"]["message"].lower()
+    assert resp_prof["result"]["isError"] is True
+    assert "symlink" in resp_prof["result"]["structuredContent"]["error"].lower()
 
 
 def test_mcp_inspect_binary_allows_regular_file_under_symlinked_workspace_root(
@@ -168,8 +168,8 @@ def test_mcp_inspect_binary_allows_regular_file_under_symlinked_workspace_root(
         foo.resolve()
     )
     resp_esc = _mcp_call(srv, "inspect_binary", {"path": "../missing.o"})
-    assert resp_esc["error"]["code"] == ERR_INVALID_PARAMS
-    assert "outside" in resp_esc["error"]["message"].lower()
+    assert resp_esc["result"]["isError"] is True
+    assert "outside" in resp_esc["result"]["structuredContent"]["error"].lower()
 
 
 @pytest.mark.parametrize("compiler_id", ["preprocess", "pp", "cpp-e"])
@@ -182,8 +182,8 @@ def test_mcp_disables_preprocess_and_reports_in_list_compilers(
     resp = _mcp_call(
         srv, "compile_code", {"source_text": "int x = 1;\n", "compiler_id": compiler_id}
     )
-    assert resp["error"]["code"] == ERR_INVALID_PARAMS
-    assert "Adapter 'preprocess' is disabled" in resp["error"]["message"]
+    assert resp["result"]["isError"] is True
+    assert "Adapter 'preprocess' is disabled" in resp["result"]["structuredContent"]["error"]
 
     listed = _mcp_call(srv, "list_compilers", {})
     by_id = {c["id"]: c for c in listed["result"]["structuredContent"]["compilers"]}
@@ -212,8 +212,8 @@ def test_mcp_rejects_assembler_input_modes(tmp_path: Path, bad_args: tuple[str, 
         "compile_code",
         {"source_text": "", "compiler_id": "gcc", "extra_args": list(bad_args)},
     )
-    assert resp["error"]["code"] == ERR_INVALID_PARAMS
-    assert "Disallowed compiler flag" in resp["error"]["message"]
+    assert resp["result"]["isError"] is True
+    assert "Disallowed compiler flag" in resp["result"]["structuredContent"]["error"]
 
     with pytest.raises(FlagPolicyError):
         mcp_mod._validate_mcp_extra_args(bad_args, GNU_CC_POLICY)

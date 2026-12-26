@@ -26,7 +26,7 @@ def _has_opt_flag(args: Sequence[str]) -> bool:
     return any(a.startswith("-O") for a in args)
 
 
-def _is_mlir_request(filetype: str | None, source_path: str | None) -> bool:
+def is_mlir_request(filetype: str | None, source_path: str | None) -> bool:
     if filetype and filetype.strip().lower() == "mlir":
         return True
     return bool(source_path and Path(source_path).suffix.lower() == ".mlir")
@@ -209,7 +209,7 @@ def run_opt_pipeline(
     executable_override: str | None = None,
 ) -> OptPipelineResult:
     """Compile ``source_text`` with Clang ``-emit-llvm -mllvm -print-after-all`` (or ``mlir-opt`` for MLIR)."""
-    if _is_mlir_request(filetype, source_path):
+    if is_mlir_request(filetype, source_path):
         return _run_mlir_opt_pipeline(
             source_text=source_text,
             source_path=source_path,
