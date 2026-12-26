@@ -1,13 +1,19 @@
 """Zero-dependency Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
 
-Exposes six structured compiler-exploration & performance-tuning tools to
+Exposes eleven structured compiler-exploration & performance-tuning tools to
 MCP-compatible AI agents:
 - ``compile_code``: compile source code and return Schema v1 assembly/IR + mappings
 - ``compare_compilers``: compile with two compiler/flag specs + label-normalized diff
 - ``compare_implementations``: diff two code implementations with instruction/branch/SIMD/MCA deltas
 - ``analyze_performance``: combine ``llvm-mca`` throughput metrics with structured optimization
   remarks (Clang/GCC/rustc via ``parsers/opt_remarks.py``)
-- ``explain_opcode``: offline x86-64, ARM64, Python, JVM & WebAssembly opcode reference
+- ``opt_pipeline``: capture Clang/LLVM or MLIR optimization pass snapshots and deltas
+- ``source_cost``: aggregate per-source-line instruction, byte, and optional ``llvm-mca`` costs
+- ``explain_opcode``: offline x86-64, ARM64, RISC-V, PTX, AMDGPU, SPIR-V, Python, JVM & WASM
+  opcode reference
+- ``inspect_binary``: workspace-confined binary symbol listing and disassembly
+- ``profile_hotspots``: workspace-confined perf/CSV hotspot mapping
+- ``binary_size``: workspace-confined binary section/namespace/symbol/template size attribution
 - ``list_compilers``: list available built-in, user ``compilers.toml``, and plugin compilers
 
 Runs strictly on Python 3.11+ stdlib over binary UTF-8 NDJSON stdio.
@@ -38,7 +44,7 @@ from vice_core.diff import semantic_diff
 from vice_core.flag_policy import FlagPolicy, FlagPolicyError, check_args, normalize_flag
 from vice_core.opcodes import explain_opcode
 from vice_core.parsers.opt_remarks import summarize_remarks
-from vice_core.registry import CompilerRegistry, compile_source
+from vice_core.registry import CompilerRegistry, compile_source, infer_source_language
 from vice_core.schema import VALID_REMARKS_MODES, CompileRequest, RemarksMode, SyntaxFlavor
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -57,10 +63,12 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
     {
         "name": "compile_code",
         "description": (
-            "Compile source code locally with vice-core (C, C++, LLVM IR, LLVM-MCA, WebAssembly, "
-            "Python bytecode/AST, Java bytecode, Rust, MSVC, Zig, Go, objdump, or user-configured "
-            "compilers) and return normalized Schema v1 output, source-to-output line mappings, "
-            "and structured diagnostics."
+            "Compile source code locally across vice-core's 28 built-in adapters "
+            "(allowed in untrusted MCP: clang, gcc, llvm-ir, llvm-mca, objdump, wasm, rustc, "
+            "msvc, zig, go, python-dis, python-ast, java, sqlite, cuda-ptx, cuda-sass, mlir, "
+            "node-v8, luajit, amdgpu, spirv, swift, ocaml, odin; disabled in untrusted MCP: "
+            "preprocess, haskell, haskell-core, nim) and return normalized Schema v1 output, "
+            "source-to-output line mappings, and structured diagnostics."
         ),
         "inputSchema": {
             "type": "object",
@@ -68,32 +76,49 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                 "source_text": {"type": "string", "description": "Source code to compile"},
                 "source_path": {
                     "type": "string",
-                    "description": "Optional file path (enables relative #include and language inference)",
+                    "description": (
+                        "Optional workspace-confined file path (enables relative #include and "
+                        "language inference)"
+                    ),
                 },
                 "filetype": {
                     "type": "string",
-                    "description": "Optional language/filetype hint (e.g. c, cpp, python, java, rust, go, zig)",
+                    "description": (
+                        "Optional language/filetype hint (e.g. c, cpp, cuda, hip, glsl, hlsl, "
+                        "opencl, mlir, python, java, rust, go, zig, swift, ocaml, odin, sql, "
+                        "javascript, lua)"
+                    ),
                 },
                 "compiler_id": {
                     "type": "string",
                     "default": "auto",
                     "description": (
-                        "Compiler ID (e.g. auto, clang, gcc, llvm-ir, llvm-mca, objdump, wasm, "
-                        "python-dis, python-ast, java, rustc, msvc, zig, go)"
+                        "Compiler adapter ID (auto, clang, gcc, llvm-ir, llvm-mca, objdump, wasm, "
+                        "rustc, msvc, zig, go, python-dis, python-ast, java, sqlite, cuda-ptx, "
+                        "cuda-sass, mlir, node-v8, luajit, amdgpu, spirv, swift, ocaml, odin; "
+                        "preprocess, haskell, haskell-core, and nim are rejected in MCP)"
                     ),
                 },
                 "extra_args": {
                     "type": "array",
                     "items": {"type": "string"},
                     "default": [],
-                    "description": "Additional compiler flags (e.g. ['-O2', '-std=c++20'])",
+                    "description": (
+                        "Additional compiler flags validated against the adapter flag allowlist "
+                        "(e.g. ['-O2', '-std=c++20'])"
+                    ),
                 },
                 "syntax": {
                     "type": "string",
                     "enum": ["intel", "att", "auto"],
                     "default": "intel",
+                    "description": "Assembly syntax flavor for x86/x86-64 targets",
                 },
-                "demangle": {"type": "boolean", "default": True},
+                "demangle": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Demangle symbol names in output when a demangler is available",
+                },
                 "remarks": {
                     "type": "string",
                     "enum": ["off", "missed", "passed", "analysis", "all"],
@@ -114,26 +139,56 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             "type": "object",
             "properties": {
                 "source_text": {"type": "string", "description": "Source code to compare"},
-                "source_path": {"type": "string"},
-                "filetype": {"type": "string"},
-                "left_compiler": {"type": "string", "default": "auto"},
+                "source_path": {
+                    "type": "string",
+                    "description": (
+                        "Optional workspace-confined file path for relative includes and language "
+                        "inference"
+                    ),
+                },
+                "filetype": {
+                    "type": "string",
+                    "description": "Optional language/filetype hint (e.g. c, cpp, rust, python)",
+                },
+                "left_compiler": {
+                    "type": "string",
+                    "default": "auto",
+                    "description": "Baseline compiler adapter ID (default: auto)",
+                },
                 "left_args": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "default": ["-O0"],
+                    "description": (
+                        "Baseline compiler flags (defaults to language-aware values such as "
+                        "['-O0'] for GNU-style compilers, ['/Od'] for MSVC, or [] for runtimes "
+                        "without optimization flags)"
+                    ),
                 },
-                "right_compiler": {"type": "string", "default": "auto"},
+                "right_compiler": {
+                    "type": "string",
+                    "default": "auto",
+                    "description": "Candidate compiler adapter ID (default: auto)",
+                },
                 "right_args": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "default": ["-O3"],
+                    "description": (
+                        "Candidate compiler flags (defaults to language-aware values such as "
+                        "['-O3'] for GNU-style compilers, ['/O2'] for MSVC, or [] for runtimes "
+                        "without optimization flags)"
+                    ),
                 },
                 "syntax": {
                     "type": "string",
                     "enum": ["intel", "att", "auto"],
                     "default": "intel",
+                    "description": "Assembly syntax flavor for x86/x86-64 targets",
                 },
-                "demangle": {"type": "boolean", "default": True},
+                "demangle": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Demangle symbol names in both compiled outputs",
+                },
             },
             "required": ["source_text"],
         },
@@ -150,22 +205,54 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             "properties": {
                 "code_a": {"type": "string", "description": "Baseline implementation source code"},
                 "code_b": {"type": "string", "description": "Candidate implementation source code"},
-                "label_a": {"type": "string", "default": "before"},
-                "label_b": {"type": "string", "default": "after"},
-                "filetype": {"type": "string"},
-                "compiler_id": {"type": "string", "default": "auto"},
+                "source_path": {
+                    "type": "string",
+                    "description": (
+                        "Optional workspace-confined file path (enables relative #include and "
+                        "language inference)"
+                    ),
+                },
+                "label_a": {
+                    "type": "string",
+                    "default": "before",
+                    "description": "Display label for baseline implementation",
+                },
+                "label_b": {
+                    "type": "string",
+                    "default": "after",
+                    "description": "Display label for candidate implementation",
+                },
+                "filetype": {
+                    "type": "string",
+                    "description": "Optional language/filetype hint (e.g. c, cpp, rust, python)",
+                },
+                "compiler_id": {
+                    "type": "string",
+                    "default": "auto",
+                    "description": "Compiler adapter ID used for both implementations",
+                },
                 "extra_args": {
                     "type": "array",
                     "items": {"type": "string"},
                     "default": [],
+                    "description": "Additional compiler flags validated against the flag allowlist",
                 },
                 "syntax": {
                     "type": "string",
                     "enum": ["intel", "att", "auto"],
                     "default": "intel",
+                    "description": "Assembly syntax flavor for x86/x86-64 targets",
                 },
-                "demangle": {"type": "boolean", "default": True},
-                "include_mca": {"type": "boolean", "default": False},
+                "demangle": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Demangle symbol names in compiled outputs",
+                },
+                "include_mca": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Also run llvm-mca on both versions when available",
+                },
                 "mcpu": {"type": "string", "description": "Optional target CPU for llvm-mca"},
                 "max_regression_pct": {
                     "type": "number",
@@ -179,20 +266,41 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         "name": "analyze_performance",
         "description": (
             "Analyze compiled codegen performance by combining instruction/branch/SIMD metrics, "
-            "llvm-mca throughput/IPC reports, and structured optimization remarks (Clang optimization "
-            "records, GCC -fopt-info, rustc -C remark) with per-kind counts."
+            "llvm-mca throughput/IPC reports (for C/C++ targets), and structured optimization "
+            "remarks (Clang optimization records, GCC -fopt-info, rustc -C remark) with per-kind "
+            "counts. Defaults adapt to the inferred language."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "source_text": {"type": "string", "description": "Source code to analyze"},
-                "source_path": {"type": "string"},
-                "filetype": {"type": "string", "default": "cpp"},
-                "compiler_id": {"type": "string", "default": "clang"},
+                "source_path": {
+                    "type": "string",
+                    "description": (
+                        "Optional workspace-confined file path (enables relative #include and "
+                        "language inference)"
+                    ),
+                },
+                "filetype": {
+                    "type": "string",
+                    "description": (
+                        "Optional language/filetype hint; inferred from source_path when omitted"
+                    ),
+                },
+                "compiler_id": {
+                    "type": "string",
+                    "default": "auto",
+                    "description": (
+                        "Compiler adapter ID (defaults to 'auto' based on inferred language)"
+                    ),
+                },
                 "extra_args": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "default": ["-O2"],
+                    "description": (
+                        "Optional compiler flags (defaults to ['-O2'] for GNU-style compilers, "
+                        "['/O2'] for MSVC, or [] for runtimes without optimization flags)"
+                    ),
                 },
                 "mcpu": {"type": "string", "description": "Optional target CPU for llvm-mca"},
                 "remarks": {
@@ -213,8 +321,139 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "enum": ["intel", "att", "auto"],
                     "default": "intel",
+                    "description": "Assembly syntax flavor for x86/x86-64 targets",
                 },
-                "demangle": {"type": "boolean", "default": True},
+                "demangle": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Demangle symbol names in compiled output",
+                },
+            },
+            "required": ["source_text"],
+        },
+    },
+    {
+        "name": "opt_pipeline",
+        "description": (
+            "Capture LLVM (Clang -emit-llvm -mllvm -print-after-all) or MLIR "
+            "(mlir-opt --mlir-print-ir-after-all) optimization pass snapshots and per-pass "
+            "diff counts. Enforces workspace confinement, isolated trust store, and adapter "
+            "flag allowlists."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_text": {
+                    "type": "string",
+                    "description": "C, C++, or MLIR source code to inspect across passes",
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": (
+                        "Optional workspace-confined file path (enables language inference and "
+                        "relative #include)"
+                    ),
+                },
+                "filetype": {
+                    "type": "string",
+                    "description": "Optional filetype/language hint (c, cpp, or mlir)",
+                },
+                "extra_args": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "default": [],
+                    "description": (
+                        "Additional Clang or mlir-opt flags validated against the adapter flag "
+                        "allowlist"
+                    ),
+                },
+                "changed_only": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Return only passes that modified the IR",
+                },
+                "strip_metadata": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Strip noisy LLVM metadata lines from pass snapshots",
+                },
+                "demangle": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Demangle symbol names in pass output",
+                },
+                "max_passes": {
+                    "type": "integer",
+                    "default": 50,
+                    "description": "Maximum number of passes to return (clamped to 1..200)",
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "default": 15000,
+                    "description": "Optimization pass capture timeout in ms (clamped to 500..30000)",
+                },
+            },
+            "required": ["source_text"],
+        },
+    },
+    {
+        "name": "source_cost",
+        "description": (
+            "Compile source code through a safe MCP adapter and aggregate instruction counts, "
+            "estimated bytes, heat buckets, and optional llvm-mca cycles per source line."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_text": {
+                    "type": "string",
+                    "description": "Source code to compile and attribute cost per source line",
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": (
+                        "Optional workspace-confined file path (enables relative #include and "
+                        "language inference)"
+                    ),
+                },
+                "filetype": {
+                    "type": "string",
+                    "description": "Optional language/filetype hint (e.g. c, cpp, rust, python)",
+                },
+                "compiler_id": {
+                    "type": "string",
+                    "default": "auto",
+                    "description": (
+                        "Compiler adapter ID (must have safe_for_untrusted=true; call "
+                        "list_compilers to inspect)"
+                    ),
+                },
+                "extra_args": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "default": [],
+                    "description": "Additional compiler flags validated against the flag allowlist",
+                },
+                "syntax": {
+                    "type": "string",
+                    "enum": ["intel", "att", "auto"],
+                    "default": "intel",
+                    "description": "Assembly syntax flavor for x86/x86-64 targets",
+                },
+                "demangle": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Demangle symbol names in compiled output",
+                },
+                "include_mca": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Join per-instruction llvm-mca cycles when supported/available",
+                },
+                "file_id": {
+                    "type": "integer",
+                    "description": "Optional file_id filter (0 = primary source file)",
+                },
             },
             "required": ["source_text"],
         },
@@ -230,7 +469,10 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             "properties": {
                 "mnemonic": {
                     "type": "string",
-                    "description": "Opcode mnemonic (e.g. 'cmovg', 'csel', 'v_add_f32_e32', 'OpFAdd') or full line",
+                    "description": (
+                        "Opcode mnemonic (e.g. 'cmovg', 'csel', 'v_add_f32_e32', 'OpFAdd') "
+                        "or full assembly line"
+                    ),
                 },
                 "arch": {
                     "type": "string",
@@ -247,9 +489,16 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                         "wasm",
                     ],
                     "default": "auto",
+                    "description": "Target ISA/runtime hint used to disambiguate mnemonics",
                 },
-                "compiler_id": {"type": "string"},
-                "target": {"type": "string"},
+                "compiler_id": {
+                    "type": "string",
+                    "description": "Optional vice compiler adapter ID hint for ISA inference",
+                },
+                "target": {
+                    "type": "string",
+                    "description": "Optional target triple hint (e.g. x86_64-linux-gnu, aarch64)",
+                },
             },
             "required": ["mnemonic"],
         },
@@ -257,8 +506,9 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
     {
         "name": "inspect_binary",
         "description": (
-            "Inspect a compiled binary/object file (.o/.so/.a/ELF/Mach-O/PE) inside the workspace root: "
-            "list defined function symbols when 'symbol' is omitted, or disassemble a specific symbol."
+            "Inspect a compiled binary/object file (.o/.so/.a/ELF/Mach-O/PE) inside the workspace "
+            "root: list defined function symbols when 'symbol' is omitted, or disassemble a "
+            "specific symbol."
         ),
         "inputSchema": {
             "type": "object",
@@ -275,8 +525,13 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "enum": ["intel", "att", "auto"],
                     "default": "intel",
+                    "description": "Assembly syntax flavor for x86/x86-64 disassembly",
                 },
-                "demangle": {"type": "boolean", "default": True},
+                "demangle": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Demangle symbol names in symbol listing and disassembly",
+                },
                 "max_lines": {
                     "type": "integer",
                     "default": 500,
@@ -311,6 +566,7 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "enum": ["auto", "perf_script", "perf_annotate", "csv"],
                     "default": "auto",
+                    "description": "Profile input format (defaults to auto-detection)",
                 },
                 "top_n": {
                     "type": "integer",
@@ -338,15 +594,27 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "description": "Optional candidate binary to diff against 'path'",
                 },
-                "alloc_only": {"type": "boolean", "default": False},
-                "demangle": {"type": "boolean", "default": True},
+                "alloc_only": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include only allocatable sections in size attribution",
+                },
+                "demangle": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Demangle symbol names for grouping and reporting",
+                },
             },
             "required": ["path"],
         },
     },
     {
         "name": "list_compilers",
-        "description": "List all detected built-in, user compilers.toml, and entry-point plugin compilers.",
+        "description": (
+            "List all 28 built-in adapters, user compilers.toml entries, and optional entry-point "
+            "plugins along with their MCP `safe_for_untrusted` status (preprocess, haskell, "
+            "haskell-core, and nim are excluded in untrusted MCP contexts)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -504,6 +772,123 @@ def _as_remarks_mode(raw: Any, *, default: str, allow_off: bool = True) -> Remar
     return cast(RemarksMode, val)
 
 
+_OPT_LEVEL_LANGS: frozenset[str] = frozenset(
+    {"c", "cpp", "rust", "zig", "swift", "cuda", "hip", "ocaml", "nim", "odin"}
+)
+
+_OPT_LEVEL_COMPILER_PREFIXES: tuple[str, ...] = (
+    "clang",
+    "gcc",
+    "llvm-ir",
+    "llvm-mca",
+    "objdump",
+    "wasm",
+    "rustc",
+    "zig",
+    "swift",
+    "cuda",
+    "amdgpu",
+    "ocaml",
+    "nim",
+    "odin",
+)
+
+_NO_OPT_FLAG_COMPILERS: frozenset[str] = frozenset(
+    {
+        "python-dis",
+        "python-ast",
+        "python",
+        "py",
+        "dis",
+        "ast",
+        "java",
+        "javac",
+        "javap",
+        "jvm",
+        "sqlite",
+        "sql",
+        "vdbe",
+        "node-v8",
+        "js",
+        "v8",
+        "ignition",
+        "luajit",
+        "lua",
+        "go",
+        "golang",
+        "mlir",
+        "mlir-opt",
+        "spirv",
+        "spv",
+        "spirv-dis",
+        "glslang",
+        "vulkan",
+        "glsl",
+        "hlsl",
+        "opencl",
+    }
+)
+
+_MCA_COMPATIBLE_COMPILERS: frozenset[str] = frozenset(
+    {"clang", "clang++", "gcc", "g++", "llvm-ir", "ir", "clang-ir", "llvm-mca", "mca"}
+)
+
+
+def _supports_gnu_opt_flag(compiler_id: str, lang: str) -> bool:
+    cid = compiler_id.strip().lower()
+    if cid and cid != "auto":
+        if cid in ("msvc", "cl") or cid in _NO_OPT_FLAG_COMPILERS:
+            return False
+        return any(cid.startswith(prefix) for prefix in _OPT_LEVEL_COMPILER_PREFIXES)
+    return lang in _OPT_LEVEL_LANGS
+
+
+def _default_compare_args(compiler_id: str, lang: str, *, side: str) -> tuple[str, ...]:
+    cid = compiler_id.strip().lower()
+    if cid in ("msvc", "cl"):
+        return ("/Od",) if side == "left" else ("/O2",)
+    if _supports_gnu_opt_flag(compiler_id, lang):
+        return ("-O0",) if side == "left" else ("-O3",)
+    return ()
+
+
+def _default_perf_args(compiler_id: str, lang: str) -> tuple[str, ...]:
+    cid = compiler_id.strip().lower()
+    if cid in ("msvc", "cl"):
+        return ("/O2",)
+    if _supports_gnu_opt_flag(compiler_id, lang):
+        return ("-O2",)
+    return ()
+
+
+def _supports_llvm_mca(compiler_id: str, lang: str) -> bool:
+    cid = compiler_id.strip().lower()
+    if cid and cid != "auto":
+        return cid in _MCA_COMPATIBLE_COMPILERS
+    return lang in ("c", "cpp")
+
+
+class _ToolPolicyError(ValueError):
+    """Tool-level policy/flag/adapter/path rejection returned with ``isError: true``."""
+
+    def __init__(self, message: str, *, error_kind: str, hint: str) -> None:
+        super().__init__(message)
+        self.error_kind = error_kind
+        self.hint = hint
+
+
+_FLAG_POLICY_HINT = (
+    "Use allowed optimization/standard flags (e.g. -O2, -O3, -std=c++20) or call "
+    "list_compilers to inspect supported adapters."
+)
+_ADAPTER_POLICY_HINT = (
+    "Call list_compilers to choose an adapter with safe_for_untrusted=true, "
+    "or run via CLI/editor directly."
+)
+_WORKSPACE_PATH_HINT = "Choose a workspace-relative path inside the working directory."
+_REGULAR_FILE_HINT = "Use an existing regular non-symlink file inside the workspace root."
+
+
 class McpServer:
     """Minimal, spec-compliant MCP stdio server powered by Python 3.11+ stdlib."""
 
@@ -534,6 +919,8 @@ class McpServer:
             "compare_compilers": self._tool_compare_compilers,
             "compare_implementations": self._tool_compare_implementations,
             "analyze_performance": self._tool_analyze_performance,
+            "opt_pipeline": self._tool_opt_pipeline,
+            "source_cost": self._tool_source_cost,
             "explain_opcode": self._tool_explain_opcode,
             "inspect_binary": self._tool_inspect_binary,
             "profile_hotspots": self._tool_profile_hotspots,
@@ -545,7 +932,11 @@ class McpServer:
         if raw is None:
             return None
         if not isinstance(raw, str) or not raw or "\x00" in raw:
-            raise ValueError("source_path must be a non-empty string")
+            raise _ToolPolicyError(
+                "source_path must be a non-empty string",
+                error_kind="invalid_path",
+                hint=_WORKSPACE_PATH_HINT,
+            )
         if self._workspace_root is None:
             return raw
         candidate = Path(raw)
@@ -553,7 +944,11 @@ class McpServer:
             candidate = self._workspace_root / candidate
         resolved = candidate.resolve()
         if not resolved.is_relative_to(self._workspace_root):
-            raise ValueError("source_path is outside the MCP workspace root")
+            raise _ToolPolicyError(
+                "source_path is outside the MCP workspace root",
+                error_kind="path_outside_workspace",
+                hint=_WORKSPACE_PATH_HINT,
+            )
         return str(resolved)
 
     def _confine_regular_file(self, raw: Any, *, field_name: str) -> str:
@@ -564,14 +959,34 @@ class McpServer:
             resolved, _st = confine_regular_file(raw, self._workspace_root)
         except PathConfinementError as exc:
             if exc.reason == "invalid":
-                raise ValueError(f"{field_name} must be a non-empty string") from exc
+                raise _ToolPolicyError(
+                    f"{field_name} must be a non-empty string",
+                    error_kind="invalid_path",
+                    hint=_WORKSPACE_PATH_HINT,
+                ) from exc
             if exc.reason == "escape":
-                raise ValueError(f"{field_name} is outside the MCP workspace root") from exc
+                raise _ToolPolicyError(
+                    f"{field_name} is outside the MCP workspace root",
+                    error_kind="path_outside_workspace",
+                    hint=_WORKSPACE_PATH_HINT,
+                ) from exc
             if exc.reason == "symlink":
-                raise ValueError(f"Symlinked {field_name} is disallowed in MCP") from exc
+                raise _ToolPolicyError(
+                    f"Symlinked {field_name} is disallowed in MCP",
+                    error_kind="symlink_disallowed",
+                    hint=_REGULAR_FILE_HINT,
+                ) from exc
             if exc.reason == "not_regular":
-                raise ValueError(f"{field_name} must be a regular file") from exc
-            raise ValueError(f"{field_name} is not accessible: {raw}") from exc
+                raise _ToolPolicyError(
+                    f"{field_name} must be a regular file",
+                    error_kind="not_regular_file",
+                    hint=_REGULAR_FILE_HINT,
+                ) from exc
+            raise _ToolPolicyError(
+                f"{field_name} is not accessible",
+                error_kind="path_not_accessible",
+                hint=_REGULAR_FILE_HINT,
+            ) from exc
         return str(resolved)
 
     def _write(self, out: BinaryIO, payload: dict[str, Any]) -> None:
@@ -601,7 +1016,12 @@ class McpServer:
     @staticmethod
     def _tool_response(payload: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
         return {
-            "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                }
+            ],
             "structuredContent": payload,
             "isError": is_error,
         }
@@ -659,6 +1079,19 @@ class McpServer:
             raise ValueError("compare_compilers requires string 'source_text'")
         src_path = self._as_source_path(arguments.get("source_path"))
         ft = str(arguments["filetype"]) if arguments.get("filetype") is not None else None
+        inferred_lang = infer_source_language(filetype=ft, source_path=src_path)
+        left_compiler = str(arguments.get("left_compiler", "auto"))
+        right_compiler = str(arguments.get("right_compiler", "auto"))
+        left_args = (
+            _as_str_tuple(arguments["left_args"])
+            if arguments.get("left_args") is not None
+            else _default_compare_args(left_compiler, inferred_lang, side="left")
+        )
+        right_args = (
+            _as_str_tuple(arguments["right_args"])
+            if arguments.get("right_args") is not None
+            else _default_compare_args(right_compiler, inferred_lang, side="right")
+        )
         syntax = _as_syntax(arguments.get("syntax"))
         demangle = _as_bool(arguments.get("demangle"), default=True, field_name="demangle")
 
@@ -666,8 +1099,8 @@ class McpServer:
             source_text=source_text,
             source_path=src_path,
             filetype=ft,
-            compiler_id=str(arguments.get("left_compiler", "auto")),
-            extra_args=_as_str_tuple(arguments.get("left_args", ["-O0"])),
+            compiler_id=left_compiler,
+            extra_args=left_args,
             syntax=syntax,
             demangle=demangle,
         )
@@ -675,8 +1108,8 @@ class McpServer:
             source_text=source_text,
             source_path=src_path,
             filetype=ft,
-            compiler_id=str(arguments.get("right_compiler", "auto")),
-            extra_args=_as_str_tuple(arguments.get("right_args", ["-O3"])),
+            compiler_id=right_compiler,
+            extra_args=right_args,
             syntax=syntax,
             demangle=demangle,
         )
@@ -710,6 +1143,7 @@ class McpServer:
         code_b = arguments.get("code_b")
         if not isinstance(code_a, str) or not isinstance(code_b, str):
             raise ValueError("compare_implementations requires string 'code_a' and 'code_b'")
+        src_path = self._as_source_path(arguments.get("source_path"))
         mcpu = _as_safe_mcpu(arguments.get("mcpu"))
         cmp_mca_args: tuple[str, ...] = (f"-mcpu={mcpu}",) if mcpu else ()
         max_reg_raw = arguments.get("max_regression_pct")
@@ -723,6 +1157,8 @@ class McpServer:
             right_code=code_b,
             left_label=str(arguments.get("label_a", "before")),
             right_label=str(arguments.get("label_b", "after")),
+            left_source_path=src_path,
+            right_source_path=src_path,
             compiler_id=str(arguments.get("compiler_id", "auto")),
             extra_args=_as_str_tuple(arguments.get("extra_args")),
             filetype=(
@@ -751,9 +1187,17 @@ class McpServer:
         if not isinstance(source_text, str):
             raise ValueError("analyze_performance requires string 'source_text'")
         src_path = self._as_source_path(arguments.get("source_path"))
-        ft = str(arguments.get("filetype", "cpp"))
-        compiler_id = str(arguments.get("compiler_id", "clang"))
-        base_args = _as_str_tuple(arguments.get("extra_args", ["-O2"]))
+        raw_ft = arguments.get("filetype")
+        ft = str(raw_ft) if raw_ft is not None else None
+        inferred_lang = infer_source_language(filetype=ft, source_path=src_path)
+        compiler_id = (
+            str(arguments["compiler_id"]) if arguments.get("compiler_id") is not None else "auto"
+        )
+        base_args = (
+            _as_str_tuple(arguments["extra_args"])
+            if arguments.get("extra_args") is not None
+            else _default_perf_args(compiler_id, inferred_lang)
+        )
         mcpu = _as_safe_mcpu(arguments.get("mcpu"))
         pattern = _as_safe_remarks_pattern(arguments.get("remarks_pattern"))
         remarks_mode = _as_remarks_mode(arguments.get("remarks"), default="all", allow_off=False)
@@ -779,23 +1223,31 @@ class McpServer:
             validate_adapter=_validate_mcp_adapter,
         )
 
-        perf_mca_args: tuple[str, ...] = (*base_args, f"-mcpu={mcpu}") if mcpu else base_args
-        mca_res = compile_source(
-            CompileRequest(
-                source_text=source_text,
-                source_path=src_path,
-                filetype=ft,
-                compiler_id="llvm-mca",
-                extra_args=perf_mca_args,
-                syntax=syntax,
-                demangle=demangle,
-            ),
-            registry=self._registry,
-            trust_store=self._trust_store,
-            validate_extra_args=_validate_mcp_extra_args,
-            validate_adapter=_validate_mcp_adapter,
-        )
-        mca_metrics = extract_mca_metrics([ln.text for ln in mca_res.lines]) if mca_res.ok else None
+        mca_available = False
+        mca_report_preview: list[str] = []
+        mca_metrics = None
+        if _supports_llvm_mca(compiler_id, inferred_lang):
+            perf_mca_args: tuple[str, ...] = (*base_args, f"-mcpu={mcpu}") if mcpu else base_args
+            mca_res = compile_source(
+                CompileRequest(
+                    source_text=source_text,
+                    source_path=src_path,
+                    filetype=ft,
+                    compiler_id="llvm-mca",
+                    extra_args=perf_mca_args,
+                    syntax=syntax,
+                    demangle=demangle,
+                ),
+                registry=self._registry,
+                trust_store=self._trust_store,
+                validate_extra_args=_validate_mcp_extra_args,
+                validate_adapter=_validate_mcp_adapter,
+            )
+            if mca_res.ok:
+                mca_available = True
+                mca_metrics = extract_mca_metrics([ln.text for ln in mca_res.lines])
+                mca_report_preview = [ln.text for ln in mca_res.lines[:40]]
+
         metrics = extract_codegen_metrics(comp_res, mca=mca_metrics) if comp_res.ok else None
         selected = [r for r in comp_res.remarks if _match_remarks_pattern(r.pass_name, pattern)]
         perf_payload: dict[str, Any] = {
@@ -806,11 +1258,137 @@ class McpServer:
             "remarks_summary": summarize_remarks(selected),
             "files": list(comp_res.files),
             "diagnostics": [d.to_dict() for d in comp_res.diagnostics],
-            "mca_available": mca_res.ok,
-            "mca_report_preview": [ln.text for ln in mca_res.lines[:40]] if mca_res.ok else [],
+            "mca_available": mca_available,
+            "mca_report_preview": mca_report_preview,
             "error": None if comp_res.ok else (comp_res.error_kind or "compile_error"),
         }
         return self._tool_response(perf_payload, is_error=not comp_res.ok)
+
+    def _tool_opt_pipeline(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        from vice_core import opt_pipeline as opt_pipeline_mod
+
+        source_text = arguments.get("source_text")
+        if not isinstance(source_text, str):
+            raise ValueError("opt_pipeline requires string 'source_text'")
+        src_path = self._as_source_path(arguments.get("source_path"))
+        raw_ft = arguments.get("filetype")
+        ft = str(raw_ft) if raw_ft is not None else None
+        extra_args = _as_str_tuple(arguments.get("extra_args"))
+        changed_only = _as_bool(
+            arguments.get("changed_only"), default=True, field_name="changed_only"
+        )
+        strip_metadata = _as_bool(
+            arguments.get("strip_metadata"), default=True, field_name="strip_metadata"
+        )
+        demangle = _as_bool(arguments.get("demangle"), default=True, field_name="demangle")
+        max_passes_raw = arguments.get("max_passes", 50)
+        if not isinstance(max_passes_raw, int) or isinstance(max_passes_raw, bool):
+            raise ValueError("max_passes must be an integer")
+        max_passes = max(1, min(max_passes_raw, 200))
+        timeout_raw = arguments.get("timeout_ms", 15_000)
+        if not isinstance(timeout_raw, int) or isinstance(timeout_raw, bool):
+            raise ValueError("timeout_ms must be an integer")
+        timeout_ms = max(500, min(timeout_raw, 30_000))
+
+        is_mlir = opt_pipeline_mod._is_mlir_request(ft, src_path)
+        inferred_lang = (
+            "mlir" if is_mlir else infer_source_language(filetype=ft, source_path=src_path)
+        )
+        if not is_mlir and inferred_lang not in ("c", "cpp"):
+            raise _ToolPolicyError(
+                f"opt_pipeline does not support language {inferred_lang!r}",
+                error_kind="unsupported_language",
+                hint="Use opt_pipeline with C, C++, or MLIR sources (filetype: c, cpp, or mlir).",
+            )
+
+        target_id = "mlir" if is_mlir else "clang"
+        adapter = self._registry.get(target_id)
+        if adapter is None:
+            raise _ToolPolicyError(
+                f"Adapter {target_id!r} is unavailable",
+                error_kind="adapter_unavailable",
+                hint=_ADAPTER_POLICY_HINT,
+            )
+        _validate_mcp_adapter(adapter)
+        policy_fn = getattr(adapter, "flag_policy", None)
+        policy = policy_fn() if callable(policy_fn) else None
+        _validate_mcp_extra_args(extra_args, policy)
+
+        result = opt_pipeline_mod.run_opt_pipeline(
+            source_text=source_text,
+            source_path=src_path,
+            filetype=ft,
+            extra_args=extra_args,
+            changed_only=changed_only,
+            strip_metadata=strip_metadata,
+            demangle=demangle,
+            max_passes=max_passes,
+            timeout_ms=timeout_ms,
+            trust_store=self._trust_store,
+        )
+        return self._tool_response(result.to_dict(), is_error=not result.ok)
+
+    def _tool_source_cost(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        from vice_core.parsers.llvm_mca import McaInstructionMetric, parse_llvm_mca_metrics
+        from vice_core.source_cost import compute_source_cost
+
+        source_text = arguments.get("source_text")
+        if not isinstance(source_text, str):
+            raise ValueError("source_cost requires string 'source_text'")
+        src_path = self._as_source_path(arguments.get("source_path"))
+        raw_ft = arguments.get("filetype")
+        ft = str(raw_ft) if raw_ft is not None else None
+        inferred_lang = infer_source_language(filetype=ft, source_path=src_path)
+        compiler_id = str(arguments.get("compiler_id", "auto"))
+        extra_args = _as_str_tuple(arguments.get("extra_args"))
+        syntax = _as_syntax(arguments.get("syntax"))
+        demangle = _as_bool(arguments.get("demangle"), default=True, field_name="demangle")
+        include_mca = _as_bool(
+            arguments.get("include_mca"), default=False, field_name="include_mca"
+        )
+        file_id_raw = arguments.get("file_id")
+        if file_id_raw is not None and (
+            not isinstance(file_id_raw, int) or isinstance(file_id_raw, bool) or file_id_raw < 0
+        ):
+            raise ValueError("file_id must be a non-negative integer")
+
+        comp_res = compile_source(
+            CompileRequest(
+                source_text=source_text,
+                source_path=src_path,
+                filetype=ft,
+                compiler_id=compiler_id,
+                extra_args=extra_args,
+                syntax=syntax,
+                demangle=demangle,
+            ),
+            registry=self._registry,
+            trust_store=self._trust_store,
+            validate_extra_args=_validate_mcp_extra_args,
+            validate_adapter=_validate_mcp_adapter,
+        )
+        mca_metrics: tuple[McaInstructionMetric, ...] = ()
+        if include_mca and comp_res.ok and _supports_llvm_mca(compiler_id, inferred_lang):
+            mca_res = compile_source(
+                CompileRequest(
+                    source_text=source_text,
+                    source_path=src_path,
+                    filetype=ft,
+                    compiler_id="llvm-mca",
+                    extra_args=extra_args,
+                    syntax=syntax,
+                    demangle=demangle,
+                ),
+                registry=self._registry,
+                trust_store=self._trust_store,
+                validate_extra_args=_validate_mcp_extra_args,
+                validate_adapter=_validate_mcp_adapter,
+            )
+            if mca_res.ok:
+                mca_metrics = parse_llvm_mca_metrics("\n".join(ln.text for ln in mca_res.lines))
+
+        report = compute_source_cost(comp_res, mca_metrics=mca_metrics, file_id=file_id_raw)
+        return self._tool_response(report.to_dict(), is_error=not report.ok)
 
     def _tool_explain_opcode(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         mnemonic = arguments.get("mnemonic")
@@ -897,6 +1475,12 @@ class McpServer:
                 fmt=fmt,
             )
         except (ProfileSecurityError, ValueError) as exc:
+            if isinstance(exc, ProfileSecurityError):
+                raise _ToolPolicyError(
+                    str(exc),
+                    error_kind="path_policy",
+                    hint=_REGULAR_FILE_HINT,
+                ) from exc
             raise ValueError(str(exc)) from exc
 
         asm_lines: tuple[AsmLine, ...] = ()
@@ -967,7 +1551,11 @@ class McpServer:
                 payload = base_rep.to_dict()
                 ok_flag = base_rep.ok
         except BinarySizeError as exc:
-            raise ValueError(str(exc)) from exc
+            raise _ToolPolicyError(
+                str(exc),
+                error_kind="path_policy",
+                hint=_REGULAR_FILE_HINT,
+            ) from exc
         return self._tool_response(payload, is_error=not ok_flag)
 
     def handle_line(self, raw_line: bytes, out: BinaryIO) -> None:
@@ -1040,6 +1628,51 @@ class McpServer:
                 tool_res = self._call_tool(tool_name, tool_args)
             except KeyError as exc:
                 self._send_error(out, req_id, ERR_METHOD_NOT_FOUND, str(exc))
+                return
+            except FlagPolicyError as exc:
+                self._send_result(
+                    out,
+                    req_id,
+                    self._tool_response(
+                        {
+                            "ok": False,
+                            "error": str(exc),
+                            "error_kind": "flag_policy",
+                            "hint": _FLAG_POLICY_HINT,
+                        },
+                        is_error=True,
+                    ),
+                )
+                return
+            except SecurityBoundaryError as exc:
+                self._send_result(
+                    out,
+                    req_id,
+                    self._tool_response(
+                        {
+                            "ok": False,
+                            "error": str(exc),
+                            "error_kind": "security_boundary",
+                            "hint": _ADAPTER_POLICY_HINT,
+                        },
+                        is_error=True,
+                    ),
+                )
+                return
+            except _ToolPolicyError as exc:
+                self._send_result(
+                    out,
+                    req_id,
+                    self._tool_response(
+                        {
+                            "ok": False,
+                            "error": str(exc),
+                            "error_kind": exc.error_kind,
+                            "hint": exc.hint,
+                        },
+                        is_error=True,
+                    ),
+                )
                 return
             except ValueError as exc:
                 self._send_error(out, req_id, ERR_INVALID_PARAMS, str(exc))
