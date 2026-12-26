@@ -290,6 +290,13 @@
     .entry-body p:last-child {
       margin-bottom: 0;
     }
+    ul.vimdoc-list {
+      margin: 6px 0 8px;
+      padding-left: 1.4rem;
+    }
+    ul.vimdoc-list li {
+      margin-bottom: 4px;
+    }
 
     pre.vimdoc-code {
       margin: 12px 0;
@@ -361,8 +368,9 @@
           <li><a href="#vice-commands">2. Commands</a></li>
           <li><a href="#vice-mappings">3. Mappings</a></li>
           <li><a href="#vice-options">4. Configuration</a></li>
-          <li><a href="#vice-lua">5. Neovim Lua API</a></li>
-          <li><a href="#vice-security">6. Custom Compilers &amp; Security</a></li>
+          <li><a href="#vice-highlights">5. Highlight Groups</a></li>
+          <li><a href="#vice-lua">6. Neovim Lua API</a></li>
+          <li><a href="#vice-security">7. Custom Compilers &amp; Security</a></li>
       </ul>
       <div class="sidebar-meta">
         Generated directly from <a href="https://github.com/vstiago/vice/blob/main/doc/vice.txt"><code>doc/vice.txt</code></a>.
@@ -390,12 +398,14 @@
     <h2>2. Commands</h2>
     <a class="vimdoc-tag" href="#vice-commands">*vice-commands*</a>
   </div>
-  <article class="doc-entry cmd-entry" id="viceopen" data-search=":viceopen [compiler] [flags...] :viceopen         open a synchronized scratch output pane (`vice://...`) for the         current buffer. with no compiler (or `auto`), routes automatically by         filetype/extension across c/c++ (`clang`/`gcc`/`msvc`), cuda         (`cuda-ptx`/`cuda-sass`), mlir (`mlir`), python (`python-dis`), sql         (`sqlite` vdbe), java (`java`), rust (`rustc`), go (`go`), and zig         (`zig`). you may invoke `:viceopen` multiple times on the same buffer         (e.g., `:viceopen clang -o2`, `:viceopen llvm-mca`, `:viceopen         cuda-sass`, or `:viceopen python-dis -o1`) to inspect or compare         outputs side-by-side.">
+  <article class="doc-entry cmd-entry" id="viceopen" data-search=":viceopen [compiler] [flags...] :viceopen         open a synchronized scratch output pane (`vice://...`) for the         current buffer. with no compiler (or `auto`), routes automatically by         filetype/extension across the 20 primary adapters; the 8 auxiliary         analysis views (`cuda-sass`, `haskell-core`, `llvm-ir`, `llvm-mca`,         `objdump`, `preprocess`, `python-ast`, `wasm`) are selected explicitly         by adapter id (or dedicated commands such as `:vicepreprocess`). all 28         built-in adapters:         - systems &amp; c-family: `clang`, `gcc`, `msvc`, `rustc`, `zig`, `go`,           `swift`, `ocaml`, `haskell`, `haskell-core`, `nim`, `odin`,           `preprocess`         - ir, analysis &amp; binary: `llvm-ir`, `llvm-mca`, `objdump`, `wasm`         - gpu &amp; ml dialects: `cuda-ptx`, `cuda-sass`, `amdgpu`, `spirv`, `mlir`         - bytecode &amp; ast: `python-dis`, `python-ast`, `java`, `node-v8`,           `luajit`, `sqlite`         you may invoke `:viceopen` multiple times on the same buffer (e.g.,         `:viceopen clang -o2`, `:viceopen llvm-mca`, `:viceopen cuda-sass`, or         `:viceopen python-dis -o1`) to inspect or compare outputs side-by-side.">
   <div class="entry-head">
     <code class="entry-sig">:ViceOpen [compiler] [flags...]</code>
     <a class="vimdoc-tag" href="#viceopen">*:ViceOpen*</a>
   </div>
-  <div class="entry-body"><p>Open a synchronized scratch output pane (<code>vice://...</code>) for the current buffer. With no compiler (or <code>auto</code>), routes automatically by filetype/extension across C/C++ (<code>clang</code>/<code>gcc</code>/<code>msvc</code>), CUDA (<code>cuda-ptx</code>/<code>cuda-sass</code>), MLIR (<code>mlir</code>), Python (<code>python-dis</code>), SQL (<code>sqlite</code> VDBE), Java (<code>java</code>), Rust (<code>rustc</code>), Go (<code>go</code>), and Zig (<code>zig</code>). You may invoke <code>:ViceOpen</code> multiple times on the same buffer (e.g., <code>:ViceOpen clang -O2</code>, <code>:ViceOpen llvm-mca</code>, <code>:ViceOpen cuda-sass</code>, or <code>:ViceOpen python-dis -O1</code>) to inspect or compare outputs side-by-side.</p></div>
+  <div class="entry-body"><p>Open a synchronized scratch output pane (<code>vice://...</code>) for the current buffer. With no compiler (or <code>auto</code>), routes automatically by filetype/extension across the 20 primary adapters; the 8 auxiliary analysis views (<code>cuda-sass</code>, <code>haskell-core</code>, <code>llvm-ir</code>, <code>llvm-mca</code>, <code>objdump</code>, <code>preprocess</code>, <code>python-ast</code>, <code>wasm</code>) are selected explicitly by adapter ID (or dedicated commands such as <code>:VicePreprocess</code>). All 28 built-in adapters:</p>
+<ul class="vimdoc-list"><li>Systems &amp; C-family: <code>clang</code>, <code>gcc</code>, <code>msvc</code>, <code>rustc</code>, <code>zig</code>, <code>go</code>, <code>swift</code>, <code>ocaml</code>, <code>haskell</code>, <code>haskell-core</code>, <code>nim</code>, <code>odin</code>, <code>preprocess</code></li><li>IR, analysis &amp; binary: <code>llvm-ir</code>, <code>llvm-mca</code>, <code>objdump</code>, <code>wasm</code></li><li>GPU &amp; ML dialects: <code>cuda-ptx</code>, <code>cuda-sass</code>, <code>amdgpu</code>, <code>spirv</code>, <code>mlir</code></li><li>Bytecode &amp; AST: <code>python-dis</code>, <code>python-ast</code>, <code>java</code>, <code>node-v8</code>, <code>luajit</code>, <code>sqlite</code></li></ul>
+<p>You may invoke <code>:ViceOpen</code> multiple times on the same buffer (e.g., <code>:ViceOpen clang -O2</code>, <code>:ViceOpen llvm-mca</code>, <code>:ViceOpen cuda-sass</code>, or <code>:ViceOpen python-dis -O1</code>) to inspect or compare outputs side-by-side.</p></div>
 </article>
 <article class="doc-entry cmd-entry" id="vicecompare" data-search=":vicecompare [speca] vs [specb] :vicecompare         convenience command opening two synchronized mirrors side-by-side for         the current source buffer. with no arguments, defaults are filetype-         aware: `-o0` vs `-o3` (c/c++), `-o0` vs `-o1` (python), `-c opt-level=0`         vs `-c opt-level=3` (rust), `-g` vs `-g:lines` (java), `/od` vs `/o2`         (msvc).         examples:             :vicecompare             :vicecompare clang -o0 vs clang -o3             :vicecompare clang -o2 vs llvm-ir -o1             :vicecompare gcc clang">
   <div class="entry-head">
@@ -424,10 +434,12 @@
 </article>
 <article class="doc-entry cmd-entry" id="viceremarks" data-search=":viceremarks [missed|passed|analysis|all|off] :viceremarks         show compiler optimization remarks inline on the source buffer and         recompile immediately. the engine collects them opt-in (clang         optimization records / `-rpass*`, gcc `-fopt-info`, rustc         `-c remark=all`) and returns structured schema v1.x `remarks`.         without an argument the command toggles between `off` and         |g:vice_remarks_default|; `&lt;tab&gt;` completes the modes. inside a         `vice://` pane it applies to that pane only, otherwise to every mirror         of the source buffer. any other argument is treated as a pass-name         regex filter with mode `all` (e.g., `:viceremarks loop-vectorize`).         rendering:         - neovim: end-of-line extmark virtual text.         - vim 9: virtual-text properties (`text_align: &#x27;after&#x27;`).         - vim 8.2 (or |g:vice_remarks_virtual_text| `= 0`): `r!`/`r+`/`r?`           signs keyed by `bufnr`, echoing the remark when the cursor lands on           the line.         one label per line shows the most important remark (missed &gt; passed &gt;         analysis) plus `(+n)` for the rest; highlight groups are         `viceremarkmissed`, `viceremarkpassed` and `viceremarkanalysis`. all         remarks also populate a quickfix list titled `&#x27;vice remarks&#x27;` (see         |g:vice_remarks_list|), replaced in place on every recompile without         clobbering your current `:grep`/`:make` list. use `]r` / `[r` in the         source buffer to jump between remark lines. compilers without remark         support (e.g. `zig`, `llvm-ir`, `preprocess`) report a `note`         diagnostic instead.">
   <div class="entry-head">
-    <code class="entry-sig">:ViceRemarks [missed<span class="vimdoc-link">passed</span>analysis<span class="vimdoc-link">all</span>off]</code>
+    <code class="entry-sig">:ViceRemarks [missed|passed|analysis|all|off]</code>
     <a class="vimdoc-tag" href="#viceremarks">*:ViceRemarks*</a>
   </div>
-  <div class="entry-body"><p>Show compiler optimization remarks inline on the source buffer and recompile immediately. The engine collects them opt-in (Clang optimization records / <code>-Rpass*</code>, GCC <code>-fopt-info</code>, rustc <code>-C remark=all</code>) and returns structured Schema v1.x <code>remarks</code>. Without an argument the command toggles between <code>off</code> and <a class="vimdoc-link" href="#g-vice_remarks_default">g:vice_remarks_default</a>; <code>&lt;Tab&gt;</code> completes the modes. Inside a <code>vice://</code> pane it applies to that pane only, otherwise to every mirror of the source buffer. Any other argument is treated as a pass-name regex filter with mode <code>all</code> (e.g., <code>:ViceRemarks loop-vectorize</code>). Rendering: - Neovim: end-of-line extmark virtual text. - Vim 9: virtual-text properties (<code>text_align: &#x27;after&#x27;</code>). - Vim 8.2 (or <a class="vimdoc-link" href="#g-vice_remarks_virtual_text">g:vice_remarks_virtual_text</a> <code>= 0</code>): <code>R!</code>/<code>R+</code>/<code>R?</code> signs keyed by <code>bufnr</code>, echoing the remark when the cursor lands on the line. One label per line shows the most important remark (missed &gt; passed &gt; analysis) plus <code>(+N)</code> for the rest; highlight groups are <code>ViceRemarkMissed</code>, <code>ViceRemarkPassed</code> and <code>ViceRemarkAnalysis</code>. All remarks also populate a quickfix list titled <code>&#x27;vice remarks&#x27;</code> (see <a class="vimdoc-link" href="#g-vice_remarks_list">g:vice_remarks_list</a>), replaced in place on every recompile without clobbering your current <code>:grep</code>/<code>:make</code> list. Use <code>]r</code> / <code>[r</code> in the source buffer to jump between remark lines. Compilers without remark support (e.g. <code>zig</code>, <code>llvm-ir</code>, <code>preprocess</code>) report a <code>note</code> diagnostic instead.</p></div>
+  <div class="entry-body"><p>Show compiler optimization remarks inline on the source buffer and recompile immediately. The engine collects them opt-in (Clang optimization records / <code>-Rpass*</code>, GCC <code>-fopt-info</code>, rustc <code>-C remark=all</code>) and returns structured Schema v1.x <code>remarks</code>. Without an argument the command toggles between <code>off</code> and <a class="vimdoc-link" href="#g-vice_remarks_default">g:vice_remarks_default</a>; <code>&lt;Tab&gt;</code> completes the modes. Inside a <code>vice://</code> pane it applies to that pane only, otherwise to every mirror of the source buffer. Any other argument is treated as a pass-name regex filter with mode <code>all</code> (e.g., <code>:ViceRemarks loop-vectorize</code>). Rendering:</p>
+<ul class="vimdoc-list"><li>Neovim: end-of-line extmark virtual text.</li><li>Vim 9: virtual-text properties (<code>text_align: &#x27;after&#x27;</code>).</li><li>Vim 8.2 (or <a class="vimdoc-link" href="#g-vice_remarks_virtual_text">g:vice_remarks_virtual_text</a> <code>= 0</code>): <code>R!</code>/<code>R+</code>/<code>R?</code> signs keyed by <code>bufnr</code>, echoing the remark when the cursor lands on the line.</li></ul>
+<p>One label per line shows the most important remark (missed &gt; passed &gt; analysis) plus <code>(+N)</code> for the rest; highlight groups are <code>ViceRemarkMissed</code>, <code>ViceRemarkPassed</code> and <code>ViceRemarkAnalysis</code>. All remarks also populate a quickfix list titled <code>&#x27;vice remarks&#x27;</code> (see <a class="vimdoc-link" href="#g-vice_remarks_list">g:vice_remarks_list</a>), replaced in place on every recompile without clobbering your current <code>:grep</code>/<code>:make</code> list. Use <code>]r</code> / <code>[r</code> in the source buffer to jump between remark lines. Compilers without remark support (e.g. <code>zig</code>, <code>llvm-ir</code>, <code>preprocess</code>) report a <code>note</code> diagnostic instead.</p></div>
 </article>
 <article class="doc-entry cmd-entry" id="viceexplain" data-search=":viceexplain [mnemonic] :viceexplain         display an offline instruction reference (326 opcodes across 9 isas:         x86-64, arm64, risc-v, cuda ptx, amdgpu, spir-v, python bytecode, jvm         bytecode, and webassembly) for the opcode on the current line or the         given mnemonic. also mapped buffer-locally to `k` in `vice://` panes.">
   <div class="entry-head">
@@ -438,24 +450,24 @@
 </article>
 <article class="doc-entry cmd-entry" id="vicesnapshot" data-search=":vicesnapshot[!] [label|clear|git [ref]] :vicesnapshot         pin the current compiled output of the active mirror(s) as a refactor         baseline. subsequent edits display the live instruction-count delta         (`[snap: -4 insns]`, `[snap: +2 insns]`, `[snap: =]`) in the pane         statusline and label-normalized `+`/`-`/`~` gutter diff cues relative         to the baseline.         pass `git [ref]` (e.g., `:vicesnapshot git`, `:vicesnapshot git main`,         `:vicesnapshot git head~1`) to compile the file as it existed at that         git revision via `git show` (without modifying your working tree) and         pin it as the baseline. run `:vicesnapshot clear` or `:vicesnapshot!`         to clear the pinned baseline.">
   <div class="entry-head">
-    <code class="entry-sig">:ViceSnapshot[!] [label<span class="vimdoc-link">clear</span>git [ref]]</code>
+    <code class="entry-sig">:ViceSnapshot[!] [label|clear|git [ref]]</code>
     <a class="vimdoc-tag" href="#vicesnapshot">*:ViceSnapshot*</a>
   </div>
   <div class="entry-body"><p>Pin the current compiled output of the active mirror(s) as a refactor baseline. Subsequent edits display the live instruction-count delta (<code>[snap: -4 insns]</code>, <code>[snap: +2 insns]</code>, <code>[snap: =]</code>) in the pane statusline and label-normalized <code>+</code>/<code>-</code>/<code>~</code> gutter diff cues relative to the baseline. Pass <code>git [ref]</code> (e.g., <code>:ViceSnapshot git</code>, <code>:ViceSnapshot git main</code>, <code>:ViceSnapshot git HEAD~1</code>) to compile the file as it existed at that git revision via <code>git show</code> (without modifying your working tree) and pin it as the baseline. Run <code>:ViceSnapshot clear</code> or <code>:ViceSnapshot!</code> to clear the pinned baseline.</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="vicepasses" data-search=":vicepasses[!] [flags...] :vicepasses         run clang with `-s -emit-llvm -mllvm -print-after-all` (defaulting to         `-o2` if no `-o*` flag is passed) — or `mlir-opt --mlir-print-ir-after-all`         on `.mlir` buffers — and open two synchronized scratch panes:         `vice://passes/list` (pass names and `+a/-r/~m` ir deltas) and         `vice://passes/ir` (llvm/mlir ir with per-pass semantic diff cues and         ssa cursor highlighting). add `!` to include no-op passes that left         the ir unchanged. use `j`/`k`/`&lt;cr&gt;`, `]p`/`[p` to step passes, and         `q` to close the explorer.">
+<article class="doc-entry cmd-entry" id="vicepasses" data-search=":vicepasses[!] [flags...] :vicepasses         run clang with `-s -emit-llvm -mllvm -print-after-all` (defaulting to         `-o2` if no `-o*` flag is passed) — or `mlir-opt --mlir-print-ir-after-all`         on `.mlir` buffers — and open two synchronized scratch panes:         `vice://passes/list` (pass names and `+a/-r/~m` ir deltas) and         `vice://passes/ir` (llvm/mlir ir with per-pass semantic diff cues and         ssa cursor highlighting). add `!` to include no-op passes that left         the ir unchanged. use `j`/`k`/`&lt;cr&gt;`, `]p`/`[p` to step passes, and         `q` to close the explorer. `&lt;tab&gt;` completes optimization flags         (`-o0`..`-oz`, `-std=c11/c17/c++17/c++20/c++23`, `-march=native`) and         mlir pass flags (`--canonicalize`, `--cse`, `--inline`,         `--loop-invariant-code-motion`, `--symbol-dce`, `--pass-pipeline=`).">
   <div class="entry-head">
     <code class="entry-sig">:VicePasses[!] [flags...]</code>
     <a class="vimdoc-tag" href="#vicepasses">*:VicePasses*</a>
   </div>
-  <div class="entry-body"><p>Run Clang with <code>-S -emit-llvm -mllvm -print-after-all</code> (defaulting to <code>-O2</code> if no <code>-O*</code> flag is passed) — or <code>mlir-opt --mlir-print-ir-after-all</code> on <code>.mlir</code> buffers — and open two synchronized scratch panes: <code>vice://passes/list</code> (pass names and <code>+A/-R/~M</code> IR deltas) and <code>vice://passes/ir</code> (LLVM/MLIR IR with per-pass semantic diff cues and SSA cursor highlighting). Add <code>!</code> to include no-op passes that left the IR unchanged. Use <code>j</code>/<code>k</code>/<code>&lt;CR&gt;</code>, <code>]p</code>/<code>[p</code> to step passes, and <code>q</code> to close the explorer.</p></div>
+  <div class="entry-body"><p>Run Clang with <code>-S -emit-llvm -mllvm -print-after-all</code> (defaulting to <code>-O2</code> if no <code>-O*</code> flag is passed) — or <code>mlir-opt --mlir-print-ir-after-all</code> on <code>.mlir</code> buffers — and open two synchronized scratch panes: <code>vice://passes/list</code> (pass names and <code>+A/-R/~M</code> IR deltas) and <code>vice://passes/ir</code> (LLVM/MLIR IR with per-pass semantic diff cues and SSA cursor highlighting). Add <code>!</code> to include no-op passes that left the IR unchanged. Use <code>j</code>/<code>k</code>/<code>&lt;CR&gt;</code>, <code>]p</code>/<code>[p</code> to step passes, and <code>q</code> to close the explorer. <code>&lt;Tab&gt;</code> completes optimization flags (<code>-O0</code>..<code>-Oz</code>, <code>-std=c11/c17/c++17/c++20/c++23</code>, <code>-march=native</code>) and MLIR pass flags (<code>--canonicalize</code>, <code>--cse</code>, <code>--inline</code>, <code>--loop-invariant-code-motion</code>, <code>--symbol-dce</code>, <code>--pass-pipeline=</code>).</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="vicepreprocess" data-search=":vicepreprocess [flags...] :vicepreprocess         expand c/c++ macros and `#include`s via `clang -e` (or `gcc -e`) in a         live synchronized pane, collapsing system headers and mapping expanded         lines back to your primary buffer.">
+<article class="doc-entry cmd-entry" id="vicepreprocess" data-search=":vicepreprocess [flags...] :vicepreprocess         expand c/c++ macros and `#include`s via `clang -e` (or `gcc -e`) in a         live synchronized pane, collapsing system headers and mapping expanded         lines back to your primary buffer. `&lt;tab&gt;` completes `-d`, `-i`, `-u`,         `-std=c11/c17/c++17`, and standard compiler flags.">
   <div class="entry-head">
     <code class="entry-sig">:VicePreprocess [flags...]</code>
     <a class="vimdoc-tag" href="#vicepreprocess">*:VicePreprocess*</a>
   </div>
-  <div class="entry-body"><p>Expand C/C++ macros and <code>#include</code>s via <code>clang -E</code> (or <code>gcc -E</code>) in a live synchronized pane, collapsing system headers and mapping expanded lines back to your primary buffer.</p></div>
+  <div class="entry-body"><p>Expand C/C++ macros and <code>#include</code>s via <code>clang -E</code> (or <code>gcc -E</code>) in a live synchronized pane, collapsing system headers and mapping expanded lines back to your primary buffer. <code>&lt;Tab&gt;</code> completes <code>-D</code>, <code>-I</code>, <code>-U</code>, <code>-std=c11/c17/c++17</code>, and standard compiler flags.</p></div>
 </article>
 <article class="doc-entry cmd-entry" id="vicetogglehighlight" data-search=":vicetogglehighlight :vicetogglehighlight         toggle source-to-assembly line highlighting for the current session.">
   <div class="entry-head">
@@ -492,12 +504,12 @@
   </div>
   <div class="entry-body"><p>Toggle inline per-source-line instruction counts (<code>[N insns]</code>) using Neovim extmarks or Vim virtual-text properties.</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="vicecompilers" data-search=":vicecompilers :vicecompilers         list all built-in and user-configured compilers with availability and         target triple information.">
+<article class="doc-entry cmd-entry" id="vicecompilers" data-search=":vicecompilers :vicecompilers         list all built-in and user-configured compilers with availability and         target triple information in a read-only `vice://compilers` pane         (press `q` to close).">
   <div class="entry-head">
     <code class="entry-sig">:ViceCompilers</code>
     <a class="vimdoc-tag" href="#vicecompilers">*:ViceCompilers*</a>
   </div>
-  <div class="entry-body"><p>List all built-in and user-configured compilers with availability and target triple information.</p></div>
+  <div class="entry-body"><p>List all built-in and user-configured compilers with availability and target triple information in a read-only <code>vice://compilers</code> pane (press <code>q</code> to close).</p></div>
 </article>
 <article class="doc-entry cmd-entry" id="vicetogglejumps" data-search=":vicetogglejumps :vicetogglejumps         toggle unicode cfg jump-arrow lanes in assembly scratch panes         (x86-64, arm64, ptx, risc-v).">
   <div class="entry-head">
@@ -520,12 +532,14 @@
   </div>
   <div class="entry-body"><p>Toggle source-side cost heatmap on the source buffer, reusing <code>ViceHeatCool</code>/<code>ViceHeatWarm</code>/<code>ViceHeatHot</code> gutter/line highlights and showing <code>[N insns · Bc · Kc]</code> end-of-line badges (Vim 8.2: signs fallback). Stores the summary badge in <code>b:vice_source_cost_status</code> on the source buffer and appends it to <code>b:vice_status</code> in mirror panes.</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="vicematrix" data-search=":vicematrix [compilers/flags...] :vicematrix         compile the current buffer across multiple compilers/versions in         parallel and open a read-only summary pane (`vice://matrix/&lt;bufnr&gt;`)         with instruction, branch, call, simd, memory, and optional mca         rthroughput metrics. best (`*`, `vicediffadd`) and worst (`!`,         `vicediffdelete`) rows are highlighted; press `&lt;cr&gt;` on any row to         open that compiler&#x27;s mirror pane.">
+<article class="doc-entry cmd-entry" id="vicematrix" data-search=":vicematrix [flags...] [compilers...] :vicematrix         compile the current buffer across multiple compilers/versions in         parallel and open a read-only summary pane (`vice://matrix/&lt;bufnr&gt;`)         with instruction, branch, call, simd, memory, and optional mca         rthroughput metrics. best (`*`, `vicediffadd`) and worst (`!`,         `vicediffdelete`) rows are highlighted; press `&lt;cr&gt;` on any row to         open that compiler&#x27;s mirror pane and `q` to close.         flags:         - `--preset name` (or `--preset=name`): run a `[[matrix]]` preset from           user-owned `compilers.toml`.         - `--discover`: probe installed versioned toolchains automatically.         - `--include-mca` / `--mca`: include `llvm-mca` rthroughput metrics.         vimscript callers may also pass a dict to `vice#matrix#open({...})`         with keys `compilers`, `extra_args`, `preset`, `discover`, and         `include_mca`.">
   <div class="entry-head">
-    <code class="entry-sig">:ViceMatrix [compilers/flags...]</code>
+    <code class="entry-sig">:ViceMatrix [flags...] [compilers...]</code>
     <a class="vimdoc-tag" href="#vicematrix">*:ViceMatrix*</a>
   </div>
-  <div class="entry-body"><p>Compile the current buffer across multiple compilers/versions in parallel and open a read-only summary pane (<code>vice://matrix/&lt;bufnr&gt;</code>) with instruction, branch, call, SIMD, memory, and optional MCA RThroughput metrics. Best (<code>*</code>, <code>ViceDiffAdd</code>) and worst (<code>!</code>, <code>ViceDiffDelete</code>) rows are highlighted; press <code>&lt;CR&gt;</code> on any row to open that compiler&#x27;s mirror pane.</p></div>
+  <div class="entry-body"><p>Compile the current buffer across multiple compilers/versions in parallel and open a read-only summary pane (<code>vice://matrix/&lt;bufnr&gt;</code>) with instruction, branch, call, SIMD, memory, and optional MCA RThroughput metrics. Best (<code>*</code>, <code>ViceDiffAdd</code>) and worst (<code>!</code>, <code>ViceDiffDelete</code>) rows are highlighted; press <code>&lt;CR&gt;</code> on any row to open that compiler&#x27;s mirror pane and <code>q</code> to close. Flags:</p>
+<ul class="vimdoc-list"><li><code>--preset NAME</code> (or <code>--preset=NAME</code>): run a <code>[[matrix]]</code> preset from user-owned <code>compilers.toml</code>.</li><li><code>--discover</code>: probe installed versioned toolchains automatically.</li><li><code>--include-mca</code> / <code>--mca</code>: include <code>llvm-mca</code> RThroughput metrics.</li></ul>
+<p>Vimscript callers may also pass a dict to <code>vice#matrix#open({...})</code> with keys <code>compilers</code>, <code>extra_args</code>, <code>preset</code>, <code>discover</code>, and <code>include_mca</code>.</p></div>
 </article>
 <article class="doc-entry cmd-entry" id="viceshowinlined" data-search=":viceshowinlined :viceshowinlined         toggle `// inlined from &lt;file&gt;:&lt;line&gt;` virtual-text annotations on         assembly lines mapped to header/inlined files (`source_file_id &gt; 0`).">
   <div class="entry-head">
@@ -534,19 +548,19 @@
   </div>
   <div class="entry-body"><p>Toggle <code>// inlined from &lt;file&gt;:&lt;line&gt;</code> virtual-text annotations on assembly lines mapped to header/inlined files (<code>source_file_id &gt; 0</code>).</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="viceinspectbin" data-search=":viceinspectbin {file} [symbol] :viceinspectbin         inspect a compiled binary or object file (`.o`/`.so`/elf/mach-o/pe).         without `{symbol}`, lists defined function symbols (press `&lt;cr&gt;` to         disassemble). with `{symbol}`, disassembles that symbol directly with         dwarf v4/v5 or pdb source line mapping (plus `objdump -d -l` fallback)         and bidirectional highlights when the primary source buffer is open.         cli flags: `vice inspect --workspace-root &lt;dir&gt; --no-debug-lines`.">
+<article class="doc-entry cmd-entry" id="viceinspectbin" data-search=":viceinspectbin {file} [symbol] :viceinspectbin         inspect a compiled binary or object file (`.o`/`.so`/elf/mach-o/pe)         in a reused `vice://inspect-bin/&lt;bufnr&gt;` pane. without `{symbol}`,         lists defined function symbols (press `&lt;cr&gt;` to disassemble into the         same pane). with `{symbol}`, disassembles that symbol directly with         dwarf v4/v5 or pdb source line mapping (plus `objdump -d -l` fallback)         and bidirectional highlights when the primary source buffer is open.         cli flags: `vice inspect --workspace-root &lt;dir&gt; --no-debug-lines`.">
   <div class="entry-head">
     <code class="entry-sig">:ViceInspectBin <span class="vimdoc-arg">{file}</span> [symbol]</code>
     <a class="vimdoc-tag" href="#viceinspectbin">*:ViceInspectBin*</a>
   </div>
-  <div class="entry-body"><p>Inspect a compiled binary or object file (<code>.o</code>/<code>.so</code>/ELF/Mach-O/PE). Without <code>{symbol}</code>, lists defined function symbols (press <code>&lt;CR&gt;</code> to disassemble). With <code>{symbol}</code>, disassembles that symbol directly with DWARF v4/v5 or PDB source line mapping (plus <code>objdump -d -l</code> fallback) and bidirectional highlights when the primary source buffer is open. CLI flags: <code>vice inspect --workspace-root &lt;dir&gt; --no-debug-lines</code>.</p></div>
+  <div class="entry-body"><p>Inspect a compiled binary or object file (<code>.o</code>/<code>.so</code>/ELF/Mach-O/PE) in a reused <code>vice://inspect-bin/&lt;bufnr&gt;</code> pane. Without <code>{symbol}</code>, lists defined function symbols (press <code>&lt;CR&gt;</code> to disassemble into the same pane). With <code>{symbol}</code>, disassembles that symbol directly with DWARF v4/v5 or PDB source line mapping (plus <code>objdump -d -l</code> fallback) and bidirectional highlights when the primary source buffer is open. CLI flags: <code>vice inspect --workspace-root &lt;dir&gt; --no-debug-lines</code>.</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="viceprofile" data-search=":viceprofile [file] [symbol] :viceprofile         overlay read-only profiling hotspots (`perf script`, `perf annotate         --stdio`, or sample csv) onto source and disassembly lines with         `viceheatcool`/`viceheatwarm`/`viceheathot` highlights and an in-place         `&#x27;vice profile&#x27;` quickfix list. never invokes `perf record`. symlinks         and paths escaping the workspace root are rejected.">
+<article class="doc-entry cmd-entry" id="viceprofile" data-search=":viceprofile [file|off|clear] [symbol] :viceprofile         overlay read-only profiling hotspots (`perf script`, `perf annotate         --stdio`, or sample csv) onto source and disassembly lines with         `viceheatcool`/`viceheatwarm`/`viceheathot` highlights and an in-place         `&#x27;vice profile&#x27;` quickfix list. run `:viceprofile off`,         `:viceprofile clear`, or `:viceprofile` with no arguments to clear         the overlay (`&lt;tab&gt;` completes `off`, `clear`, and file paths on the         first argument). never invokes `perf record`. symlinks and paths         escaping the workspace root are rejected.">
   <div class="entry-head">
-    <code class="entry-sig">:ViceProfile [file] [symbol]</code>
+    <code class="entry-sig">:ViceProfile [file|off|clear] [symbol]</code>
     <a class="vimdoc-tag" href="#viceprofile">*:ViceProfile*</a>
   </div>
-  <div class="entry-body"><p>Overlay read-only profiling hotspots (<code>perf script</code>, <code>perf annotate --stdio</code>, or sample CSV) onto source and disassembly lines with <code>ViceHeatCool</code>/<code>ViceHeatWarm</code>/<code>ViceHeatHot</code> highlights and an in-place <code>&#x27;vice profile&#x27;</code> quickfix list. Never invokes <code>perf record</code>. Symlinks and paths escaping the workspace root are rejected.</p></div>
+  <div class="entry-body"><p>Overlay read-only profiling hotspots (<code>perf script</code>, <code>perf annotate --stdio</code>, or sample CSV) onto source and disassembly lines with <code>ViceHeatCool</code>/<code>ViceHeatWarm</code>/<code>ViceHeatHot</code> highlights and an in-place <code>&#x27;vice profile&#x27;</code> quickfix list. Run <code>:ViceProfile off</code>, <code>:ViceProfile clear</code>, or <code>:ViceProfile</code> with no arguments to clear the overlay (<code>&lt;Tab&gt;</code> completes <code>off</code>, <code>clear</code>, and file paths on the first argument). Never invokes <code>perf record</code>. Symlinks and paths escaping the workspace root are rejected.</p></div>
 </article>
 <article class="doc-entry cmd-entry" id="vicesize" data-search=":vicesize {binary} :vicesize         open a foldable `section -&gt; namespace -&gt; symbol` size attribution tree         for `{binary}` (via `llvm-size -a`/`llvm-readobj --sections` and         `llvm-nm`/`nm -s`). press `za` to fold/unfold, `&lt;cr&gt;` on any symbol to         disassemble via `:viceinspectbin`, and `q` to close.">
   <div class="entry-head">
@@ -562,19 +576,19 @@
   </div>
   <div class="entry-body"><p>Trust a repository <code>.vice.toml</code> or <code>compile_commands.json</code> file by recording its canonical path and SHA-256 hash in user state storage. If the file later changes on disk, trust is automatically revoked.</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="vicecheckhealth" data-search=":vicecheckhealth :vicecheckhealth         run a diagnostic check of the python 3.11+ engine, detected compilers,         and demanglers. neovim users may also run `:checkhealth vice`.">
+<article class="doc-entry cmd-entry" id="vicecheckhealth" data-search=":vicecheckhealth :vicecheckhealth         run a diagnostic check of the python 3.11+ engine, detected compilers,         and demanglers, displayed in a `vice://health` scratch pane (press `q`         to close). neovim users may also run `:checkhealth vice`.">
   <div class="entry-head">
     <code class="entry-sig">:ViceCheckHealth</code>
     <a class="vimdoc-tag" href="#vicecheckhealth">*:ViceCheckHealth*</a>
   </div>
-  <div class="entry-body"><p>Run a diagnostic check of the Python 3.11+ engine, detected compilers, and demanglers. Neovim users may also run <code>:checkhealth vice</code>.</p></div>
+  <div class="entry-body"><p>Run a diagnostic check of the Python 3.11+ engine, detected compilers, and demanglers, displayed in a <code>vice://health</code> scratch pane (press <code>q</code> to close). Neovim users may also run <code>:checkhealth vice</code>.</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="vicecontext" data-search=":[range]vicecontext[!] [markdown|json] :vicecontext         export the selected source lines (or whole buffer if no range is         given), their exact mapped assembly/ir lines from all open mirrors,         compiler flags/target, diagnostics, and the top optimization remarks         of the range (missed first, capped by |g:vice_context_max_remarks|;         enable them with |:viceremarks|) into the clipboard (`+`) and         unnamed register (`&quot;`). add `!` to also open the bundle in a scratch         `vice://context` buffer. supports `markdown` (default) and `json`.">
+<article class="doc-entry cmd-entry" id="vicecontext" data-search=":[range]vicecontext[!] [markdown|md|json] :vicecontext         export the selected source lines (or whole buffer if no range is         given), their exact mapped assembly/ir lines from all open mirrors,         compiler flags/target, diagnostics, and the top optimization remarks         of the range (missed first, capped by |g:vice_context_max_remarks|;         enable them with |:viceremarks|) into the clipboard (`+`) and         unnamed register (`&quot;`). add `!` to also open the bundle in a scratch         `vice://context` buffer. `&lt;tab&gt;` completes `markdown`, `md`, and         `json`.">
   <div class="entry-head">
-    <code class="entry-sig">:[range]ViceContext[!] [markdown|json]</code>
+    <code class="entry-sig">:[range]ViceContext[!] [markdown|md|json]</code>
     <a class="vimdoc-tag" href="#vicecontext">*:ViceContext*</a>
   </div>
-  <div class="entry-body"><p>Export the selected source lines (or whole buffer if no range is given), their exact mapped assembly/IR lines from all open mirrors, compiler flags/target, diagnostics, and the top optimization remarks of the range (missed first, capped by <a class="vimdoc-link" href="#g-vice_context_max_remarks">g:vice_context_max_remarks</a>; enable them with <a class="vimdoc-link" href="#viceremarks">:ViceRemarks</a>) into the clipboard (<code>+</code>) and unnamed register (<code>&quot;</code>). Add <code>!</code> to also open the bundle in a scratch <code>vice://context</code> buffer. Supports <code>markdown</code> (default) and <code>json</code>.</p></div>
+  <div class="entry-body"><p>Export the selected source lines (or whole buffer if no range is given), their exact mapped assembly/IR lines from all open mirrors, compiler flags/target, diagnostics, and the top optimization remarks of the range (missed first, capped by <a class="vimdoc-link" href="#g-vice_context_max_remarks">g:vice_context_max_remarks</a>; enable them with <a class="vimdoc-link" href="#viceremarks">:ViceRemarks</a>) into the clipboard (<code>+</code>) and unnamed register (<code>&quot;</code>). Add <code>!</code> to also open the bundle in a scratch <code>vice://context</code> buffer. <code>&lt;Tab&gt;</code> completes <code>markdown</code>, <code>md</code>, and <code>json</code>.</p></div>
 </article>
 </section>
 
@@ -622,14 +636,30 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
 <p>Buffer-local mappings inside <code>vice://</code> output panes:</p>
 <pre class="vimdoc-code"><code>`K`          Show offline opcode explanation (`:ViceExplain`)
 `gd` / `&lt;CR&gt;` Jump to branch/call target label (adds to jumplist; `&lt;C-o&gt;` returns)
-`gD`         Jump to inlined source header file &amp; line for the current instruction</code></pre>
+`gD`         Jump to inlined source header file &amp; line for the current instruction
+`q`          Close the pane (`:bwipeout!`)</code></pre>
 <p>Buffer-local mappings in the source buffer while <code>:ViceRemarks</code> is active (skipped if <code>]r</code>/<code>[r</code> are already mapped or <a class="vimdoc-link" href="#g-vice_remark_mappings">g:vice_remark_mappings</a> is <code>0</code>):</p>
 <pre class="vimdoc-code"><code>`]r` / `[r`  Jump to next / previous source line with an optimization remark
              (accepts a count, honours &#x27;wrapscan&#x27;)</code></pre>
-<p>Buffer-local mappings inside <code>:VicePasses</code> panes:</p>
-<pre class="vimdoc-code"><code>`]p` / `[p`  Step to next / previous optimization pass
-`&lt;CR&gt;`       Focus the LLVM IR pane for the selected pass (in pass list)
-`q`          Close the `:VicePasses` explorer and return to source</code></pre>
+<p>Buffer-local mappings inside secondary panes:</p>
+<pre class="vimdoc-code"><code>`:VicePasses` (`vice://passes/list`, `vice://passes/ir`):
+    `]p` / `[p`  Step to next / previous optimization pass
+    `&lt;CR&gt;`       Focus the LLVM/MLIR IR pane for the selected pass (in pass list)
+    `K` / `gd`   Explain opcode / jump to label (in IR pane)
+    `q`          Close the `:VicePasses` explorer and return to source
+`:ViceMatrix` (`vice://matrix/&lt;bufnr&gt;`):
+    `&lt;CR&gt;`       Open the selected compiler&#x27;s live mirror pane
+    `q`          Close the matrix summary pane
+`:ViceSize` (`vice://size/&lt;label&gt;`):
+    `za`         Fold / unfold Section -&gt; Namespace -&gt; Symbol groups
+    `&lt;CR&gt;`       Disassemble the selected symbol via `:ViceInspectBin`
+    `q`          Close the size attribution pane
+`:ViceInspectBin` (`vice://inspect-bin/&lt;bufnr&gt;`):
+    `&lt;CR&gt;`       Disassemble selected symbol (symbol list) or jump to label (disasm)
+    `K` / `gd`   Explain opcode / jump to branch target (disassembly view)
+    `q`          Close the inspect pane
+`:ViceContext!`, `:ViceCompilers`, `:ViceCheckHealth`:
+    `q`          Close the scratch pane (`:bwipeout!`)</code></pre>
 </section>
 
         <section class="doc-section" id="vice-options">
@@ -729,6 +759,13 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
   </div>
   <div class="entry-body"><p>Show <code>llvm-mca</code> per-instruction latency/RThroughput heatmap badges and 3-tier heat highlights by default (toggle with <code>:ViceMcaHeatmap</code>).</p></div>
 </article>
+<article class="doc-entry opt-entry" id="g-vice_show_source_heat" data-search="g:vice_show_source_heat 0         show source-side cost heatmap gutter/line highlights and         `[n insns · bc · kc]` end-of-line badges by default (toggle with         `:vicesourceheat`).">
+  <div class="entry-head">
+    <code class="entry-sig">g:vice_show_source_heat</code>
+    <span class="opt-default">default: <code>0</code></span>
+  </div>
+  <div class="entry-body"><p>Show source-side cost heatmap gutter/line highlights and <code>[N insns · Bc · Kc]</code> end-of-line badges by default (toggle with <code>:ViceSourceHeat</code>).</p></div>
+</article>
 <article class="doc-entry opt-entry" id="g-vice_show_inlined" data-search="g:vice_show_inlined 0         show `// inlined from &lt;file&gt;:&lt;line&gt;` virtual-text annotations on         assembly lines mapped to header/inlined files by default (toggle with         `:viceshowinlined`).">
   <div class="entry-head">
     <code class="entry-sig">g:vice_show_inlined</code>
@@ -800,9 +837,34 @@ lines (`ViceDebugPC`, including stripped `:ViceInspectBin` panes via
 `instructionPointerReference`).</code></pre>
 </section>
 
+        <section class="doc-section" id="vice-highlights">
+  <div class="section-head">
+    <h2>5. Highlight Groups</h2>
+    <a class="vimdoc-tag" href="#vice-highlights">*vice-highlights*</a>
+  </div>
+  <p><code>vice</code> defines light- and dark-background-aware <code>highlight default</code> groups (refreshed automatically on <code>ColorScheme</code> and <code>OptionSet background</code> unless overridden by your colorscheme):</p>
+<pre class="vimdoc-code"><code>`ViceLine1` .. `ViceLine16`  16-color source-to-assembly mapping bands
+`ViceStale`                  Dimmed foreground for stale retained output
+`ViceRegHighlight`           Matching register-family / LLVM SSA highlights
+`ViceHeatCool`               Low-cost tier (MCA, source heat, profile)
+`ViceHeatWarm`               Medium-cost tier (MCA, source heat, profile)
+`ViceHeatHot`                High-cost tier (MCA, source heat, profile)
+`ViceDebugPC`                Debugger PC highlight (`nvim-dap` / `:Termdebug`)
+`ViceRemarkMissed`           Missed optimization remarks (`R!` sign)
+`ViceRemarkPassed`           Passed optimization remarks (`R+` sign)
+`ViceRemarkAnalysis`         Analysis optimization remarks (`R?` sign)</code></pre>
+<p>Linked default highlight groups (override via <code>:highlight! link</code>):</p>
+<pre class="vimdoc-code"><code>`ViceDiffAdd`    -&gt; `DiffAdd`    (added diff cues / `:ViceMatrix` best row)
+`ViceDiffDelete` -&gt; `DiffDelete` (deleted diff cues / `:ViceMatrix` worst row)
+`ViceDiffChange` -&gt; `DiffChange` (changed diff cues)
+`ViceMetric`     -&gt; `Comment`    (inline `[N insns]` badges)
+`ViceJumpArrow`  -&gt; `Special`    (Unicode CFG jump-arrow lanes)
+`ViceInlined`    -&gt; `Comment`    (`// inlined from &lt;file&gt;:&lt;line&gt;` annotations)</code></pre>
+</section>
+
         <section class="doc-section" id="vice-lua">
   <div class="section-head">
-    <h2>5. Neovim Lua API</h2>
+    <h2>6. Neovim Lua API</h2>
     <a class="vimdoc-tag" href="#vice-lua">*vice-lua*</a>
   </div>
   <p>Neovim users can configure and invoke <code>vice</code> from Lua:</p>
@@ -857,7 +919,7 @@ lines (`ViceDebugPC`, including stripped `:ViceInspectBin` panes via
 
         <section class="doc-section" id="vice-security">
   <div class="section-head">
-    <h2>6. Custom Compilers &amp; Security</h2>
+    <h2>7. Custom Compilers &amp; Security</h2>
     <a class="vimdoc-tag" href="#vice-security">*vice-security*</a>
   </div>
   <p>Custom compiler executables and command templates are loaded ONLY from your user-owned configuration file:</p>

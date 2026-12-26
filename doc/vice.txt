@@ -7,8 +7,9 @@ CONTENTS                                                       *vice-contents*
     2. Commands .............................. |vice-commands|
     3. Mappings .............................. |vice-mappings|
     4. Configuration ......................... |vice-options|
-    5. Neovim Lua API ........................ |vice-lua|
-    6. Custom Compilers & Security ........... |vice-security|
+    5. Highlight Groups ...................... |vice-highlights|
+    6. Neovim Lua API ........................ |vice-lua|
+    7. Custom Compilers & Security ........... |vice-security|
 
 ==============================================================================
 1. INTRODUCTION                                                   *vice-intro*
@@ -26,13 +27,21 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
 :ViceOpen [compiler] [flags...]                                    *:ViceOpen*
         Open a synchronized scratch output pane (`vice://...`) for the
         current buffer. With no compiler (or `auto`), routes automatically by
-        filetype/extension across C/C++ (`clang`/`gcc`/`msvc`), CUDA
-        (`cuda-ptx`/`cuda-sass`), MLIR (`mlir`), Python (`python-dis`), SQL
-        (`sqlite` VDBE), Java (`java`), Rust (`rustc`), Go (`go`), and Zig
-        (`zig`). You may invoke `:ViceOpen` multiple times on the same buffer
-        (e.g., `:ViceOpen clang -O2`, `:ViceOpen llvm-mca`, `:ViceOpen
-        cuda-sass`, or `:ViceOpen python-dis -O1`) to inspect or compare
-        outputs side-by-side.
+        filetype/extension across the 20 primary adapters; the 8 auxiliary
+        analysis views (`cuda-sass`, `haskell-core`, `llvm-ir`, `llvm-mca`,
+        `objdump`, `preprocess`, `python-ast`, `wasm`) are selected explicitly
+        by adapter ID (or dedicated commands such as `:VicePreprocess`). All 28
+        built-in adapters:
+        - Systems & C-family: `clang`, `gcc`, `msvc`, `rustc`, `zig`, `go`,
+          `swift`, `ocaml`, `haskell`, `haskell-core`, `nim`, `odin`,
+          `preprocess`
+        - IR, analysis & binary: `llvm-ir`, `llvm-mca`, `objdump`, `wasm`
+        - GPU & ML dialects: `cuda-ptx`, `cuda-sass`, `amdgpu`, `spirv`, `mlir`
+        - Bytecode & AST: `python-dis`, `python-ast`, `java`, `node-v8`,
+          `luajit`, `sqlite`
+        You may invoke `:ViceOpen` multiple times on the same buffer (e.g.,
+        `:ViceOpen clang -O2`, `:ViceOpen llvm-mca`, `:ViceOpen cuda-sass`, or
+        `:ViceOpen python-dis -O1`) to inspect or compare outputs side-by-side.
 
 :ViceCompare [specA] vs [specB]                                 *:ViceCompare*
         Convenience command opening two synchronized mirrors side-by-side for
@@ -106,12 +115,16 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
         `vice://passes/ir` (LLVM/MLIR IR with per-pass semantic diff cues and
         SSA cursor highlighting). Add `!` to include no-op passes that left
         the IR unchanged. Use `j`/`k`/`<CR>`, `]p`/`[p` to step passes, and
-        `q` to close the explorer.
+        `q` to close the explorer. `<Tab>` completes optimization flags
+        (`-O0`..`-Oz`, `-std=c11/c17/c++17/c++20/c++23`, `-march=native`) and
+        MLIR pass flags (`--canonicalize`, `--cse`, `--inline`,
+        `--loop-invariant-code-motion`, `--symbol-dce`, `--pass-pipeline=`).
 
 :VicePreprocess [flags...]                                   *:VicePreprocess*
         Expand C/C++ macros and `#include`s via `clang -E` (or `gcc -E`) in a
         live synchronized pane, collapsing system headers and mapping expanded
-        lines back to your primary buffer.
+        lines back to your primary buffer. `<Tab>` completes `-D`, `-I`, `-U`,
+        `-std=c11/c17/c++17`, and standard compiler flags.
 
 :ViceToggleHighlight                                    *:ViceToggleHighlight*
         Toggle source-to-assembly line highlighting for the current session.
@@ -135,7 +148,8 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
 
 :ViceCompilers                                                *:ViceCompilers*
         List all built-in and user-configured compilers with availability and
-        target triple information.
+        target triple information in a read-only `vice://compilers` pane
+        (press `q` to close).
 
 :ViceToggleJumps                                            *:ViceToggleJumps*
         Toggle Unicode CFG jump-arrow lanes in assembly scratch panes
@@ -153,32 +167,44 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
         fallback). Stores the summary badge in `b:vice_source_cost_status` on
         the source buffer and appends it to `b:vice_status` in mirror panes.
 
-:ViceMatrix [compilers/flags...]                                 *:ViceMatrix*
+:ViceMatrix [flags...] [compilers...]                            *:ViceMatrix*
         Compile the current buffer across multiple compilers/versions in
         parallel and open a read-only summary pane (`vice://matrix/<bufnr>`)
         with instruction, branch, call, SIMD, memory, and optional MCA
         RThroughput metrics. Best (`*`, `ViceDiffAdd`) and worst (`!`,
         `ViceDiffDelete`) rows are highlighted; press `<CR>` on any row to
-        open that compiler's mirror pane.
+        open that compiler's mirror pane and `q` to close.
+        Flags:
+        - `--preset NAME` (or `--preset=NAME`): run a `[[matrix]]` preset from
+          user-owned `compilers.toml`.
+        - `--discover`: probe installed versioned toolchains automatically.
+        - `--include-mca` / `--mca`: include `llvm-mca` RThroughput metrics.
+        Vimscript callers may also pass a dict to `vice#matrix#open({...})`
+        with keys `compilers`, `extra_args`, `preset`, `discover`, and
+        `include_mca`.
 
 :ViceShowInlined                                            *:ViceShowInlined*
         Toggle `// inlined from <file>:<line>` virtual-text annotations on
         assembly lines mapped to header/inlined files (`source_file_id > 0`).
 
 :ViceInspectBin {file} [symbol]                              *:ViceInspectBin*
-        Inspect a compiled binary or object file (`.o`/`.so`/ELF/Mach-O/PE).
-        Without `{symbol}`, lists defined function symbols (press `<CR>` to
-        disassemble). With `{symbol}`, disassembles that symbol directly with
+        Inspect a compiled binary or object file (`.o`/`.so`/ELF/Mach-O/PE)
+        in a reused `vice://inspect-bin/<bufnr>` pane. Without `{symbol}`,
+        lists defined function symbols (press `<CR>` to disassemble into the
+        same pane). With `{symbol}`, disassembles that symbol directly with
         DWARF v4/v5 or PDB source line mapping (plus `objdump -d -l` fallback)
         and bidirectional highlights when the primary source buffer is open.
         CLI flags: `vice inspect --workspace-root <dir> --no-debug-lines`.
 
-:ViceProfile [file] [symbol]                                    *:ViceProfile*
+:ViceProfile [file|off|clear] [symbol]                          *:ViceProfile*
         Overlay read-only profiling hotspots (`perf script`, `perf annotate
         --stdio`, or sample CSV) onto source and disassembly lines with
         `ViceHeatCool`/`ViceHeatWarm`/`ViceHeatHot` highlights and an in-place
-        `'vice profile'` quickfix list. Never invokes `perf record`. Symlinks
-        and paths escaping the workspace root are rejected.
+        `'vice profile'` quickfix list. Run `:ViceProfile off`,
+        `:ViceProfile clear`, or `:ViceProfile` with no arguments to clear
+        the overlay (`<Tab>` completes `off`, `clear`, and file paths on the
+        first argument). Never invokes `perf record`. Symlinks and paths
+        escaping the workspace root are rejected.
 
 :ViceSize {binary}                                                 *:ViceSize*
         Open a foldable `Section -> Namespace -> Symbol` size attribution tree
@@ -193,16 +219,18 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
 
 :ViceCheckHealth                                            *:ViceCheckHealth*
         Run a diagnostic check of the Python 3.11+ engine, detected compilers,
-        and demanglers. Neovim users may also run `:checkhealth vice`.
+        and demanglers, displayed in a `vice://health` scratch pane (press `q`
+        to close). Neovim users may also run `:checkhealth vice`.
 
-:[range]ViceContext[!] [markdown|json]                          *:ViceContext*
+:[range]ViceContext[!] [markdown|md|json]                       *:ViceContext*
         Export the selected source lines (or whole buffer if no range is
         given), their exact mapped assembly/IR lines from all open mirrors,
         compiler flags/target, diagnostics, and the top optimization remarks
         of the range (missed first, capped by |g:vice_context_max_remarks|;
         enable them with |:ViceRemarks|) into the clipboard (`+`) and
         unnamed register (`"`). Add `!` to also open the bundle in a scratch
-        `vice://context` buffer. Supports `markdown` (default) and `json`.
+        `vice://context` buffer. `<Tab>` completes `markdown`, `md`, and
+        `json`.
 
 ==============================================================================
 3. MAPPINGS                                                    *vice-mappings*
@@ -251,16 +279,32 @@ Buffer-local mappings inside `vice://` output panes:
     `K`          Show offline opcode explanation (`:ViceExplain`)
     `gd` / `<CR>` Jump to branch/call target label (adds to jumplist; `<C-o>` returns)
     `gD`         Jump to inlined source header file & line for the current instruction
+    `q`          Close the pane (`:bwipeout!`)
 
 Buffer-local mappings in the source buffer while `:ViceRemarks` is active
 (skipped if `]r`/`[r` are already mapped or |g:vice_remark_mappings| is `0`):
     `]r` / `[r`  Jump to next / previous source line with an optimization remark
                  (accepts a count, honours 'wrapscan')
 
-Buffer-local mappings inside `:VicePasses` panes:
-    `]p` / `[p`  Step to next / previous optimization pass
-    `<CR>`       Focus the LLVM IR pane for the selected pass (in pass list)
-    `q`          Close the `:VicePasses` explorer and return to source
+Buffer-local mappings inside secondary panes:
+    `:VicePasses` (`vice://passes/list`, `vice://passes/ir`):
+        `]p` / `[p`  Step to next / previous optimization pass
+        `<CR>`       Focus the LLVM/MLIR IR pane for the selected pass (in pass list)
+        `K` / `gd`   Explain opcode / jump to label (in IR pane)
+        `q`          Close the `:VicePasses` explorer and return to source
+    `:ViceMatrix` (`vice://matrix/<bufnr>`):
+        `<CR>`       Open the selected compiler's live mirror pane
+        `q`          Close the matrix summary pane
+    `:ViceSize` (`vice://size/<label>`):
+        `za`         Fold / unfold Section -> Namespace -> Symbol groups
+        `<CR>`       Disassemble the selected symbol via `:ViceInspectBin`
+        `q`          Close the size attribution pane
+    `:ViceInspectBin` (`vice://inspect-bin/<bufnr>`):
+        `<CR>`       Disassemble selected symbol (symbol list) or jump to label (disasm)
+        `K` / `gd`   Explain opcode / jump to branch target (disassembly view)
+        `q`          Close the inspect pane
+    `:ViceContext!`, `:ViceCompilers`, `:ViceCheckHealth`:
+        `q`          Close the scratch pane (`:bwipeout!`)
 
 ==============================================================================
 4. CONFIGURATION                                                *vice-options*
@@ -317,6 +361,11 @@ Vim users set global variables; Neovim users may call
 `g:vice_show_heatmap`      (default: `0`)
         Show `llvm-mca` per-instruction latency/RThroughput heatmap badges and
         3-tier heat highlights by default (toggle with `:ViceMcaHeatmap`).
+
+`g:vice_show_source_heat`  (default: `0`)
+        Show source-side cost heatmap gutter/line highlights and
+        `[N insns · Bc · Kc]` end-of-line badges by default (toggle with
+        `:ViceSourceHeat`).
 
 `g:vice_show_inlined`      (default: `0`)
         Show `// inlined from <file>:<line>` virtual-text annotations on
@@ -384,7 +433,33 @@ Vim users set global variables; Neovim users may call
         `instructionPointerReference`).
 
 ==============================================================================
-5. NEOVIM LUA API                                                  *vice-lua*
+5. HIGHLIGHT GROUPS                                          *vice-highlights*
+
+`vice` defines light- and dark-background-aware `highlight default` groups
+(refreshed automatically on `ColorScheme` and `OptionSet background` unless
+overridden by your colorscheme):
+
+    `ViceLine1` .. `ViceLine16`  16-color source-to-assembly mapping bands
+    `ViceStale`                  Dimmed foreground for stale retained output
+    `ViceRegHighlight`           Matching register-family / LLVM SSA highlights
+    `ViceHeatCool`               Low-cost tier (MCA, source heat, profile)
+    `ViceHeatWarm`               Medium-cost tier (MCA, source heat, profile)
+    `ViceHeatHot`                High-cost tier (MCA, source heat, profile)
+    `ViceDebugPC`                Debugger PC highlight (`nvim-dap` / `:Termdebug`)
+    `ViceRemarkMissed`           Missed optimization remarks (`R!` sign)
+    `ViceRemarkPassed`           Passed optimization remarks (`R+` sign)
+    `ViceRemarkAnalysis`         Analysis optimization remarks (`R?` sign)
+
+Linked default highlight groups (override via `:highlight! link`):
+    `ViceDiffAdd`    -> `DiffAdd`    (added diff cues / `:ViceMatrix` best row)
+    `ViceDiffDelete` -> `DiffDelete` (deleted diff cues / `:ViceMatrix` worst row)
+    `ViceDiffChange` -> `DiffChange` (changed diff cues)
+    `ViceMetric`     -> `Comment`    (inline `[N insns]` badges)
+    `ViceJumpArrow`  -> `Special`    (Unicode CFG jump-arrow lanes)
+    `ViceInlined`    -> `Comment`    (`// inlined from <file>:<line>` annotations)
+
+==============================================================================
+6. NEOVIM LUA API                                                  *vice-lua*
 
 Neovim users can configure and invoke `vice` from Lua: >lua
     require("vice").setup({
@@ -444,7 +519,7 @@ Available Lua functions: `open()`, `compare()`, `close()`, `set_flags()`,
 `trust()`, `list_compilers()`, `check_health()`, and `context()`.
 
 ==============================================================================
-6. CUSTOM COMPILERS & SECURITY                                 *vice-security*
+7. CUSTOM COMPILERS & SECURITY                                 *vice-security*
 
 Custom compiler executables and command templates are loaded ONLY from your
 user-owned configuration file:

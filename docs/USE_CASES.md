@@ -13,7 +13,11 @@
 5. [Real C/C++ Projects, Headers & Macro Debugging (`:ViceTrust`, `:VicePreprocess`)](#5-real-cc-projects-headers--macro-debugging)
 6. [WebAssembly, Binary Disassembly & Custom Cross-Compilers](#6-webassembly-binary-disassembly--custom-cross-compilers)
 7. [Automated CI Codegen Regression Guards (`vice diff`)](#7-automated-ci-codegen-regression-guards-vice-diff)
-8. [AI Coding Agent Performance-Tuning Loops (`:ViceContext` & `vice mcp` v2)](#8-ai-coding-agent-performance-tuning-loops)
+8. [AI Coding Agent Performance-Tuning Loops (`:ViceContext` & `vice mcp` v3)](#8-ai-coding-agent-performance-tuning-loops)
+9. [GPU, MLIR, Visual Assembly & Binary Workflows (v0.5.0+)](#9-gpu-mlir-visual-assembly--binary-workflows-v050)
+10. [Source Cost Heatmaps, Compiler Matrices & Latency Budgets (v0.6.0+)](#10-source-cost-heatmaps-compiler-matrices--latency-budgets-v060)
+11. [DWARF/PDB Source Mapping, Profiles, Binary Size & Debugger PC (v0.7.0+)](#11-dwarfpdb-source-mapping-profiles-binary-size--debugger-pc-v070)
+12. [GitHub Action & `.vice-ci.toml` PR Guard (v0.8.0+)](#12-github-action--vice-citoml-pr-guard-v080)
 
 ---
 
@@ -193,7 +197,7 @@ Open any `.java` file (when `javac` and `javap` are installed) and run `:ViceOpe
 
 In a CMake/Meson/Ninja project:
 1. Open any `.cpp` or `.hpp` file inside the repo.
-2. Run `:ViceOpen`. On first use, `vice` notices `compile_commands.json` (in `.`, `build/`, `build-debug/`, `build-release/`, `cmake-build-*`, or `out/build/*/`) and shows a note that untrusted project flags were ignored.
+2. Run `:ViceOpen`. On first use, `vice` notices `compile_commands.json` (in `.`, `build/`, `build-debug/`, `build-release/`, `cmake-build-debug/`, `cmake-build-release/`, or `out/build/*/`) and shows a note that untrusted project flags were ignored.
 3. Review the file and run `:ViceTrust`. `vice` records its canonical path and SHA-256 hash in user state storage (`trust.json`) and immediately recompiles with your project's `-I`, `-D`, and `-std=` flags—piping your unsaved buffer over `stdin` with `-iquote <source_dir>` so relative `#include "..."` works while typing!
 4. If `compile_commands.json` or any referenced `@response.rsp` changes on disk, trust is automatically revoked until re-approved.
 
@@ -336,7 +340,7 @@ Configure any MCP-compatible AI agent (Claude Code, Cursor, Antigravity, etc.):
 }
 ```
 
-`vice mcp` exposes **9 tools** that let AI agents verify optimizations with real compiler facts instead of guessing:
+`vice mcp` exposes **11 tools** that let AI agents verify optimizations with real compiler facts instead of guessing (compact JSON responses; actionable `isError: true` hints on policy, flag, adapter, or path rejections; 24 built-in adapters allowed in untrusted MCP, 4 excluded: `preprocess`, `haskell`, `haskell-core`, `nim`):
 
 | MCP Tool | What It Gives the Agent |
 |---|---|
@@ -344,6 +348,8 @@ Configure any MCP-compatible AI agent (Claude Code, Cursor, Antigravity, etc.):
 | `compare_compilers` | Side-by-side comparison of two compiler/flag specs + label-normalized semantic diff. |
 | `compare_implementations` | Before/after diff of two code versions with instruction, branch, call, SIMD, and optional `llvm-mca` RThroughput deltas + Markdown summary. |
 | `analyze_performance` | Combined instruction/branch/SIMD metrics + `llvm-mca` IPC/cycles/RThroughput + structured Schema v1.x optimization remarks (Clang optimization records, GCC `-fopt-info`, rustc `-C remark`; `remarks` = `missed`/`passed`/`analysis`/`all`, optional `remarks_pattern` `\|`-separated literals or `fnmatch` globs) with `remarks_summary` counts in one call. `compile_code` also accepts an opt-in `remarks` mode. |
+| `opt_pipeline` | Clang/LLVM or MLIR optimization pass snapshots and per-pass IR deltas (language-aware defaults). |
+| `source_cost` | Per-source-line instruction, encoded byte, and optional `llvm-mca` cycle cost attribution. |
 | `explain_opcode` | Offline ISA reference across x86-64, ARM64, RISC-V, CUDA PTX, AMDGPU, SPIR-V, Python, JVM, and WebAssembly (326 instructions). |
 | `list_compilers` | Discovered local compilers, target triples, and availability status. |
 | `inspect_binary` | Workspace-confined symbol listing and DWARF/PDB source-mapped disassembly of `.o`/`.so`/ELF/Mach-O/PE binaries. |

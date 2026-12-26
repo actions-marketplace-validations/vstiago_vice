@@ -14,7 +14,7 @@
    - Standalone engine runnable as a one-shot CLI (`vice compile`, `vice diff`, `vice ci-check`, `vice cost`, `vice matrix`, `vice passes`, `vice inspect`, `vice profile`, `vice size`, `vice list-compilers`, `vice trust`, `vice explain`), persistent async stdio worker (`vice serve`), or MCP v3 stdio server (`vice mcp`).
    - **Zero third-party runtime dependencies** (uses stdlib `tomllib`, `json`, `subprocess`, `threading`, `dataclasses`, `ast`, `dis`, `difflib`, `sqlite3`, `ctypes`, `importlib.metadata`, `importlib.resources`) so Vim, Neovim, VS Code, and Emacs can launch it directly via `PYTHONPATH=<plugin_root>/src <python> -m vice_core serve`.
    - Static offline opcode tables live in packaged `src/vice_core/data/opcodes.json` (**326 opcodes across 9 ISAs**: x86-64, ARM64, RISC-V, CUDA PTX, AMDGPU, SPIR-V, Python, JVM, WebAssembly) and load lazily on first `explain_opcode()` call.
-   - Includes **28 built-in adapters** (`clang`, `gcc`, `cuda-ptx`, `cuda-sass`, `amdgpu`, `spirv`, `mlir`, `llvm-ir`, `llvm-mca`, `objdump`, `preprocess`, `wasm`, `rustc`, `msvc`, `zig`, `go`, `swift`, `ocaml`, `haskell`, `haskell-core`, `nim`, `odin`, `node-v8`, `luajit`, `python-dis`, `python-ast`, `java`, `sqlite`), CFG jump-arrow layout (`cfg.py`), per-source-line cost attribution (`source_cost.py`), versioned toolchain discovery & parallel compiler matrix runner (`matrix.py`), LLVM/MLIR optimization pass pipeline capture (`parsers/opt_pipeline.py`, `opt_pipeline.py`), Git baseline & DWARF/PDB-mapped binary inspection (`git_source.py`, `parsers/debug_lines.py`, `binary_inspect.py`), read-only profile overlays (`parsers/profile.py`, `profile.py`), binary size attribution & regression diffing (`parsers/binary_size.py`, `binary_size.py`), CI manifest & regression guard (`ci_manifest.py`, `codegen_diff.py`, `action.yml`), declarative user `compilers.toml` (including `[[matrix]]` presets), and `vice.compilers` entry-point plugins.
+   - Includes **28 built-in adapters** (lazy-loaded on demand via `CompilerRegistry._BUILTIN_ADAPTER_SPECS`: `clang`, `gcc`, `cuda-ptx`, `cuda-sass`, `amdgpu`, `spirv`, `mlir`, `llvm-ir`, `llvm-mca`, `objdump`, `preprocess`, `wasm`, `rustc`, `msvc`, `zig`, `go`, `swift`, `ocaml`, `haskell`, `haskell-core`, `nim`, `odin`, `node-v8`, `luajit`, `python-dis`, `python-ast`, `java`, `sqlite`), shared confinement/escaping helpers (`_fs.py`, `_md.py`), CFG jump-arrow layout (`cfg.py`), per-source-line cost attribution (`source_cost.py`), versioned toolchain discovery & parallel compiler matrix runner (`matrix.py`), LLVM/MLIR optimization pass pipeline capture (`parsers/opt_pipeline.py`, `opt_pipeline.py`), Git baseline & DWARF/PDB-mapped binary inspection (`git_source.py`, `parsers/debug_lines.py`, `binary_inspect.py`), read-only profile overlays (`parsers/profile.py`, `profile.py`), binary size attribution & regression diffing (`parsers/binary_size.py`, `binary_size.py`), CI manifest & regression guard (`ci_manifest.py`, `codegen_diff.py`, `action.yml`), declarative user `compilers.toml` (including `[[matrix]]` presets), and `vice.compilers` entry-point plugins.
 2. **Thin Abstract Editor Views (`plugin/`, `autoload/vice/`, `lua/vice/`, `editors/vscode/`, `editors/emacs/`)**
    - Shared portable Vimscript core (`autoload/vice/*.vim`) handles multi-pane sessions, debounced updates, bidirectional cursor sync, label-normalized semantic diff cues, live & Git refactor snapshots (`:ViceSnapshot` / `:ViceSnapshot git [ref]`), Unicode CFG jump arrows (`:ViceToggleJumps`), `llvm-mca` latency heatmaps (`:ViceMcaHeatmap`), source-side cost heatmaps (`:ViceSourceHeat`), parallel compiler matrix summary panes (`:ViceMatrix` via `autoload/vice/matrix.vim`), inlined callsite annotations & `gD` navigation (`:ViceShowInlined`), DWARF/PDB source-mapped binary inspection (`:ViceInspectBin`), read-only profile overlays (`:ViceProfile` via `autoload/vice/profile.vim`), foldable binary size attribution trees (`:ViceSize` via `autoload/vice/size.vim`), debugger PC mirror highlighting (`autoload/vice/debug.vim`, optional `lua/vice/dap.lua`, classic Vim `:Termdebug` hook), register-family & LLVM SSA def-use cursor highlighting (`:ViceToggleRegHighlight`), interactive LLVM/MLIR optimization pass exploration (`:VicePasses`), live macro expansion (`:VicePreprocess`), offline opcode hover (`K`/`:ViceExplain`), jump-to-label (`gd`/`<CR>`), function folding, inline instruction-count metrics, inline optimization remarks with quickfix & `]r`/`[r` navigation (`:ViceRemarks`), and `:Vice*` commands.
    - Tiny Vim/Neovim compatibility shim abstracts jobs (`job_start` vs `jobstart`), full-line highlights (`sign_place` by `bufnr` vs `nvim_buf_set_extmark`), inline virtual text (`prop_add` vs extmark `virt_text`), hover (`popup_atcursor` vs `nvim_open_win`), and diagnostics (`setloclist` vs `vim.diagnostic`).
@@ -22,7 +22,7 @@
 3. **Structured AI & External Consumers**
    - `vice compile --format json` exposes the versioned `CompilationResult` v1 schema for scripts, CI, and AI coding agents; `vice diff` (two files or `--git <ref>`) and `vice ci-check` / `action.yml` provide CI codegen regression gating with Markdown/JSON reports; `vice cost` reports per-source-line instruction/byte/MCA cost; `vice matrix` benchmarks multiple compilers/versions in parallel; `vice inspect` lists and source-maps disassembled symbols in compiled binaries; `vice profile` overlays read-only `perf script`/`perf annotate`/CSV hotspots; `vice size [--diff] --fail-on-growth` gates binary size growth in CI; `scripts/bench_serve.py` tracks engine latency budgets against `benchmarks/serve_baseline.json`.
    - `:ViceContext` exports selected source lines with exact mapped assembly/IR, compiler flags, and diagnostics.
-   - Built-in zero-dependency `vice mcp` **v3** stdio server (**9 tools**: `compile_code`, `compare_compilers`, `compare_implementations`, `analyze_performance`, `explain_opcode`, `list_compilers`, `inspect_binary`, `profile_hotspots`, `binary_size`) with strict per-adapter `FlagPolicy` allowlisting and workspace-root confinement.
+   - Built-in zero-dependency `vice mcp` **v3** stdio server (**11 tools**: `compile_code`, `compare_compilers`, `compare_implementations`, `analyze_performance`, `opt_pipeline`, `source_cost`, `explain_opcode`, `list_compilers`, `inspect_binary`, `profile_hotspots`, `binary_size`) with compact JSON output, actionable `isError: true` hints, strict per-adapter `FlagPolicy` allowlisting, untrusted MCP adapter isolation (24 allowed, 4 excluded: `preprocess`, `haskell`, `haskell-core`, `nim`), and workspace-root confinement.
 
 ---
 
@@ -38,7 +38,7 @@ Editor startup resolves the engine in this order:
 
 ### 2.2 Async Transport: Binary NDJSON JSON-RPC 2.0
 - Framing is **newline-delimited JSON-RPC 2.0 (`\n`-terminated UTF-8)** over binary `sys.stdin.buffer` / `sys.stdout.buffer` (immune to Windows CRLF/cp1252 translation and `Content-Length` byte-counting bugs).
-- `vice serve` runs a dedicated stdin reader thread and per-pane `subprocess.Popen` workers so newer keystrokes immediately cancel superseded compiles (avoiding Windows `asyncio` `ProactorEventLoop` stdin pipe limitations).
+- `vice serve` runs a dedicated stdin reader thread and dispatches long-running handlers (`compile_async`, `opt_pipeline_async`, `health`, `list_compilers`, `discover_untrusted`, `compile_matrix`, `git_snapshot`, `inspect_binary`, `profile_overlay`, `size_report`) onto worker threads via `_spawn_job()` so newer keystrokes immediately cancel superseded compiles (avoiding Windows `asyncio` `ProactorEventLoop` stdin pipe limitations).
 - Windows subprocesses set `CREATE_NO_WINDOW`. Hard compile timeouts and output byte/line caps prevent runaway builds from freezing the editor.
 
 ### 2.3 Normalized View Model (`CompilationResult`, Schema v1)
@@ -73,8 +73,7 @@ Every compiler adapter outputs one editor-agnostic JSON schema:
       "text": "\tlea eax, [rcx + rdx]",
       "kind": "instruction",
       "source_file_id": 0,
-      "source_line": 2,
-      "source_col": null
+      "source_line": 2
     }
   ],
   "mappings": {
@@ -109,7 +108,7 @@ Every compiler adapter outputs one editor-agnostic JSON schema:
 Key schema invariants:
 - `request_id` + `buffer_tick` (`b:changedtick`) allow the View to drop stale async responses.
 - `files[]` deduplicates source paths (`0` is the primary buffer).
-- `source_file_id`, `source_line`, and `source_col` are `null` when unmapped (never magic `0`).
+- `source_file_id` and `source_line` are `null` when unmapped (never magic `0`); `source_col` is optional and omitted from JSON when `None`.
 - `kind` is one of `"label" | "instruction" | "directive" | "data" | "comment"`.
 - `severity` is one of `"error" | "warning" | "note"` (Clang optimization remarks map to `"note"`).
 - `error_kind` is `null` when `ok: true`, or `"compile_error" | "compiler_not_found" | "timeout" | "internal_error" | "cancelled"` (`"cancelled"` added in Schema v1.x when a run is superseded or explicitly cancelled).

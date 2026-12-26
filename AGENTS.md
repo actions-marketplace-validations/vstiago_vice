@@ -54,8 +54,10 @@ src/vice_core/
 ├── opcodes.py           # Lazy loader for packaged 326-opcode reference (data/opcodes.json)
 ├── data/opcodes.json    # Packaged offline ISA reference (x86-64, ARM64, RISC-V, PTX, AMDGPU, SPIR-V, Python, JVM, WASM)
 ├── plugins.py           # vice.compilers entry-point discovery with error isolation
+├── _fs.py               # Shared workspace path confinement & no-follow regular-file readers
+├── _md.py               # Shared Markdown inline code-span escaping helper
 ├── rpc.py               # Persistent async NDJSON JSON-RPC 2.0 stdio server (`vice serve`)
-├── mcp_server.py        # Zero-dep MCP v3 stdio server (`vice mcp`, 9 tools)
+├── mcp_server.py        # Zero-dep MCP v3 stdio server (`vice mcp`, 11 tools)
 ├── cli.py               # Standalone CLI (`compile`, `diff`, `ci-check`, `cost`, `matrix`, `passes`, `inspect`, `profile`, `size`, `explain`, `list-compilers`, `trust`, `serve`, `mcp`)
 ├── adapters/            # 28 registered adapter IDs from 23 modules + `custom` (c_cpp, cuda, amdgpu, spirv, mlir, llvm_ir, llvm_mca, wasm, objdump, preprocess, rust, msvc, go, zig, swift, ocaml, haskell, nim_odin, node_v8, luajit, python_dis, python_ast, java, sqlite_vdbe, custom)
 └── parsers/             # Pure parsers (gas, ptx, sass, amdgpu, spirv, mlir, llvm_ir, llvm_mca, wasm, objdump, masm, plan9, ghc, v8_bytecode, luajit, python_dis, python_ast, javap, sqlite_vdbe, opt_pipeline, opt_remarks, debug_lines, profile, binary_size, diagnostics)

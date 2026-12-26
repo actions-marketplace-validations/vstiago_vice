@@ -62,7 +62,7 @@ def _render_non_code(text: str, known_tags: set[str]) -> str:
         tag = m.group(1)
         if tag in known_tags:
             return f'<a class="vimdoc-link" href="#{html.escape(_slug_id(tag))}">{tag}</a>'
-        return f'<span class="vimdoc-link">{tag}</span>'
+        return m.group(0)
 
     def _repl_tag(m: re.Match[str]) -> str:
         tag = m.group(1)
@@ -158,11 +158,12 @@ def _render_body_lines(lines: list[str], known_tags: set[str]) -> str:
                 i += 1
             body_html = _render_indented_desc(desc_lines, known_tags)
             search_text = html.escape(f"{sig} {tag} {' '.join(desc_lines)}".lower())
+            sig_html = _ARG_RE.sub(r'<span class="vimdoc-arg">\1</span>', html.escape(sig))
             out.append(
                 f'<article class="doc-entry cmd-entry" id="{html.escape(tid)}" '
                 f'data-search="{search_text}">\n'
                 f'  <div class="entry-head">\n'
-                f'    <code class="entry-sig">{_render_non_code(sig, known_tags)}</code>\n'
+                f'    <code class="entry-sig">{sig_html}</code>\n'
                 f'    <a class="vimdoc-tag" href="#{html.escape(tid)}">*{html.escape(tag)}*</a>\n'
                 f"  </div>\n"
                 f'  <div class="entry-body">{body_html}</div>\n'
@@ -266,6 +267,7 @@ def _render_indented_desc(desc_lines: list[str], known_tags: set[str]) -> str:
     out: list[str] = []
     para: list[str] = []
     examples: list[str] = []
+    bullets: list[str] = []
 
     def _flush_para() -> None:
         if para:
@@ -279,21 +281,39 @@ def _render_indented_desc(desc_lines: list[str], known_tags: set[str]) -> str:
             )
             examples.clear()
 
+    def _flush_bullets() -> None:
+        if bullets:
+            items = "".join(f"<li>{_render_inline(b, known_tags)}</li>" for b in bullets)
+            out.append(f'<ul class="vimdoc-list">{items}</ul>')
+            bullets.clear()
+
     for raw in desc_lines:
-        if not raw.strip():
+        stripped = raw.strip()
+        if not stripped:
             _flush_para()
             _flush_examples()
+            _flush_bullets()
             continue
         # Deeply indented (12+ spaces) inside a command description -> example snippet
         if raw.startswith("            "):
             _flush_para()
-            examples.append(raw.strip())
+            _flush_bullets()
+            examples.append(stripped)
+        elif stripped.startswith("- "):
+            _flush_para()
+            _flush_examples()
+            bullets.append(stripped[2:].strip())
+        elif bullets and raw.startswith("          "):
+            # Continuation line for the previous `- ` bullet item (10+ spaces)
+            bullets[-1] += " " + stripped
         else:
             _flush_examples()
-            para.append(raw.strip())
+            _flush_bullets()
+            para.append(stripped)
 
     _flush_para()
     _flush_examples()
+    _flush_bullets()
     return "\n".join(out)
 
 
@@ -630,6 +650,13 @@ def build_html(raw_doc: str) -> str:
     }}
     .entry-body p:last-child {{
       margin-bottom: 0;
+    }}
+    ul.vimdoc-list {{
+      margin: 6px 0 8px;
+      padding-left: 1.4rem;
+    }}
+    ul.vimdoc-list li {{
+      margin-bottom: 4px;
     }}
 
     pre.vimdoc-code {{
