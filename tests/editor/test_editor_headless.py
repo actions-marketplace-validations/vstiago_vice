@@ -2687,3 +2687,377 @@ qa!
     assert res["passes_err_cleared"] == 1 and res["passes_list_cleared"] == 1, res
     assert "cancelled" in res["passes_cancel_line"], res
     assert res["passes_wiped"] == 1 and res["passes_augroups_cleared"] == 1, res
+
+
+def test_plugin_comp_choices_matches_registry() -> None:
+    """plugin/vice.vim s:comp_choices stays in 100% parity with registry.py IDs and aliases."""
+    import re
+
+    from vice_core.registry import _BUILTIN_ADAPTER_SPECS, _BUILTIN_ALIASES
+
+    plugin_text = (REPO_ROOT / "plugin" / "vice.vim").read_text(encoding="utf-8")
+    match = re.search(r"^let\s+s:comp_choices\s*=\s*\[([^\]]+)\]", plugin_text, re.MULTILINE)
+    assert match is not None, "s:comp_choices not found in plugin/vice.vim"
+    choices = re.findall(r"'([^']+)'", match.group(1))
+    assert len(choices) == len(set(choices)), f"duplicate entries in s:comp_choices: {choices}"
+    expected = {"auto"} | {spec.id for spec in _BUILTIN_ADAPTER_SPECS} | set(_BUILTIN_ALIASES)
+    assert set(choices) == expected, (
+        f"missing={sorted(expected - set(choices))} extra={sorted(set(choices) - expected)}"
+    )
+
+
+@pytest.mark.parametrize("editor", ["nvim", "vim"])
+def test_headless_editor_17_4_3_completions_filetypes_and_palette(
+    editor: str,
+    tmp_path: Path,
+) -> None:
+    """Verify 17.4.3 command completions, scratch filetypes (incl. MLIR passes), and 16 distinct ctermbg."""
+    prof_file = tmp_path / "sample_profile.csv"
+    prof_file.write_text("file,line,samples\nmain.c,1,10\n", encoding="utf-8")
+    mlir_file = tmp_path / "kernel.mlir"
+    mlir_file.write_text(
+        "module {\n  func.func @add(%a: i32, %b: i32) -> i32 {\n    return %a : i32\n  }\n}\n",
+        encoding="utf-8",
+    )
+    c_file = tmp_path / "unit.c"
+    c_file.write_text("int f(int x) { return x + 1; }\n", encoding="utf-8")
+    out_json = tmp_path / f"{editor}_17_4_3_meta.json"
+    script_path = tmp_path / f"run_{editor}_17_4_3_meta.vim"
+    script_path.write_text(
+        _FAKE_WORKER_PRELUDE
+        + r"""
+let s:res = {}
+execute 'cd ' . fnameescape($VICE_TEST_TMPDIR)
+
+" 1. Command completions
+let s:res.ctx_all = getcompletion('ViceContext ', 'cmdline')
+let s:res.ctx_m = getcompletion('ViceContext m', 'cmdline')
+let s:res.passes_all = getcompletion('VicePasses ', 'cmdline')
+let s:res.passes_mlir = getcompletion('VicePasses --', 'cmdline')
+let s:res.pp_all = getcompletion('VicePreprocess ', 'cmdline')
+let s:res.prof_all = getcompletion('ViceProfile ', 'cmdline')
+let s:res.prof_o = getcompletion('ViceProfile o', 'cmdline')
+let s:res.prof_second = getcompletion('ViceProfile sample_profile.csv ', 'cmdline')
+let s:res.open_mlir = getcompletion('ViceOpen mlir', 'cmdline')
+let s:res.open_disasm = getcompletion('ViceOpen disas', 'cmdline')
+let s:res.open_clang_ir = getcompletion('ViceOpen clang-i', 'cmdline')
+
+" 2. Scratch filetypes (explicit compilers + auto + preprocess C vs C++)
+execute 'edit ' . fnameescape($VICE_TEST_CFILE)
+let s:c_buf = bufnr('%')
+setlocal filetype=c
+execute 'edit ' . fnameescape($VICE_TEST_SRC)
+let s:cpp_buf = bufnr('%')
+setlocal filetype=cpp
+execute 'edit ' . fnameescape($VICE_TEST_MLIR)
+let s:mlir_buf = bufnr('%')
+setlocal filetype=mlir
+
+let s:res.ft = {
+      \ 'llvm_ir': vice#core#scratch_filetype('llvm-ir', s:cpp_buf),
+      \ 'clang_ir': vice#core#scratch_filetype('clang-ir', s:cpp_buf),
+      \ 'llvm_mca': vice#core#scratch_filetype('llvm-mca', s:cpp_buf),
+      \ 'wasm': vice#core#scratch_filetype('wasm', s:cpp_buf),
+      \ 'wat': vice#core#scratch_filetype('wat', s:cpp_buf),
+      \ 'mlir': vice#core#scratch_filetype('mlir', s:cpp_buf),
+      \ 'python_dis': vice#core#scratch_filetype('python-dis', s:cpp_buf),
+      \ 'python_ast': vice#core#scratch_filetype('python-ast', s:cpp_buf),
+      \ 'sqlite': vice#core#scratch_filetype('sqlite', s:cpp_buf),
+      \ 'java': vice#core#scratch_filetype('java', s:cpp_buf),
+      \ 'node_v8': vice#core#scratch_filetype('node-v8', s:cpp_buf),
+      \ 'luajit': vice#core#scratch_filetype('luajit', s:cpp_buf),
+      \ 'haskell_core': vice#core#scratch_filetype('haskell-core', s:cpp_buf),
+      \ 'pp_c': vice#core#scratch_filetype('preprocess', s:c_buf),
+      \ 'pp_cpp': vice#core#scratch_filetype('preprocess', s:cpp_buf),
+      \ 'auto_mlir': vice#core#scratch_filetype('auto', s:mlir_buf),
+      \ 'auto_cpp': vice#core#scratch_filetype('auto', s:cpp_buf),
+      \ 'clang': vice#core#scratch_filetype('clang', s:cpp_buf),
+      \ }
+
+" 3. :VicePasses sets filetype=mlir on MLIR buffers and switches cleanly to llvm on C++
+execute 'buffer ' . s:mlir_buf
+VicePasses --canonicalize
+call s:wait('len(get(vice#passes#state(), "passes", [])) == 2', 5000)
+let s:res.passes_mlir_ft = getbufvar(vice#passes#state().ir_bufnr, '&filetype', '')
+execute 'buffer ' . s:cpp_buf
+VicePasses -O2
+call s:wait('getbufvar(vice#passes#state().ir_bufnr, "&filetype", "") ==# "llvm"', 5000)
+let s:res.passes_cpp_ft = getbufvar(vice#passes#state().ir_bufnr, '&filetype', '')
+call vice#passes#close()
+
+" 4. Distinct 256-color ctermbg values for ViceLine1..16 on BOTH dark and light themes
+function! s:collect_ctermbg(bg) abort
+  execute 'set background=' . a:bg
+  call vice#compat#define_default_highlights(1)
+  let l:vals = []
+  for l:i in range(1, 16)
+    let l:raw = execute('silent highlight ViceLine' . l:i)
+    call add(l:vals, matchstr(l:raw, 'ctermbg=\zs\d\+'))
+  endfor
+  return l:vals
+endfunction
+let s:res.ctermbg_dark = s:collect_ctermbg('dark')
+let s:res.ctermbg_light = s:collect_ctermbg('light')
+
+" 5. Hover float layout bounds clamping & structure
+let s:res.hover_normal = vice#compat#compute_hover_layout(['ADD - Add', 'Adds operands'], 120, 40, 5, 10)
+let s:res.hover_bottom = vice#compat#compute_hover_layout(['L1', 'L2', 'L3', 'L4', 'L5'], 100, 30, 28, 10)
+let s:res.hover_right = vice#compat#compute_hover_layout([repeat('x', 40)], 80, 30, 5, 75)
+let s:res.hover_narrow = vice#compat#compute_hover_layout([repeat('y', 60), 'b', 'c', 'd', 'e'], 18, 8, 4, 1)
+let s:res.hover_focus_none = vice#compat#focus_hover(bufnr('%'), line('.'))
+
+call writefile([json_encode(s:res)], $VICE_TEST_OUT)
+qa!
+""",
+        encoding="utf-8",
+    )
+    res = _run_editor_script(
+        editor,
+        script_path,
+        out_json,
+        source_file=REMARKS_SRC,
+        extra_env={
+            "VICE_FAKE_COMPILE_FIXTURE": str(REMARKS_COMPILE_FIXTURE),
+            "VICE_TEST_TMPDIR": str(tmp_path),
+            "VICE_TEST_CFILE": str(c_file),
+            "VICE_TEST_MLIR": str(mlir_file),
+        },
+    )
+    assert res["ctx_all"] == ["markdown", "md", "json"], res
+    assert res["ctx_m"] == ["markdown", "md"], res
+    assert "-O2" in res["passes_all"] and "--canonicalize" in res["passes_all"], res
+    assert "--canonicalize" in res["passes_mlir"] and "--cse" in res["passes_mlir"], res
+    assert "-D" in res["pp_all"] and "-I" in res["pp_all"] and "-std=c++20" in res["pp_all"], res
+    assert "off" in res["prof_all"] and "clear" in res["prof_all"], res
+    assert "sample_profile.csv" in res["prof_all"], res
+    assert res["prof_o"] == ["off"], res
+    assert res["prof_second"] == [], res
+    assert "mlir" in res["open_mlir"] and "mlir-opt" in res["open_mlir"], res
+    assert res["open_disasm"] == ["disasm"], res
+    assert res["open_clang_ir"] == ["clang-ir"], res
+
+    ft = res["ft"]
+    assert ft["llvm_ir"] == "llvm" and ft["clang_ir"] == "llvm", ft
+    assert ft["llvm_mca"] == "text", ft
+    assert ft["wasm"] == "wat" and ft["wat"] == "wat", ft
+    assert ft["mlir"] == "mlir" and ft["auto_mlir"] == "mlir", ft
+    assert ft["python_dis"] == "python" and ft["python_ast"] == "python", ft
+    assert ft["sqlite"] == "sql" and ft["java"] == "java", ft
+    assert ft["node_v8"] == "javascript" and ft["luajit"] == "lua", ft
+    assert ft["haskell_core"] == "haskell", ft
+    assert ft["pp_c"] == "c" and ft["pp_cpp"] == "cpp", ft
+    assert ft["clang"] == "asm" and ft["auto_cpp"] == "asm", ft
+
+    assert res["passes_mlir_ft"] == "mlir", res
+    assert res["passes_cpp_ft"] == "llvm", res
+
+    dark = res["ctermbg_dark"]
+    light = res["ctermbg_light"]
+    assert len(dark) == 16 and all(dark) and len(set(dark)) == 16, dark
+    assert len(light) == 16 and all(light) and len(set(light)) == 16, light
+
+    hn = res["hover_normal"]
+    assert hn["relative"] == "cursor" and hn["anchor"] == "NW" and hn["row"] == 1, hn
+    assert hn["focusable"] is True and hn["border"] == "rounded", hn
+    hb = res["hover_bottom"]
+    assert hb["anchor"] == "SW" and hb["row"] == 0, hb
+    hr = res["hover_right"]
+    assert hr["col"] < 0 and (74 + hr["col"] + hr["width"] + 2) <= 80, hr
+    hnw = res["hover_narrow"]
+    assert hnw["width"] + 2 <= 18 and hnw["height"] + 2 <= 8, hnw
+    assert res["hover_focus_none"] == 0, res
+
+
+@pytest.mark.parametrize("editor", ["nvim", "vim"])
+def test_headless_editor_17_4_3_regs_boundaries_overlays_and_compare(
+    editor: str,
+    tmp_path: Path,
+) -> None:
+    """Verify RISC-V/AMDGPU regs, MLIR/WAT/Python/Go boundaries, stacked EOL overlays, 2-mirror sync & deterministic source_heat."""
+    out_json = tmp_path / f"{editor}_17_4_3_ux.json"
+    script_path = tmp_path / f"run_{editor}_17_4_3_ux.vim"
+    script_path.write_text(
+        _FAKE_WORKER_PRELUDE
+        + r"""
+let s:res = {}
+
+" 1. RISC-V register families (a0 <-> x10, zero <-> x0, fa0 <-> f10)
+enew
+setlocal filetype=asm
+call setline(1, [
+      \ 'rv_add:',
+      \ '  addi sp, sp, -16',
+      \ '  add a0, x10, zero',
+      \ '  add x10, a0, x0',
+      \ 'other_rv:',
+      \ '  mv a0, x10',
+      \ ])
+let s:rv_buf = bufnr('%')
+call cursor(3, 7)
+let s:res.rv_a0_x10 = vice#view#highlight_reg_under_cursor(s:rv_buf)
+call cursor(3, 16)
+let s:res.rv_zero_x0 = vice#view#highlight_reg_under_cursor(s:rv_buf)
+
+" 2. AMDGPU register families (VGPR v1 distinct from SGPR s1; vcc <-> vcc_lo)
+enew
+setlocal filetype=asm
+call setline(1, [
+      \ '.amdgcn_target "amdgcn-amd-amdhsa--gfx1100"',
+      \ '_Z5saxpyifPKfPf:                        ; @saxpy',
+      \ '  v_fma_f32 v1, s1, v1, v4',
+      \ '  s_mov_b64 vcc, exec',
+      \ '  s_and_b32 vcc_lo, vcc_lo, s1',
+      \ '  s_endpgm',
+      \ ])
+let s:amd_buf = bufnr('%')
+call cursor(3, 13)
+let s:res.amd_v1 = vice#view#highlight_reg_under_cursor(s:amd_buf)
+call cursor(4, 13)
+let s:res.amd_vcc = vice#view#highlight_reg_under_cursor(s:amd_buf)
+
+" 3. MLIR %a0 treated as SSA (not RISC-V register)
+enew
+setlocal filetype=mlir
+call setline(1, [
+      \ '  func.func @foo(%a0: i32) -> i32 {',
+      \ '    %x10 = arith.addi %a0, %a0 : i32',
+      \ '    return %x10 : i32',
+      \ '  }',
+      \ ])
+let s:mlir_buf = bufnr('%')
+call cursor(2, 24)
+let s:res.mlir_ssa = vice#view#highlight_reg_under_cursor(s:mlir_buf)
+
+" 4. Function boundary detection (MLIR, WAT, Python dis, Go Plan 9 objdump & compile -S)
+enew
+call setline(1, [
+      \ '  func.func @add_vec(%arg0: i32) {',
+      \ '  func.func private @helper()',
+      \ '  %0 = func.call @helper()',
+      \ '  (func $square (param i32) (result i32)',
+      \ '    local.get 0',
+      \ 'square: ; @line 4',
+      \ '  4:1 |    0  RESUME 0',
+      \ 'main.add STEXT nosplit size=16',
+      \ "\t0x0000 00000 (main.go:3)\tTEXT\tmain.add(SB), NOSPLIT, $0-16",
+      \ 'TEXT main.sub(SB), NOSPLIT, $0-16',
+      \ ])
+let s:res.folds = map(range(1, 10), {_, ln -> vice#view#foldexpr(ln)})
+
+" 5. Coordinated stacked EOL virtual text (metrics, source_heat, profile, remarks)
+execute 'edit ' . fnameescape($VICE_TEST_SRC)
+let s:src = bufnr('%')
+
+function! s:eol_texts(bufnr, lnum) abort
+  let l:out = {}
+  if has('nvim')
+    for [l:name, l:nsname] in [['metrics', 'vice_metrics'], ['source_heat', 'vice_source_heat'], ['profile', 'vice_profile'], ['remarks', 'vice_remarks']]
+      let l:ms = nvim_buf_get_extmarks(a:bufnr, nvim_create_namespace(l:nsname), [a:lnum - 1, 0], [a:lnum - 1, -1], {'details': v:true})
+      if !empty(l:ms) && has_key(l:ms[0][3], 'virt_text')
+        let l:out[l:name] = l:ms[0][3].virt_text[0][0]
+      endif
+    endfor
+  elseif has('patch-9.0.0121')
+    for l:p in prop_list(a:lnum, {'bufnr': a:bufnr})
+      if has_key(l:p, 'text')
+        let l:out[l:p.type] = l:p.text
+      endif
+    endfor
+  endif
+  return l:out
+endfunction
+
+call vice#compat#set_metrics(s:src, {'5': 4})
+call vice#compat#set_source_heat(s:src, [{'line': 5, 'heat': 'hot', 'badge': '4 insns'}])
+call vice#compat#set_profile_eol(s:src, {'5': {'text': '62%', 'hl': 'ViceHeatHot', 'line_hl': 'ViceHeatHot', 'prop_type': 'ViceProfileHotProp'}})
+call vice#compat#set_remarks(s:src, {'5': {'line': 5, 'kind': 'missed', 'label': '[missed] loop-vectorize'}})
+let s:res.eol_all = s:eol_texts(s:src, 5)
+let s:res.eol_layers_all = sort(keys(vice#compat#get_eol_layers(s:src)))
+
+" Toggle off metrics & profile -> source_heat and remarks MUST stay intact!
+call vice#compat#clear_metrics(s:src)
+call vice#compat#clear_profile_eol(s:src)
+let s:res.eol_after_partial_clear = s:eol_texts(s:src, 5)
+let s:res.eol_layers_partial = sort(keys(vice#compat#get_eol_layers(s:src)))
+call vice#compat#clear_source_heat(s:src)
+call vice#compat#clear_remarks(s:src)
+let s:res.eol_after_all_clear = s:eol_texts(s:src, 5)
+
+" 6. 2-mirror cursor sync (source -> A & B; mirror A -> source & B) & deterministic :ViceSourceHeat
+let s:pids = vice#core#compare(['gcc', '-O0', 'vs', 'gcc', '-O3'])
+let s:sess = vice#core#get_session(s:src)
+let s:p1 = s:sess.mirrors[s:pids[0]]
+let s:p2 = s:sess.mirrors[s:pids[1]]
+call s:wait('type(s:p1.last_result) == v:t_dict && type(s:p2.last_result) == v:t_dict', 5000)
+
+" Give distinct line mappings so we prove mirror A syncs mirror B via source
+let s:p1.last_result.mappings = {
+      \ 'source_to_asm': {'3': [2], '5': [4]},
+      \ 'asm_to_source': {'2': {'file_id': 0, 'line': 3}, '4': {'file_id': 0, 'line': 5}},
+      \ }
+let s:p2.last_result.mappings = {
+      \ 'source_to_asm': {'3': [6], '5': [8]},
+      \ 'asm_to_source': {'6': {'file_id': 0, 'line': 3}, '8': {'file_id': 0, 'line': 5}},
+      \ }
+call setbufvar(s:p1.dst_bufnr, '&modifiable', 1)
+call setbufline(s:p1.dst_bufnr, 1, repeat(['nop'], 10))
+call setbufvar(s:p1.dst_bufnr, '&modifiable', 0)
+call setbufvar(s:p2.dst_bufnr, '&modifiable', 1)
+call setbufline(s:p2.dst_bufnr, 1, repeat(['nop'], 10))
+call setbufvar(s:p2.dst_bufnr, '&modifiable', 0)
+
+" Source line 3 -> p1 line 2, p2 line 6
+call win_gotoid(bufwinid(s:src))
+call cursor(3, 1)
+call vice#view#on_cursor_moved(s:src)
+let s:res.sync_from_src = [getcurpos(bufwinid(s:p1.dst_bufnr))[1], getcurpos(bufwinid(s:p2.dst_bufnr))[1]]
+
+" Mirror A line 4 -> source line 5 AND mirror B line 8
+call win_gotoid(bufwinid(s:p1.dst_bufnr))
+call cursor(4, 1)
+call vice#view#on_cursor_moved(s:p1.dst_bufnr)
+let s:res.sync_from_p1 = [getcurpos(bufwinid(s:src))[1], getcurpos(bufwinid(s:p2.dst_bufnr))[1]]
+
+" Deterministic :ViceSourceHeat: from src picks p1; from focused p2 picks p2
+call win_gotoid(bufwinid(s:src))
+let g:vice_show_source_heat = 1
+call vice#view#render_source_heat(s:sess)
+let s:res.heat_pane_from_src = s:sess.source_cost_pane_id
+call win_gotoid(bufwinid(s:p2.dst_bufnr))
+call vice#view#render_source_heat(s:sess)
+let s:res.heat_pane_from_p2 = s:sess.source_cost_pane_id
+let s:res.expected_pids = s:pids
+
+call writefile([json_encode(s:res)], $VICE_TEST_OUT)
+qa!
+""",
+        encoding="utf-8",
+    )
+    res = _run_editor_script(
+        editor,
+        script_path,
+        out_json,
+        source_file=REMARKS_SRC,
+        extra_env={"VICE_FAKE_COMPILE_FIXTURE": str(REMARKS_COMPILE_FIXTURE)},
+    )
+    assert res["rv_a0_x10"] == 4, res
+    assert res["rv_zero_x0"] == 2, res
+    assert res["amd_v1"] == 2, res
+    assert res["amd_vcc"] == 3, res
+    assert res["mlir_ssa"] == 3, res
+
+    assert res["folds"] == [">1", ">1", "=", ">1", "=", ">1", "=", ">1", "=", ">1"], res
+
+    assert res["eol_layers_all"] == ["metrics", "profile", "remarks", "source_heat"], res
+    eol_all = res["eol_all"]
+    assert len(eol_all) == 4, res
+    joined_all = " ".join(eol_all.values())
+    assert "·" in joined_all, eol_all
+    assert res["eol_layers_partial"] == ["remarks", "source_heat"], res
+    assert len(res["eol_after_partial_clear"]) == 2, res
+    assert res["eol_after_all_clear"] == {}, res
+
+    assert res["sync_from_src"] == [2, 6], res
+    assert res["sync_from_p1"] == [5, 8], res
+    assert res["heat_pane_from_src"] == res["expected_pids"][0], res
+    assert res["heat_pane_from_p2"] == res["expected_pids"][1], res
