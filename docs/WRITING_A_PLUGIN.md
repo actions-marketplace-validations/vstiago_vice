@@ -35,14 +35,19 @@ Every adapter implements the structural protocol in `vice_core.adapters.base.Com
 | `name: str` | Human-readable display name for `:ViceCompilers` |
 | `languages: tuple[str, ...]` | Canonical language tags (e.g. `("python",)`, `("mlir",)`) |
 | `detect() -> CompilerDescriptor` | Fast availability/version probe (`available=False` when missing) |
-| `build_command(req, *, project_args=(), cwd_override=None) -> CommandSpec` | Build argv (`shell=False` only) |
-| `execute(req, spec, *, cancel_event=None, on_process_start=None) -> RunResult` | *(Optional)* Custom multi-step or in-process execution |
+| `build_command(req, *, project_args=(), cwd_override=None, trusted_root=None) -> CommandSpec` | Build argv (`shell=False` only; `trusted_root` is optional via `TrustedRootBuildCommand`) |
+| `execute(req, spec, *, project_args=(), cancel_event=None, on_process_start=None) -> RunResult` | *(Optional)* Custom multi-step or in-process execution (`project_args` via `ProjectArgsExecutableAdapter`) |
 | `parse_assembly(raw_text, req) -> ParsedAssembly` | Pure parser returning sequential 1-based `AsmLine`s + `LineMappings` |
 | `parse_diagnostics(stderr, req) -> tuple[Diagnostic, ...]` | Extract structured errors/warnings/notes |
 | `compiler_info(spec) -> CompilerInfo` | Metadata for statusline, JSON output, and MCP |
 | `flag_policy() -> FlagPolicy` | *(Recommended)* Default-deny allowlist for untrusted MCP callers |
+| `safe_for_untrusted: bool` | *(Optional, `UntrustedSafetyAware`)* Checked strictly via `is True` (non-bool values fail closed) |
+| `project_notices(req, *, trusted_root=None) -> tuple[Diagnostic, ...]` | *(Optional, `ProjectNoticesAdapter`)* Emit trust-context notices as diagnostics |
+| `parse_remarks(remarks_text, stderr, req) -> list[RawRemark]` | *(Optional, `RemarksAdapter`)* Pair with `supports_remarks: bool` (`SupportsRemarksFlag`) and `remarks_unsupported_reason: str` (`RemarksUnsupportedInfo`) |
 
-> **Note:** If an adapter omits `flag_policy()`, `vice`'s MCP server rejects all `extra_args` by default (default-deny).
+> **Notes:**
+> - If an adapter omits `flag_policy()`, `vice`'s MCP server rejects all `extra_args` by default (default-deny).
+> - `vice mcp` disables entry-point plugins by default (`load_plugins=False`); pass `vice mcp --allow-plugins` to opt in.
 
 ## 3. Security & Trust Boundaries
 

@@ -1,6 +1,6 @@
 # `vice` Architecture & Design Decisions (ADRs)
 
-> Why `vice` is built the way it is—documenting the core architectural trade-offs, security boundaries, cross-platform constraints, and lessons learned from v0.0 through v0.8.
+> Why `vice` is built the way it is—documenting the core architectural trade-offs, security boundaries, cross-platform constraints, and lessons learned from v0.0 through v0.9.
 
 ---
 

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| `0.8.x` / `main` | Yes |
-| `< 0.8.0` | No — upgrade to the latest release |
+| `0.9.x` / `main` | Yes |
+| `< 0.9.0` | No — upgrade to the latest release |
 
 ## Security Architecture & Boundaries
 
@@ -24,7 +24,7 @@
 
 - **Default = reject.** Every built-in adapter (including `CUDA_POLICY` for `nvcc`/`clang` CUDA and `MLIR_POLICY` for `mlir-opt`) declares a `FlagPolicy` (`src/vice_core/flag_policy.py`) listing the flags an untrusted caller may pass: optimization levels, language standards, macro definitions, project-relative include directories, target/CPU/GPU-arch/ISA selection, warnings, debug info, and read-only IR passes. Any flag not on the list (such as `-Xcompiler`, `-ccbin`, `--load-pass-plugin`, `-o`, or `@rsp`) is rejected by default. Adapters without a policy accept no flags.
 - **Normalized matching.** Spellings are normalized before matching (`--flag` vs `-flag`, MSVC `/X` vs `-X`), and value-taking flags are validated in both joined (`-DNAME`, `--target=x`) and separate (`-D NAME`) forms. Response files (`@file`), control characters, absolute or parent-escaping include paths are always rejected.
-- **Checked against the adapter that actually runs.** Validation happens after `auto` / project `default_compiler` resolution, for every MCP tool (`compile_code`, `compare_compilers`, `compare_implementations`, `analyze_performance`).
+- **Checked against the adapter that actually runs.** Validation happens after `auto` / project `default_compiler` resolution, for every MCP tool (`compile_code`, `compare_compilers`, `compare_implementations`, `analyze_performance`, `opt_pipeline`, `source_cost`).
 - **Untrusted-adapter restriction.** Adapters whose toolchains support compile-time execution or inline build configuration declare `safe_for_untrusted = False` (`nim`, `haskell`, `haskell-core`) and are rejected by default in `vice mcp` (all compilation tools, after `auto` / project `default_compiler` resolution) and `vice ci-check` (after `auto` resolution; `.vice.toml` is never trusted in CI). The `preprocess` adapter and assembler input language modes (`-x assembler`, `-x assembler-with-cpp`) are also disabled in `vice mcp`. Run these compilers or modes locally via the editor UI or CLI directly.
 - **Default MCP isolation.** `McpServer` disables entry-point plugins by default (`load_plugins=False`; opt in with `vice mcp --allow-plugins`), uses an isolated empty `WorkspaceTrustStore` (so workspace `.vice.toml` / `compile_commands.json` flags are not inherited unless a caller supplies a trust store), clears `VICE_*_TRUST_EXEC` opt-in environment variables inside `vice mcp`, and defaults `workspace_root` to the current working directory.
 - **Custom compilers are opt-in.** Compilers from `compilers.toml` accept MCP flags only if their entry declares `mcp_allowed_args = [...]` (exact tokens; a trailing `*` matches by prefix). Because `compilers.toml` is user-owned, repositories cannot widen this list.
