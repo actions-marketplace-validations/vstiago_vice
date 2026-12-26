@@ -539,7 +539,7 @@
             <div class="stat-label">Offline opcodes</div>
           </div>
           <div class="stat">
-            <div class="stat-num">9</div>
+            <div class="stat-num">11</div>
             <div class="stat-label">MCP v3 AI tools</div>
           </div>
           <div class="stat">
@@ -727,7 +727,7 @@
       <div class="container">
         <div class="section-head">
           <h2>Quickstart Installation</h2>
-          <p>Requires Python 3.11+ on <code>PATH</code> and Vim 8.2+/9+, Neovim 0.10+, or VS Code. Verify with <code>:checkhealth vice</code> or <code>:ViceCheckHealth</code>.</p>
+          <p>Requires Python 3.11+ on <code>PATH</code> and Vim 8.2+/9+, Neovim 0.10+, VS Code, or Emacs. Verify with <code>:checkhealth vice</code> or <code>:ViceCheckHealth</code>.</p>
         </div>
 
         <div class="tabs" role="tablist" aria-label="Installation method">
@@ -789,7 +789,9 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
         <div class="install-panel" data-install-panel="native">
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
-            <pre><code>git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice</code></pre>
+            <pre><code>git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
+# doc/tags is gitignored; generate local help tags once for :help vice:
+:helptags ~/.vim/pack/plugins/start/vice/doc</code></pre>
           </div>
         </div>
 
@@ -848,7 +850,7 @@ vice mcp --workspace-root .</code></pre>
             <tbody>
               <tr>
                 <td><code>:ViceOpen [compiler] [flags...]</code></td>
-                <td>Open a synchronized assembly/CUDA/MLIR/IR/bytecode pane (auto-routes by filetype).</td>
+                <td>Open a synchronized assembly/CUDA/MLIR/IR/bytecode pane (auto-routes 20 primary adapters; 8 auxiliary views selected explicitly).</td>
               </tr>
               <tr>
                 <td><code>:ViceCompare [A] vs [B]</code></td>
@@ -879,7 +881,7 @@ vice mcp --workspace-root .</code></pre>
                 <td>List symbols in a compiled binary (<code>.o</code>/<code>.so</code>/ELF/Mach-O/PE) and disassemble with DWARF/PDB source mapping.</td>
               </tr>
               <tr>
-                <td><code>:ViceProfile [file] [symbol]</code></td>
+                <td><code>:ViceProfile [file|off|clear] [symbol]</code></td>
                 <td>Read-only hot-line heat &amp; hotspot quickfix overlay from <code>perf script</code>, <code>perf annotate</code>, or CSV.</td>
               </tr>
               <tr>
@@ -903,11 +905,11 @@ vice mcp --workspace-root .</code></pre>
                 <td>Source-side cost heatmap (<code>[N insns &middot; Bc &middot; Kc]</code> EOL badges &amp; gutter heat).</td>
               </tr>
               <tr>
-                <td><code>:ViceMatrix [compilers/flags...]</code></td>
+                <td><code>:ViceMatrix [--preset NAME] [--discover] [--include-mca|--mca] [compilers/flags...]</code></td>
                 <td>Parallel multi-compiler/version matrix with best/worst highlights &amp; <code>&lt;CR&gt;</code> jump-to-mirror.</td>
               </tr>
               <tr>
-                <td><code>:[range]ViceContext[!] [markdown|json]</code></td>
+                <td><code>:[range]ViceContext[!] [markdown|md|json]</code></td>
                 <td>Copy selected source + exact mapped assembly/IR for AI prompts or bug reports.</td>
               </tr>
               <tr>

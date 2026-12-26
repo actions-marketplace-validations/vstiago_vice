@@ -59,7 +59,7 @@ src/vice_core/
 ├── rpc.py               # Persistent async NDJSON JSON-RPC 2.0 stdio server (`vice serve`)
 ├── mcp_server.py        # Zero-dep MCP v3 stdio server (`vice mcp`, 11 tools)
 ├── cli.py               # Standalone CLI (`compile`, `diff`, `ci-check`, `cost`, `matrix`, `passes`, `inspect`, `profile`, `size`, `explain`, `list-compilers`, `trust`, `serve`, `mcp`)
-├── adapters/            # 28 registered adapter IDs from 23 modules + `custom` (c_cpp, cuda, amdgpu, spirv, mlir, llvm_ir, llvm_mca, wasm, objdump, preprocess, rust, msvc, go, zig, swift, ocaml, haskell, nim_odin, node_v8, luajit, python_dis, python_ast, java, sqlite_vdbe, custom)
+├── adapters/            # 28 registered adapter IDs from 24 modules + `custom` (c_cpp, cuda, amdgpu, spirv, mlir, llvm_ir, llvm_mca, wasm, objdump, preprocess, rust, msvc, go, zig, swift, ocaml, haskell, nim_odin, node_v8, luajit, python_dis, python_ast, java, sqlite_vdbe, custom)
 └── parsers/             # Pure parsers (gas, ptx, sass, amdgpu, spirv, mlir, llvm_ir, llvm_mca, wasm, objdump, masm, plan9, ghc, v8_bytecode, luajit, python_dis, python_ast, javap, sqlite_vdbe, opt_pipeline, opt_remarks, debug_lines, profile, binary_size, diagnostics)
 
 plugin/vice.vim          # Commands (:Vice*), <Plug> mappings, global options, highlight & Termdebug autocmds
@@ -81,6 +81,7 @@ lua/vice/
 └── health.lua           # :checkhealth vice integration
 
 editors/vscode/          # Thin zero-dep VS Code extension talking directly to `vice serve` (no LSP)
+editors/emacs/           # Thin zero-dep Emacs 27.1+ client (`vice.el` + `vice-test.el`)
 examples/vice-ml-plugin/ # Out-of-core trust-gated ML compiler plugin scaffold (Triton/TorchInductor/JAX)
 
 tests/
