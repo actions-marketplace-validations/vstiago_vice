@@ -27,7 +27,11 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
 :ViceOpen [compiler] [flags...]                                    *:ViceOpen*
         Open a synchronized scratch output pane (`vice://...`) for the
         current buffer. With no compiler (or `auto`), routes automatically by
-        filetype/extension across all 28 built-in adapters:
+        filetype/extension across the 20 primary adapters; the 8 auxiliary
+        analysis views (`cuda-sass`, `haskell-core`, `llvm-ir`, `llvm-mca`,
+        `objdump`, `preprocess`, `python-ast`, `wasm`) are selected explicitly
+        by adapter ID (or dedicated commands such as `:VicePreprocess`). All 28
+        built-in adapters:
         - Systems & C-family: `clang`, `gcc`, `msvc`, `rustc`, `zig`, `go`,
           `swift`, `ocaml`, `haskell`, `haskell-core`, `nim`, `odin`,
           `preprocess`
@@ -163,7 +167,7 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
         fallback). Stores the summary badge in `b:vice_source_cost_status` on
         the source buffer and appends it to `b:vice_status` in mirror panes.
 
-:ViceMatrix [--preset NAME] [--discover] [--include-mca|--mca] [compilers/flags...] *:ViceMatrix*
+:ViceMatrix [flags...] [compilers...]                            *:ViceMatrix*
         Compile the current buffer across multiple compilers/versions in
         parallel and open a read-only summary pane (`vice://matrix/<bufnr>`)
         with instruction, branch, call, SIMD, memory, and optional MCA
