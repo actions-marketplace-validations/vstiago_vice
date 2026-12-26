@@ -41,7 +41,13 @@ from vice_core.codegen_diff import (
 )
 from vice_core.config import SecurityBoundaryError, WorkspaceTrustStore
 from vice_core.diff import semantic_diff
-from vice_core.flag_policy import FlagPolicy, FlagPolicyError, check_args, normalize_flag
+from vice_core.flag_policy import (
+    FlagPolicy,
+    FlagPolicyError,
+    adapter_flag_policy,
+    check_args,
+    normalize_flag,
+)
 from vice_core.opcodes import explain_opcode
 from vice_core.parsers.opt_remarks import summarize_remarks
 from vice_core.registry import CompilerRegistry, compile_source, infer_source_language
@@ -159,9 +165,10 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Baseline compiler flags (defaults to language-aware values such as "
-                        "['-O0'] for GNU-style compilers, ['/Od'] for MSVC, or [] for runtimes "
-                        "without optimization flags)"
+                        "Baseline compiler flags (defaults per adapter/language: ['-O0'] for "
+                        "C/C++/CUDA/HIP/WASM, ['/Od'] for MSVC, ['-C','opt-level=0'] for Rust, "
+                        "['-O','Debug'] for Zig, ['-Onone'] for Swift, ['-Oclassic'] for OCaml, "
+                        "['-o:none'] for Odin, and [] for Python/SQL/Java/JS/Lua/Go/MLIR/SPIR-V)"
                     ),
                 },
                 "right_compiler": {
@@ -173,9 +180,10 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Candidate compiler flags (defaults to language-aware values such as "
-                        "['-O3'] for GNU-style compilers, ['/O2'] for MSVC, or [] for runtimes "
-                        "without optimization flags)"
+                        "Candidate compiler flags (defaults per adapter/language: ['-O3'] for "
+                        "C/C++/CUDA/HIP/WASM, ['/O2'] for MSVC, ['-C','opt-level=3'] for Rust, "
+                        "['-O','ReleaseFast'] for Zig, ['-O'] for Swift, ['-O3'] for OCaml, "
+                        "['-o:speed'] for Odin, and [] for Python/SQL/Java/JS/Lua/Go/MLIR/SPIR-V)"
                     ),
                 },
                 "syntax": {
@@ -298,8 +306,10 @@ TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Optional compiler flags (defaults to ['-O2'] for GNU-style compilers, "
-                        "['/O2'] for MSVC, or [] for runtimes without optimization flags)"
+                        "Optional compiler flags (defaults per adapter/language: ['-O2'] for "
+                        "C/C++/CUDA/HIP/WASM/OCaml, ['/O2'] for MSVC, ['-C','opt-level=2'] for "
+                        "Rust, ['-O','ReleaseFast'] for Zig, ['-O'] for Swift, ['-o:speed'] for "
+                        "Odin, and [] for Python/SQL/Java/JS/Lua/Go/MLIR/SPIR-V)"
                     ),
                 },
                 "mcpu": {"type": "string", "description": "Optional target CPU for llvm-mca"},
@@ -772,100 +782,136 @@ def _as_remarks_mode(raw: Any, *, default: str, allow_off: bool = True) -> Remar
     return cast(RemarksMode, val)
 
 
-_OPT_LEVEL_LANGS: frozenset[str] = frozenset(
-    {"c", "cpp", "rust", "zig", "swift", "cuda", "hip", "ocaml", "nim", "odin"}
-)
+_DEFAULT_ARGS_BY_ADAPTER: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = {
+    # canonical_adapter_id -> (compare_left, compare_right, perf)
+    "clang": (("-O0",), ("-O3",), ("-O2",)),
+    "gcc": (("-O0",), ("-O3",), ("-O2",)),
+    "llvm-ir": (("-O0",), ("-O3",), ("-O2",)),
+    "llvm-mca": (("-O0",), ("-O3",), ("-O2",)),
+    "objdump": (("-O0",), ("-O3",), ("-O2",)),
+    "wasm": (("-O0",), ("-O3",), ("-O2",)),
+    "cuda-ptx": (("-O0",), ("-O3",), ("-O2",)),
+    "cuda-sass": (("-O0",), ("-O3",), ("-O2",)),
+    "amdgpu": (("-O0",), ("-O3",), ("-O2",)),
+    "msvc": (("/Od",), ("/O2",), ("/O2",)),
+    "rustc": (("-C", "opt-level=0"), ("-C", "opt-level=3"), ("-C", "opt-level=2")),
+    "zig": (("-O", "Debug"), ("-O", "ReleaseFast"), ("-O", "ReleaseFast")),
+    "swift": (("-Onone",), ("-O",), ("-O",)),
+    "ocaml": (("-Oclassic",), ("-O3",), ("-O2",)),
+    "odin": (("-o:none",), ("-o:speed",), ("-o:speed",)),
+    "nim": (("-opt:none",), ("-opt:speed",), ("-opt:speed",)),
+}
 
-_OPT_LEVEL_COMPILER_PREFIXES: tuple[str, ...] = (
-    "clang",
-    "gcc",
-    "llvm-ir",
-    "llvm-mca",
-    "objdump",
-    "wasm",
-    "rustc",
-    "zig",
-    "swift",
-    "cuda",
-    "amdgpu",
-    "ocaml",
-    "nim",
-    "odin",
-)
+_DEFAULT_ARGS_BY_LANG: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = {
+    "c": (("-O0",), ("-O3",), ("-O2",)),
+    "cpp": (("-O0",), ("-O3",), ("-O2",)),
+    "cuda": (("-O0",), ("-O3",), ("-O2",)),
+    "hip": (("-O0",), ("-O3",), ("-O2",)),
+    "rust": (("-C", "opt-level=0"), ("-C", "opt-level=3"), ("-C", "opt-level=2")),
+    "zig": (("-O", "Debug"), ("-O", "ReleaseFast"), ("-O", "ReleaseFast")),
+    "swift": (("-Onone",), ("-O",), ("-O",)),
+    "ocaml": (("-Oclassic",), ("-O3",), ("-O2",)),
+    "odin": (("-o:none",), ("-o:speed",), ("-o:speed",)),
+    "nim": (("-opt:none",), ("-opt:speed",), ("-opt:speed",)),
+}
 
-_NO_OPT_FLAG_COMPILERS: frozenset[str] = frozenset(
-    {
-        "python-dis",
-        "python-ast",
-        "python",
-        "py",
-        "dis",
-        "ast",
-        "java",
-        "javac",
-        "javap",
-        "jvm",
-        "sqlite",
-        "sql",
-        "vdbe",
-        "node-v8",
-        "js",
-        "v8",
-        "ignition",
-        "luajit",
-        "lua",
-        "go",
-        "golang",
-        "mlir",
-        "mlir-opt",
-        "spirv",
-        "spv",
-        "spirv-dis",
-        "glslang",
-        "vulkan",
-        "glsl",
-        "hlsl",
-        "opencl",
-    }
-)
-
-_MCA_COMPATIBLE_COMPILERS: frozenset[str] = frozenset(
-    {"clang", "clang++", "gcc", "g++", "llvm-ir", "ir", "clang-ir", "llvm-mca", "mca"}
-)
+_MCA_COMPATIBLE_COMPILERS: frozenset[str] = frozenset({"clang", "gcc", "llvm-ir", "llvm-mca"})
 
 
-def _supports_gnu_opt_flag(compiler_id: str, lang: str) -> bool:
-    cid = compiler_id.strip().lower()
+def _canonical_adapter_id(registry: CompilerRegistry | None, compiler_id: str) -> str:
+    cid = compiler_id.strip()
+    if not cid or cid.lower() == "auto":
+        return "auto"
+    if registry is not None:
+        adapter = registry.get(cid)
+        if adapter is not None:
+            return adapter.id
+    return cid.lower()
+
+
+def _default_args_triplet(
+    compiler_id: str,
+    lang: str,
+    *,
+    registry: CompilerRegistry | None = None,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    cid = _canonical_adapter_id(registry, compiler_id)
     if cid and cid != "auto":
-        if cid in ("msvc", "cl") or cid in _NO_OPT_FLAG_COMPILERS:
-            return False
-        return any(cid.startswith(prefix) for prefix in _OPT_LEVEL_COMPILER_PREFIXES)
-    return lang in _OPT_LEVEL_LANGS
+        return _DEFAULT_ARGS_BY_ADAPTER.get(cid, ((), (), ()))
+    return _DEFAULT_ARGS_BY_LANG.get(lang.strip().lower(), ((), (), ()))
 
 
-def _default_compare_args(compiler_id: str, lang: str, *, side: str) -> tuple[str, ...]:
-    cid = compiler_id.strip().lower()
-    if cid in ("msvc", "cl"):
-        return ("/Od",) if side == "left" else ("/O2",)
-    if _supports_gnu_opt_flag(compiler_id, lang):
-        return ("-O0",) if side == "left" else ("-O3",)
-    return ()
+def _default_compare_args(
+    compiler_id: str,
+    lang: str,
+    *,
+    side: str,
+    registry: CompilerRegistry | None = None,
+) -> tuple[str, ...]:
+    left, right, _perf = _default_args_triplet(compiler_id, lang, registry=registry)
+    return left if side == "left" else right
 
 
-def _default_perf_args(compiler_id: str, lang: str) -> tuple[str, ...]:
-    cid = compiler_id.strip().lower()
-    if cid in ("msvc", "cl"):
-        return ("/O2",)
-    if _supports_gnu_opt_flag(compiler_id, lang):
-        return ("-O2",)
-    return ()
+def _default_perf_args(
+    compiler_id: str,
+    lang: str,
+    *,
+    registry: CompilerRegistry | None = None,
+) -> tuple[str, ...]:
+    _left, _right, perf = _default_args_triplet(compiler_id, lang, registry=registry)
+    return perf
 
 
-def _supports_llvm_mca(compiler_id: str, lang: str) -> bool:
-    cid = compiler_id.strip().lower()
+def _supports_llvm_mca(
+    compiler_id: str, lang: str, *, registry: CompilerRegistry | None = None
+) -> bool:
+    cid = _canonical_adapter_id(registry, compiler_id)
     if cid and cid != "auto":
         return cid in _MCA_COMPATIBLE_COMPILERS
     return lang in ("c", "cpp")
+
+
+def _is_path_policy_error(exc: Exception) -> bool:
+    if isinstance(exc.__cause__, PathConfinementError):
+        return True
+    msg = str(exc).lower()
+    return any(
+        needle in msg
+        for needle in (
+            "nul byte",
+            "symlink",
+            "not a regular file",
+            "escapes workspace",
+            "outside the mcp workspace",
+            "not accessible",
+        )
+    )
+
+
+def _classify_binary_inspect_error(exc: Exception) -> _ToolPolicyError:
+    if _is_path_policy_error(exc):
+        return _ToolPolicyError(str(exc), error_kind="path_policy", hint=_REGULAR_FILE_HINT)
+    if "symbol" in str(exc).lower():
+        return _ToolPolicyError(
+            str(exc),
+            error_kind="invalid_symbol",
+            hint="Pass a valid defined symbol name (omit 'symbol' to list available symbols).",
+        )
+    return _ToolPolicyError(
+        str(exc),
+        error_kind="inspect_error",
+        hint="Verify the binary file and arguments, or omit 'symbol' to list symbols first.",
+    )
+
+
+def _classify_binary_size_error(exc: Exception) -> _ToolPolicyError:
+    if _is_path_policy_error(exc):
+        return _ToolPolicyError(str(exc), error_kind="path_policy", hint=_REGULAR_FILE_HINT)
+    return _ToolPolicyError(
+        str(exc),
+        error_kind="binary_size_error",
+        hint="Verify the binary file and size analysis arguments are valid.",
+    )
 
 
 class _ToolPolicyError(ValueError):
@@ -947,6 +993,12 @@ class McpServer:
             raise _ToolPolicyError(
                 "source_path is outside the MCP workspace root",
                 error_kind="path_outside_workspace",
+                hint=_WORKSPACE_PATH_HINT,
+            )
+        if resolved == self._workspace_root:
+            raise _ToolPolicyError(
+                "source_path must point to a file inside the MCP workspace root",
+                error_kind="invalid_path",
                 hint=_WORKSPACE_PATH_HINT,
             )
         return str(resolved)
@@ -1080,17 +1132,23 @@ class McpServer:
         src_path = self._as_source_path(arguments.get("source_path"))
         ft = str(arguments["filetype"]) if arguments.get("filetype") is not None else None
         inferred_lang = infer_source_language(filetype=ft, source_path=src_path)
-        left_compiler = str(arguments.get("left_compiler", "auto"))
-        right_compiler = str(arguments.get("right_compiler", "auto"))
+        left_raw = arguments.get("left_compiler")
+        left_compiler = str(left_raw) if left_raw is not None else "auto"
+        right_raw = arguments.get("right_compiler")
+        right_compiler = str(right_raw) if right_raw is not None else "auto"
         left_args = (
             _as_str_tuple(arguments["left_args"])
             if arguments.get("left_args") is not None
-            else _default_compare_args(left_compiler, inferred_lang, side="left")
+            else _default_compare_args(
+                left_compiler, inferred_lang, side="left", registry=self._registry
+            )
         )
         right_args = (
             _as_str_tuple(arguments["right_args"])
             if arguments.get("right_args") is not None
-            else _default_compare_args(right_compiler, inferred_lang, side="right")
+            else _default_compare_args(
+                right_compiler, inferred_lang, side="right", registry=self._registry
+            )
         )
         syntax = _as_syntax(arguments.get("syntax"))
         demangle = _as_bool(arguments.get("demangle"), default=True, field_name="demangle")
@@ -1159,7 +1217,11 @@ class McpServer:
             right_label=str(arguments.get("label_b", "after")),
             left_source_path=src_path,
             right_source_path=src_path,
-            compiler_id=str(arguments.get("compiler_id", "auto")),
+            compiler_id=(
+                str(arguments["compiler_id"])
+                if arguments.get("compiler_id") is not None
+                else "auto"
+            ),
             extra_args=_as_str_tuple(arguments.get("extra_args")),
             filetype=(
                 str(arguments["filetype"]) if arguments.get("filetype") is not None else None
@@ -1196,7 +1258,7 @@ class McpServer:
         base_args = (
             _as_str_tuple(arguments["extra_args"])
             if arguments.get("extra_args") is not None
-            else _default_perf_args(compiler_id, inferred_lang)
+            else _default_perf_args(compiler_id, inferred_lang, registry=self._registry)
         )
         mcpu = _as_safe_mcpu(arguments.get("mcpu"))
         pattern = _as_safe_remarks_pattern(arguments.get("remarks_pattern"))
@@ -1226,7 +1288,7 @@ class McpServer:
         mca_available = False
         mca_report_preview: list[str] = []
         mca_metrics = None
-        if _supports_llvm_mca(compiler_id, inferred_lang):
+        if comp_res.ok and _supports_llvm_mca(compiler_id, inferred_lang, registry=self._registry):
             perf_mca_args: tuple[str, ...] = (*base_args, f"-mcpu={mcpu}") if mcpu else base_args
             mca_res = compile_source(
                 CompileRequest(
@@ -1290,7 +1352,7 @@ class McpServer:
             raise ValueError("timeout_ms must be an integer")
         timeout_ms = max(500, min(timeout_raw, 30_000))
 
-        is_mlir = opt_pipeline_mod._is_mlir_request(ft, src_path)
+        is_mlir = opt_pipeline_mod.is_mlir_request(ft, src_path)
         inferred_lang = (
             "mlir" if is_mlir else infer_source_language(filetype=ft, source_path=src_path)
         )
@@ -1310,9 +1372,7 @@ class McpServer:
                 hint=_ADAPTER_POLICY_HINT,
             )
         _validate_mcp_adapter(adapter)
-        policy_fn = getattr(adapter, "flag_policy", None)
-        policy = policy_fn() if callable(policy_fn) else None
-        _validate_mcp_extra_args(extra_args, policy)
+        _validate_mcp_extra_args(extra_args, adapter_flag_policy(adapter))
 
         result = opt_pipeline_mod.run_opt_pipeline(
             source_text=source_text,
@@ -1339,7 +1399,9 @@ class McpServer:
         raw_ft = arguments.get("filetype")
         ft = str(raw_ft) if raw_ft is not None else None
         inferred_lang = infer_source_language(filetype=ft, source_path=src_path)
-        compiler_id = str(arguments.get("compiler_id", "auto"))
+        compiler_id = (
+            str(arguments["compiler_id"]) if arguments.get("compiler_id") is not None else "auto"
+        )
         extra_args = _as_str_tuple(arguments.get("extra_args"))
         syntax = _as_syntax(arguments.get("syntax"))
         demangle = _as_bool(arguments.get("demangle"), default=True, field_name="demangle")
@@ -1368,7 +1430,11 @@ class McpServer:
             validate_adapter=_validate_mcp_adapter,
         )
         mca_metrics: tuple[McaInstructionMetric, ...] = ()
-        if include_mca and comp_res.ok and _supports_llvm_mca(compiler_id, inferred_lang):
+        if (
+            include_mca
+            and comp_res.ok
+            and _supports_llvm_mca(compiler_id, inferred_lang, registry=self._registry)
+        ):
             mca_res = compile_source(
                 CompileRequest(
                     source_text=source_text,
@@ -1440,7 +1506,7 @@ class McpServer:
                     confine_root=self._workspace_root,
                 )
         except BinaryInspectError as exc:
-            raise ValueError(str(exc)) from exc
+            raise _classify_binary_inspect_error(exc) from exc
         return self._tool_response(bin_res.to_dict(), is_error=not bin_res.ok)
 
     def _tool_profile_hotspots(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -1502,7 +1568,7 @@ class McpServer:
                     asm_lines = dis.lines
                     files = dis.files
             except BinaryInspectError as exc:
-                raise ValueError(str(exc)) from exc
+                raise _classify_binary_inspect_error(exc) from exc
 
         prof_report = map_profile_samples(
             parsed_prof,
@@ -1551,11 +1617,7 @@ class McpServer:
                 payload = base_rep.to_dict()
                 ok_flag = base_rep.ok
         except BinarySizeError as exc:
-            raise _ToolPolicyError(
-                str(exc),
-                error_kind="path_policy",
-                hint=_REGULAR_FILE_HINT,
-            ) from exc
+            raise _classify_binary_size_error(exc) from exc
         return self._tool_response(payload, is_error=not ok_flag)
 
     def handle_line(self, raw_line: bytes, out: BinaryIO) -> None:
