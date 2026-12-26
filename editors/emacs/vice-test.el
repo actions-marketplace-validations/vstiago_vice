@@ -7,6 +7,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'ert)
 (require 'vice)
 
@@ -61,11 +62,34 @@
     (should (= (hash-table-count vice--pending) 1))))
 
 (ert-deftest vice-test-line-color-wraps-16-palette ()
-  "Line color wraps deterministically across the 16-color palette."
+  "Line color wraps across both dark and light 16-color palettes."
   (should (= (length vice-sync-colors) 16))
-  (should (string= (vice--line-color 1) (nth 0 vice-sync-colors)))
-  (should (string= (vice--line-color 16) (nth 15 vice-sync-colors)))
-  (should (string= (vice--line-color 17) (nth 0 vice-sync-colors))))
+  (should (= (length vice-sync-light-colors) 16))
+  (cl-letf (((symbol-function 'frame-parameter) (lambda (_f _p) 'dark)))
+    (should (string= (vice--line-color 1) (nth 0 vice-sync-colors)))
+    (should (string= (vice--line-color 16) (nth 15 vice-sync-colors)))
+    (should (string= (vice--line-color 17) (nth 0 vice-sync-colors))))
+  (cl-letf (((symbol-function 'frame-parameter) (lambda (_f _p) 'light)))
+    (should (string= (vice--line-color 1) (nth 0 vice-sync-light-colors)))
+    (should (string= (vice--line-color 16) (nth 15 vice-sync-light-colors)))
+    (should (string= (vice--line-color 17) (nth 0 vice-sync-light-colors)))))
+
+(ert-deftest vice-test-command-is-risky-and-faces-theme-aware ()
+  "`vice-command' is risky and sync faces define light/dark specs."
+  (should (get 'vice-command 'risky-local-variable))
+  (should (= (length vice--sync-faces) 16))
+  (should (eq (vice--line-face 1) 'vice-sync-face-1))
+  (should (eq (vice--line-face 16) 'vice-sync-face-16))
+  (should (eq (vice--line-face 17) 'vice-sync-face-1))
+  (dolist (face vice--sync-faces)
+    (let ((spec (get face 'face-defface-spec)))
+      (should (listp spec))
+      (should (cl-some (lambda (entry)
+                         (equal (car entry) '((class color) (background light))))
+                       spec))
+      (should (cl-some (lambda (entry)
+                         (equal (car entry) '((class color) (background dark))))
+                       spec)))))
 
 (ert-deftest vice-test-build-compile-params ()
   "Compile RPC params include buffer text, path, compiler_id, pane_id, and flags."
@@ -194,6 +218,68 @@
     (should (= (length errors) 2))
     (should (= (hash-table-count vice--pending) 0))
     (should (string= (alist-get 'message (car errors)) "boom"))))
+
+(ert-deftest vice-test-crash-backoff-and-reset ()
+  "Exponential crash backoff engages after 3 quick crashes and resets cleanly."
+  (should (= (vice--compute-backoff-seconds 0) 0.0))
+  (should (= (vice--compute-backoff-seconds 2) 0.0))
+  (should (= (vice--compute-backoff-seconds 3) 1.0))
+  (should (= (vice--compute-backoff-seconds 4) 2.0))
+  (should (= (vice--compute-backoff-seconds 5) 4.0))
+  (should (= (vice--compute-backoff-seconds 10) 30.0))
+  (let ((vice--process nil)
+        (vice--process-start-time 0.0)
+        (vice--consecutive-crashes 0)
+        (vice--backoff-until 0.0)
+        (vice--pending (make-hash-table :test 'eql)))
+    (vice--record-process-exit "exited abnormally with code 1\n" 0.2)
+    (vice--record-process-exit "exited abnormally with code 1\n" 0.2)
+    (should (= vice--consecutive-crashes 2))
+    (should (= vice--backoff-until 0.0))
+    (vice--record-process-exit "exited abnormally with code 1\n" 0.2)
+    (should (= vice--consecutive-crashes 3))
+    (should (> vice--backoff-until (float-time)))
+    (should-error (vice--ensure-process))
+    ;; Clean JSON-RPC response resets backoff state.
+    (vice--dispatch-message '((id . 42) (result . ((ok . t)))))
+    (should (= vice--consecutive-crashes 0))
+    (should (= vice--backoff-until 0.0))
+    ;; Stable uptime exit does not trigger crash count.
+    (vice--record-process-exit "exited abnormally with code 1\n" 5.0)
+    (should (= vice--consecutive-crashes 0))
+    (should (= vice--backoff-until 0.0))
+    ;; Normal finish resets quick exit count.
+    (vice--record-process-exit "exited abnormally with code 1\n" 0.1)
+    (should (= vice--consecutive-crashes 1))
+    (vice--record-process-exit "finished\n" 0.1)
+    (should (= vice--consecutive-crashes 0))
+    ;; Explicit stop clears backoff state too.
+    (setq vice--consecutive-crashes 4
+          vice--backoff-until (+ (float-time) 10.0))
+    (vice-stop)
+    (should (= vice--consecutive-crashes 0))
+    (should (= vice--backoff-until 0.0))))
+
+(ert-deftest vice-test-compiler-choices-and-refresh ()
+  "Compiler completion includes built-ins and merges cached worker IDs."
+  (let ((vice--cached-compilers '("clang" "my-custom-cc")))
+    (let ((choices (vice--compiler-choices)))
+      (should (= (length vice--builtin-compilers) 77))
+      (should (member "auto" choices))
+      (should (member "clang" choices))
+      (should (member "odin" choices))
+      (should (member "my-custom-cc" choices))
+      (should (= (cl-count "clang" choices :test #'string=) 1))))
+  (let ((vice--cached-compilers nil)
+        (seen nil))
+    (cl-letf (((symbol-function 'vice--rpc-request)
+               (lambda (method _params cb)
+                 (should (string= method "list_compilers"))
+                 (funcall cb '((compilers . (((id . "gcc")) ((id . "extra-cc"))))) nil)
+                 1)))
+      (vice-refresh-compilers (lambda (choices) (setq seen choices))))
+    (should (equal vice--cached-compilers '("gcc" "extra-cc")))
+    (should (member "extra-cc" seen))))
 
 (provide 'vice-test)
 

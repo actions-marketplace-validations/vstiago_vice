@@ -1,4 +1,8 @@
-"""Command-line interface for ``vice-core`` (compile, list-compilers, trust, serve)."""
+"""Command-line interface for ``vice-core``.
+
+Subcommands: compile, list-compilers, trust, serve, mcp, explain, passes, diff,
+inspect, cost, matrix, profile, size, ci-check.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 from vice_core import __version__
 
 if TYPE_CHECKING:
-    from vice_core.schema import CompilationResult, RemarksMode, SyntaxFlavor
+    from vice_core.schema import CompilationResult, OptRemark, RemarksMode, SyntaxFlavor
 
 # Populated lazily on first use so `vice --help` / `vice serve` avoid importing
 # heavy subcommand graphs; remains directly patchable by tests.
@@ -66,15 +70,36 @@ def _parse_extra_args(raw_groups: Sequence[str] | None) -> list[str]:
     return extra_args
 
 
-def _format_text_result(result: CompilationResult) -> str:
+def _format_remark_line(remark: OptRemark, files: Sequence[str]) -> str:
+    loc = ""
+    if remark.line is not None:
+        fname = (
+            files[remark.file_id]
+            if remark.file_id is not None and 0 <= remark.file_id < len(files)
+            else ""
+        )
+        col_s = f":{remark.column}" if remark.column is not None else ""
+        loc = f"{fname}:{remark.line}{col_s}: " if fname else f"line {remark.line}{col_s}: "
+    pass_s = f"[{remark.pass_name}] " if remark.pass_name else ""
+    return f"remark: {remark.kind}: {loc}{pass_s}{remark.message}"
+
+
+def _format_text_result(result: CompilationResult, *, show_remarks: bool = False) -> str:
     if not result.ok:
         if result.diagnostics:
-            return "\n".join(
+            body = "\n".join(
                 f"{d.file}:{d.line or 0}:{d.col or 0}: {d.severity}: {d.message}"
                 for d in result.diagnostics
             )
-        return result.raw_stderr or f"Compilation failed ({result.error_kind})"
-    return "\n".join(line.text for line in result.lines)
+        else:
+            body = result.raw_stderr or f"Compilation failed ({result.error_kind})"
+    else:
+        body = "\n".join(line.text for line in result.lines)
+    if show_remarks and result.remarks:
+        remark_lines = [_format_remark_line(r, result.files) for r in result.remarks]
+        section = "\n".join(["Optimization remarks:", *remark_lines])
+        return f"{body}\n\n{section}" if body else section
+    return body
 
 
 def _cmd_compile(args: argparse.Namespace) -> int:
@@ -107,7 +132,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         indent = 2 if args.pretty else None
         sys.stdout.write(result.to_json(indent=indent) + "\n")
     else:
-        output = _format_text_result(result)
+        output = _format_text_result(result, show_remarks=args.remarks != "off")
         if output:
             stream = sys.stdout if result.ok else sys.stderr
             stream.write(output + "\n")
@@ -124,12 +149,15 @@ def _cmd_list_compilers(args: argparse.Namespace) -> int:
 
     reg = _get_registry_cls()()
     compilers = reg.list_compilers()
+    demanglers = get_default_demangler().available_tools
+    plugin_errors = reg.plugin_errors
+    config_errors = reg.config_errors
     if args.format == "json":
         payload = {
             "compilers": [c.to_dict() for c in compilers],
-            "demanglers": get_default_demangler().available_tools,
-            "plugin_errors": [e.to_dict() for e in reg.plugin_errors],
-            "config_errors": list(reg.config_errors),
+            "demanglers": demanglers,
+            "plugin_errors": [e.to_dict() for e in plugin_errors],
+            "config_errors": list(config_errors),
         }
         indent = 2 if args.pretty else None
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=indent) + "\n")
@@ -142,6 +170,18 @@ def _cmd_list_compilers(args: argparse.Namespace) -> int:
         sys.stdout.write(
             f"{comp.id:<12} {status:<10} ({comp.source}) [{langs}]{target} -> {comp.executable}\n"
         )
+    available_demanglers = [f"{name} ({path})" for name, path in demanglers.items() if path]
+    sys.stdout.write(
+        f"\nDemanglers: {', '.join(available_demanglers) if available_demanglers else 'none'}\n"
+    )
+    if plugin_errors:
+        sys.stdout.write("Plugin errors:\n")
+        for err in plugin_errors:
+            sys.stdout.write(f"  - {err.entry_point}: {err.error}\n")
+    if config_errors:
+        sys.stdout.write("Config errors:\n")
+        for msg in config_errors:
+            sys.stdout.write(f"  - {msg}\n")
     return 0
 
 
@@ -159,24 +199,53 @@ def _cmd_trust(args: argparse.Namespace) -> int:
         return 0
 
     if not args.path:
-        print("vice trust: provide a path or --list", file=sys.stderr)
+        msg = "provide a path or --list"
+        if args.format == "json":
+            sys.stdout.write(json.dumps({"ok": False, "error": msg}, indent=2) + "\n")
+        else:
+            print(f"vice trust: {msg}", file=sys.stderr)
         return 2
 
     target = Path(args.path)
     if args.revoke:
         removed = store.revoke(target)
-        sys.stdout.write(f"{'Revoked' if removed else 'Not trusted'}: {target}\n")
+        if args.format == "json":
+            sys.stdout.write(
+                json.dumps(
+                    {"ok": True, "action": "revoke", "path": str(target), "revoked": removed},
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            sys.stdout.write(f"{'Revoked' if removed else 'Not trusted'}: {target}\n")
         return 0
 
     if not target.is_file():
-        print(f"vice trust: file not found: {target}", file=sys.stderr)
+        msg = f"file not found: {target}"
+        if args.format == "json":
+            sys.stdout.write(json.dumps({"ok": False, "error": msg}, indent=2) + "\n")
+        else:
+            print(f"vice trust: {msg}", file=sys.stderr)
         return 2
     try:
         digest = store.trust(target)
     except SecurityBoundaryError as exc:
-        print(f"vice trust: {exc}", file=sys.stderr)
+        if args.format == "json":
+            sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}, indent=2) + "\n")
+        else:
+            print(f"vice trust: {exc}", file=sys.stderr)
         return 2
-    sys.stdout.write(f"Trusted {target} (sha256:{digest[:12]})\n")
+    if args.format == "json":
+        sys.stdout.write(
+            json.dumps(
+                {"ok": True, "action": "trust", "path": str(target), "sha256": digest},
+                indent=2,
+            )
+            + "\n"
+        )
+    else:
+        sys.stdout.write(f"Trusted {target} (sha256:{digest[:12]})\n")
     return 0
 
 
@@ -222,7 +291,7 @@ def _cmd_explain(args: argparse.Namespace) -> int:
 
 
 def _cmd_passes(args: argparse.Namespace) -> int:
-    from vice_core.opt_pipeline import run_opt_pipeline
+    from vice_core.opt_pipeline import _is_mlir_request, run_opt_pipeline
 
     loaded = _read_source_input(args.file, label="vice passes", stdin_source_path=args.source_path)
     if loaded is None:
@@ -247,12 +316,17 @@ def _cmd_passes(args: argparse.Namespace) -> int:
         sys.stdout.write(json.dumps(result.to_dict(), ensure_ascii=False, indent=indent) + "\n")
         return 0 if result.ok else 1
 
+    is_mlir = _is_mlir_request(args.filetype, source_path) or Path(
+        result.compiler
+    ).name.lower().startswith("mlir")
+    label = "MLIR" if is_mlir else "LLVM"
+
     if not result.ok:
-        print(result.error or "Failed to capture LLVM optimization passes", file=sys.stderr)
+        print(result.error or f"Failed to capture {label} optimization passes", file=sys.stderr)
         return 1
 
     header = (
-        f"LLVM Optimization Pipeline ({len(result.passes)}/{result.total_raw_passes} passes, "
+        f"{label} Optimization Pipeline ({len(result.passes)}/{result.total_raw_passes} passes, "
         f"args: {' '.join(result.args)}, {result.compile_ms} ms)"
     )
     sys.stdout.write(header + "\n")
@@ -459,6 +533,7 @@ def _cmd_size(args: argparse.Namespace) -> int:
         analyze_binary_size,
         diff_binary_sizes,
         format_size_diff_markdown,
+        format_size_diff_text,
         format_size_markdown,
         format_size_text,
     )
@@ -492,8 +567,10 @@ def _cmd_size(args: argparse.Namespace) -> int:
         if args.format == "json":
             indent = 2 if args.pretty else None
             sys.stdout.write(json.dumps(diff.to_dict(), ensure_ascii=False, indent=indent) + "\n")
-        else:
+        elif args.format == "markdown":
             sys.stdout.write(format_size_diff_markdown(diff))
+        else:
+            sys.stdout.write(format_size_diff_text(diff))
         if not diff.ok or diff.regressed:
             return 1
         return 0
@@ -685,7 +762,11 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vice",
-        description="Local-first Compiler Explorer engine for Vim and Neovim",
+        description=(
+            "Local-first Compiler Explorer engine for Vim, Neovim, VS Code, Emacs, and AI agents "
+            "(compile, list-compilers, trust, serve, mcp, explain, passes, diff, inspect, cost, "
+            "matrix, profile, size, ci-check)"
+        ),
     )
     parser.add_argument("--version", action="version", version=f"vice-core {__version__}")
 
@@ -693,13 +774,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_compile = sub.add_parser("compile", help="Compile a file or stdin and output assembly/JSON")
     p_compile.add_argument("file", nargs="?", help="Source file path (or '-' for stdin)")
-    p_compile.add_argument("--compiler", default="auto", help="Compiler ID (default: auto)")
+    p_compile.add_argument("-c", "--compiler", default="auto", help="Compiler ID (default: auto)")
     p_compile.add_argument(
         "--args",
         action="append",
         help="Extra compiler flags (may be repeated, e.g. --args='-O2 -std=c++20')",
     )
-    p_compile.add_argument("--filetype", default=None, help="Override filetype (e.g. c, cpp)")
+    p_compile.add_argument(
+        "--filetype",
+        "--lang",
+        dest="filetype",
+        default=None,
+        help="Override filetype/language (e.g. c, cpp)",
+    )
     p_compile.add_argument(
         "--source-path",
         default=None,
@@ -720,7 +807,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--remarks",
         choices=("off", "missed", "passed", "analysis", "all"),
         default="off",
-        help="Collect optimization remarks of this kind into the JSON 'remarks' field",
+        help="Collect optimization remarks of this kind (included in JSON 'remarks' and text output)",
     )
     p_compile.add_argument(
         "--format",
@@ -785,7 +872,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         help="Target ISA/runtime hint (default: auto)",
     )
-    p_explain.add_argument("--compiler", default=None, help="Optional vice compiler ID hint")
+    p_explain.add_argument("-c", "--compiler", default=None, help="Optional vice compiler ID hint")
     p_explain.add_argument("--format", choices=("text", "json"), default="text")
     p_explain.add_argument("--pretty", action="store_true")
     p_explain.set_defaults(handler=_cmd_explain)
@@ -799,7 +886,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="Extra Clang/mlir-opt flags (default: -O2 for C/C++, --canonicalize --cse for MLIR)",
     )
-    p_passes.add_argument("--filetype", default=None, help="Override filetype (e.g. c, cpp, mlir)")
+    p_passes.add_argument(
+        "--filetype",
+        "--lang",
+        dest="filetype",
+        default=None,
+        help="Override filetype/language (e.g. c, cpp, mlir)",
+    )
     p_passes.add_argument("--source-path", default=None, help="Virtual source path for stdin")
     p_passes.add_argument(
         "--all",
@@ -832,13 +925,19 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="REF",
         help="Compare working file against its Git revision at REF (e.g. HEAD, HEAD~1, main)",
     )
-    p_diff.add_argument("--compiler", default="auto", help="Compiler ID (default: auto)")
+    p_diff.add_argument("-c", "--compiler", default="auto", help="Compiler ID (default: auto)")
     p_diff.add_argument(
         "--args",
         action="append",
         help="Extra compiler flags (e.g. --args='-O2')",
     )
-    p_diff.add_argument("--filetype", default=None, help="Override filetype (e.g. c, cpp, py)")
+    p_diff.add_argument(
+        "--filetype",
+        "--lang",
+        dest="filetype",
+        default=None,
+        help="Override filetype/language (e.g. c, cpp, py)",
+    )
     p_diff.add_argument(
         "--syntax",
         choices=("intel", "att", "auto"),
@@ -913,7 +1012,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cost.add_argument("file", nargs="?", help="Source file path (or '-' for stdin)")
     p_cost.add_argument("-c", "--compiler", default="auto", help="Compiler ID (default: auto)")
-    p_cost.add_argument("--lang", default=None, help="Explicit source filetype override")
+    p_cost.add_argument(
+        "--lang",
+        "--filetype",
+        dest="lang",
+        default=None,
+        help="Explicit source language/filetype override",
+    )
     p_cost.add_argument(
         "--args",
         action="append",
@@ -948,7 +1053,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_matrix.add_argument(
         "--discover", action="store_true", help="Scan PATH/LLVM/Homebrew/vswhere for versions"
     )
-    p_matrix.add_argument("--lang", default=None, help="Explicit source filetype override")
+    p_matrix.add_argument(
+        "--lang",
+        "--filetype",
+        dest="lang",
+        default=None,
+        help="Explicit source language/filetype override",
+    )
     p_matrix.add_argument(
         "--args", action="append", help="Extra compiler flags (repeatable, e.g. --args '-O3')"
     )

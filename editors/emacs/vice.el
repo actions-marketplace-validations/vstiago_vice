@@ -30,6 +30,7 @@
 (defcustom vice-command '("vice" "serve")
   "Command and arguments used to launch the `vice serve' RPC engine."
   :type '(repeat string)
+  :risky t
   :group 'vice)
 
 (defcustom vice-default-compiler "auto"
@@ -53,19 +54,201 @@
   :group 'vice)
 
 (defcustom vice-sync-colors
-  '("#2d3a4b" "#3b2f4a" "#263f38" "#4a3b26"
-    "#472c36" "#28414a" "#3e4226" "#422c40"
-    "#2e3d52" "#3f3352" "#29473f" "#524129"
-    "#4f303c" "#2c4952" "#454a2a" "#4a3047")
-  "Sixteen-color palette for bidirectional source/assembly sync overlays."
+  '("#1a2639" "#1a2e22" "#2c1d38" "#332b18"
+    "#381d22" "#173036" "#292e1a" "#361c2e"
+    "#1b3326" "#211f3b" "#382616" "#182b3a"
+    "#2a2a2e" "#36201c" "#17332f" "#2e1e36")
+  "Sixteen-color dark-background palette for bidirectional sync lookup helpers."
   :type '(repeat string)
   :group 'vice)
+
+(defcustom vice-sync-light-colors
+  '("#e6f2ff" "#e6f7e6" "#f5e6ff" "#fff8e1"
+    "#ffe8ec" "#e0f7fa" "#f9fbe7" "#fce4ec"
+    "#e8f5e9" "#ede7f6" "#fff3e0" "#e1f5fe"
+    "#eeeeee" "#fbe9e7" "#e0f2f1" "#f3e5f5")
+  "Sixteen-color light-background palette for bidirectional sync lookup helpers."
+  :type '(repeat string)
+  :group 'vice)
+
+(defface vice-sync-face-1
+  '((((class color) (background light)) :background "#e6f2ff" :extend t)
+    (((class color) (background dark))  :background "#1a2639" :extend t)
+    (t :extend t))
+  "Sync overlay face 1 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-2
+  '((((class color) (background light)) :background "#e6f7e6" :extend t)
+    (((class color) (background dark))  :background "#1a2e22" :extend t)
+    (t :extend t))
+  "Sync overlay face 2 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-3
+  '((((class color) (background light)) :background "#f5e6ff" :extend t)
+    (((class color) (background dark))  :background "#2c1d38" :extend t)
+    (t :extend t))
+  "Sync overlay face 3 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-4
+  '((((class color) (background light)) :background "#fff8e1" :extend t)
+    (((class color) (background dark))  :background "#332b18" :extend t)
+    (t :extend t))
+  "Sync overlay face 4 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-5
+  '((((class color) (background light)) :background "#ffe8ec" :extend t)
+    (((class color) (background dark))  :background "#381d22" :extend t)
+    (t :extend t))
+  "Sync overlay face 5 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-6
+  '((((class color) (background light)) :background "#e0f7fa" :extend t)
+    (((class color) (background dark))  :background "#173036" :extend t)
+    (t :extend t))
+  "Sync overlay face 6 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-7
+  '((((class color) (background light)) :background "#f9fbe7" :extend t)
+    (((class color) (background dark))  :background "#292e1a" :extend t)
+    (t :extend t))
+  "Sync overlay face 7 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-8
+  '((((class color) (background light)) :background "#fce4ec" :extend t)
+    (((class color) (background dark))  :background "#361c2e" :extend t)
+    (t :extend t))
+  "Sync overlay face 8 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-9
+  '((((class color) (background light)) :background "#e8f5e9" :extend t)
+    (((class color) (background dark))  :background "#1b3326" :extend t)
+    (t :extend t))
+  "Sync overlay face 9 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-10
+  '((((class color) (background light)) :background "#ede7f6" :extend t)
+    (((class color) (background dark))  :background "#211f3b" :extend t)
+    (t :extend t))
+  "Sync overlay face 10 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-11
+  '((((class color) (background light)) :background "#fff3e0" :extend t)
+    (((class color) (background dark))  :background "#382616" :extend t)
+    (t :extend t))
+  "Sync overlay face 11 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-12
+  '((((class color) (background light)) :background "#e1f5fe" :extend t)
+    (((class color) (background dark))  :background "#182b3a" :extend t)
+    (t :extend t))
+  "Sync overlay face 12 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-13
+  '((((class color) (background light)) :background "#eeeeee" :extend t)
+    (((class color) (background dark))  :background "#2a2a2e" :extend t)
+    (t :extend t))
+  "Sync overlay face 13 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-14
+  '((((class color) (background light)) :background "#fbe9e7" :extend t)
+    (((class color) (background dark))  :background "#36201c" :extend t)
+    (t :extend t))
+  "Sync overlay face 14 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-15
+  '((((class color) (background light)) :background "#e0f2f1" :extend t)
+    (((class color) (background dark))  :background "#17332f" :extend t)
+    (t :extend t))
+  "Sync overlay face 15 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defface vice-sync-face-16
+  '((((class color) (background light)) :background "#f3e5f5" :extend t)
+    (((class color) (background dark))  :background "#2e1e36" :extend t)
+    (t :extend t))
+  "Sync overlay face 16 for bidirectional source/assembly highlighting."
+  :group 'vice)
+
+(defconst vice--sync-faces
+  '(vice-sync-face-1 vice-sync-face-2 vice-sync-face-3 vice-sync-face-4
+    vice-sync-face-5 vice-sync-face-6 vice-sync-face-7 vice-sync-face-8
+    vice-sync-face-9 vice-sync-face-10 vice-sync-face-11 vice-sync-face-12
+    vice-sync-face-13 vice-sync-face-14 vice-sync-face-15 vice-sync-face-16)
+  "Ordered list of 16 theme-aware sync overlay faces.")
+
+(defconst vice--builtin-compilers
+  '("auto"
+    "clang" "clang++" "gcc" "g++"
+    "llvm-ir" "ir" "clang-ir"
+    "llvm-mca" "mca"
+    "objdump" "disasm"
+    "wasm" "wat"
+    "rustc" "rust"
+    "msvc" "cl"
+    "zig" "go"
+    "python-dis" "python" "py" "dis"
+    "python-ast" "ast"
+    "java" "javac" "javap" "jvm"
+    "preprocess" "pp" "cpp-e"
+    "sqlite" "sql" "vdbe"
+    "cuda-ptx" "cuda" "ptx" "nvcc"
+    "cuda-sass" "sass"
+    "mlir" "mlir-opt"
+    "node-v8" "js" "v8" "ignition"
+    "luajit" "lua"
+    "amdgpu" "hip" "rocm" "amdgcn" "hipcc"
+    "spirv" "spv" "spirv-dis" "glslang" "vulkan" "glsl" "hlsl" "opencl"
+    "swift" "swiftc"
+    "ocaml" "ocamlopt"
+    "haskell" "ghc" "hs"
+    "haskell-core" "ghc-core" "haskell-simpl"
+    "nim" "nimc"
+    "odin" "odinc")
+  "Built-in compiler IDs and aliases mirroring `src/vice_core/registry.py'.")
 
 (defconst vice--max-rx-bytes (* 16 1024 1024)
   "Maximum buffered incomplete NDJSON line size before resetting `vice--rx-buffer'.")
 
+(defconst vice--crash-backoff-threshold 3
+  "Number of quick consecutive worker crashes before backoff engages.")
+
+(defconst vice--crash-backoff-base-seconds 1.0
+  "Initial exponential crash backoff delay in seconds.")
+
+(defconst vice--crash-backoff-max-seconds 30.0
+  "Maximum exponential crash backoff delay cap in seconds.")
+
+(defconst vice--crash-stable-uptime-seconds 2.0
+  "Minimum uptime in seconds before an exit stops counting as a quick crash.")
+
 (defvar vice--process nil
   "Running `vice serve' subprocess, or nil.")
+
+(defvar vice--process-start-time 0.0
+  "Floating-point timestamp when `vice--process' was last launched.")
+
+(defvar vice--consecutive-crashes 0
+  "Count of consecutive quick abnormal worker exits.")
+
+(defvar vice--backoff-until 0.0
+  "Floating-point timestamp until which worker restarts are suppressed.")
+
+(defvar vice--cached-compilers nil
+  "Compiler IDs dynamically fetched from `vice serve' via `list_compilers'.")
 
 (defvar vice--rx-buffer ""
   "Incomplete trailing NDJSON chunk buffered from `vice--process'.")
@@ -105,8 +288,15 @@
   (setq-local truncate-lines t))
 
 (defun vice--line-color (source-line)
-  "Return sync overlay background hex color for 1-based SOURCE-LINE."
-  (nth (mod (max 0 (1- source-line)) (length vice-sync-colors)) vice-sync-colors))
+  "Return theme-appropriate sync overlay hex color for 1-based SOURCE-LINE."
+  (let ((palette (if (eq (frame-parameter nil 'background-mode) 'light)
+                     vice-sync-light-colors
+                   vice-sync-colors)))
+    (nth (mod (max 0 (1- source-line)) (length palette)) palette)))
+
+(defun vice--line-face (source-line)
+  "Return theme-aware sync overlay face symbol for 1-based SOURCE-LINE."
+  (nth (mod (max 0 (1- source-line)) (length vice--sync-faces)) vice--sync-faces))
 
 (defun vice--clear-overlays (buf)
   "Remove all vice sync overlays in buffer BUF."
@@ -115,15 +305,19 @@
       (mapc #'delete-overlay vice--sync-overlays)
       (setq vice--sync-overlays nil))))
 
-(defun vice--make-line-overlay (line color)
-  "Create a full-line background overlay at 1-based LINE with COLOR."
+(defun vice--make-line-overlay (line face-or-color)
+  "Create a full-line background overlay at 1-based LINE with FACE-OR-COLOR.
+FACE-OR-COLOR may be a face symbol (recommended for automatic light/dark
+theme switching) or a hex color string."
   (save-excursion
     (goto-char (point-min))
     (when (zerop (forward-line (1- line)))
       (let* ((beg (line-beginning-position))
              (end (min (point-max) (1+ (line-end-position))))
              (ov (make-overlay beg end)))
-        (overlay-put ov 'face `(:background ,color :extend t))
+        (overlay-put ov 'face (if (stringp face-or-color)
+                                  `(:background ,face-or-color :extend t)
+                                face-or-color))
         (overlay-put ov 'vice-sync t)
         (push ov vice--sync-overlays)
         ov))))
@@ -142,16 +336,16 @@ to lists of 1-based assembly line numbers."
                       ((stringp raw-key) (string-to-number raw-key))
                       (t 0)))
            (asm-lines (cdr entry))
-           (color (when (> src-line 0) (vice--line-color src-line))))
-      (when (and color asm-lines)
+           (face (when (> src-line 0) (vice--line-face src-line))))
+      (when (and face asm-lines)
         (when (buffer-live-p src-buf)
           (with-current-buffer src-buf
-            (vice--make-line-overlay src-line color)))
+            (vice--make-line-overlay src-line face)))
         (when (buffer-live-p asm-buf)
           (with-current-buffer asm-buf
             (dolist (aline asm-lines)
               (when (integerp aline)
-                (vice--make-line-overlay aline color)))))))))
+                (vice--make-line-overlay aline face)))))))))
 
 (defun vice--parse-ndjson-chunk (chunk)
   "Append CHUNK to `vice--rx-buffer' and return complete parsed JSON messages.
@@ -176,11 +370,40 @@ Resets `vice--rx-buffer' if an incomplete line exceeds `vice--max-rx-bytes'."
       (setq vice--rx-buffer ""))
     (nreverse messages)))
 
+(defun vice--compiler-choices ()
+  "Return deduplicated compiler IDs and aliases for `completing-read'."
+  (delete-dups (append (copy-sequence vice--builtin-compilers)
+                       (copy-sequence vice--cached-compilers))))
+
+(defun vice--compute-backoff-seconds (consecutive-crashes)
+  "Compute exponential crash backoff delay in seconds for CONSECUTIVE-CRASHES.
+Returns 0.0 until `vice--crash-backoff-threshold' is reached."
+  (if (< consecutive-crashes vice--crash-backoff-threshold)
+      0.0
+    (min vice--crash-backoff-max-seconds
+         (* vice--crash-backoff-base-seconds
+            (expt 2.0 (- consecutive-crashes vice--crash-backoff-threshold))))))
+
+(defun vice--record-process-exit (event uptime-seconds)
+  "Update crash backoff state after exit with EVENT and UPTIME-SECONDS."
+  (let ((normal-exit (string-prefix-p "finished" (string-trim event))))
+    (if (and (not normal-exit) (<= uptime-seconds vice--crash-stable-uptime-seconds))
+        (progn
+          (setq vice--consecutive-crashes (1+ vice--consecutive-crashes))
+          (let ((delay (vice--compute-backoff-seconds vice--consecutive-crashes)))
+            (when (> delay 0.0)
+              (setq vice--backoff-until (+ (float-time) delay)))))
+      (setq vice--consecutive-crashes 0
+            vice--backoff-until 0.0))))
+
 (defun vice--dispatch-message (msg)
   "Dispatch a single parsed JSON-RPC 2.0 object MSG."
   (when (and (listp msg) (consp (car-safe msg)))
     (let* ((id (alist-get 'id msg))
            (cb (and (integerp id) (gethash id vice--pending))))
+      (when (integerp id)
+        (setq vice--consecutive-crashes 0
+              vice--backoff-until 0.0))
       (when cb
         (remhash id vice--pending)
         (funcall cb (alist-get 'result msg) (alist-get 'error msg))))))
@@ -202,37 +425,77 @@ Resets `vice--rx-buffer' if an incomplete line exceeds `vice--max-rx-bytes'."
 (defun vice--process-sentinel (proc event)
   "Handle termination of `vice serve' process PROC on EVENT."
   (when (and (eq proc vice--process) (not (process-live-p proc)))
-    (setq vice--process nil)
-    (setq vice--rx-buffer "")
-    (vice--fail-all-pending (format "vice serve exited: %s" (string-trim event)))))
+    (let ((uptime (- (float-time) vice--process-start-time)))
+      (setq vice--process nil)
+      (setq vice--rx-buffer "")
+      (vice--record-process-exit event uptime)
+      (vice--fail-all-pending (format "vice serve exited: %s" (string-trim event))))))
 
 (defun vice--ensure-process ()
   "Return live `vice serve' process, starting one if necessary."
   (unless (and vice--process (process-live-p vice--process))
+    (let ((remaining (- vice--backoff-until (float-time))))
+      (when (> remaining 0.0)
+        (error "vice serve crashed repeatedly; backing off for %.1fs" remaining)))
     (setq vice--rx-buffer "")
-    (setq vice--process
-          (make-process
-           :name "vice-serve"
-           :command vice-command
-           :connection-type 'pipe
-           :coding 'utf-8-unix
-           :noquery t
-           :filter #'vice--process-filter
-           :sentinel #'vice--process-sentinel)))
+    (setq vice--process-start-time (float-time))
+    (condition-case err
+        (setq vice--process
+              (make-process
+               :name "vice-serve"
+               :command vice-command
+               :connection-type 'pipe
+               :coding 'utf-8-unix
+               :noquery t
+               :filter #'vice--process-filter
+               :sentinel #'vice--process-sentinel))
+      (error
+       (setq vice--process nil)
+       (vice--record-process-exit "spawn failed" 0.0)
+       (signal (car err) (cdr err)))))
   vice--process)
 
 (defun vice--rpc-request (method params callback)
   "Send async JSON-RPC 2.0 request METHOD with PARAMS and invoke CALLBACK."
-  (let* ((proc (vice--ensure-process))
-         (id vice--next-id)
-         (payload `((jsonrpc . "2.0")
-                    (id . ,id)
-                    (method . ,method)
-                    (params . ,params))))
-    (setq vice--next-id (1+ vice--next-id))
-    (puthash id callback vice--pending)
-    (process-send-string proc (concat (json-serialize payload) "\n"))
-    id))
+  (let ((proc nil))
+    (condition-case err
+        (setq proc (vice--ensure-process))
+      (error
+       (funcall callback nil `((code . -32000) (message . ,(error-message-string err))))
+       (setq proc nil)))
+    (when proc
+      (let* ((id vice--next-id)
+             (payload `((jsonrpc . "2.0")
+                        (id . ,id)
+                        (method . ,method)
+                        (params . ,params))))
+        (setq vice--next-id (1+ vice--next-id))
+        (puthash id callback vice--pending)
+        (process-send-string proc (concat (json-serialize payload) "\n"))
+        id))))
+
+;;;###autoload
+(defun vice-refresh-compilers (&optional callback)
+  "Query `vice serve' for available compilers and cache their IDs.
+When CALLBACK is non-nil, call it with the updated choice list."
+  (interactive)
+  (let ((interactive-p (called-interactively-p 'any)))
+    (vice--rpc-request
+     "list_compilers"
+     nil
+     (lambda (result err)
+       (if err
+           (when interactive-p
+             (message "vice list_compilers error: %s" (or (alist-get 'message err) err)))
+         (let ((entries (alist-get 'compilers result))
+               (ids nil))
+           (dolist (entry entries)
+             (let ((cid (alist-get 'id entry)))
+               (when (and (stringp cid) (not (string-empty-p cid)))
+                 (push cid ids))))
+           (setq vice--cached-compilers (nreverse ids))
+           (when (functionp callback)
+             (funcall callback (vice--compiler-choices)))))))))
 
 (defun vice--build-compile-params (src-buf)
   "Build `compile' RPC params alist from source buffer SRC-BUF."
@@ -327,8 +590,11 @@ Resets `vice--rx-buffer' if an incomplete line exceeds `vice--max-rx-bytes'."
 (defun vice-open (&optional compiler-id)
   "Open a side-by-side `vice' compiler output pane for the current buffer.
 With optional COMPILER-ID, select that compiler adapter."
-  (interactive (list (read-string (format "Compiler (%s): " vice-default-compiler)
-                                  nil nil vice-default-compiler)))
+  (interactive
+   (list (completing-read
+          (format "Compiler (%s): " vice-default-compiler)
+          (vice--compiler-choices)
+          nil nil nil nil vice-default-compiler)))
   (let* ((src-buf (current-buffer))
          (cid (if (and compiler-id (not (string-empty-p compiler-id)))
                   compiler-id
@@ -423,6 +689,9 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
   (when (and vice--process (process-live-p vice--process))
     (delete-process vice--process))
   (setq vice--process nil)
+  (setq vice--process-start-time 0.0)
+  (setq vice--consecutive-crashes 0)
+  (setq vice--backoff-until 0.0)
   (setq vice--rx-buffer "")
   (vice--fail-all-pending "vice serve stopped"))
 
