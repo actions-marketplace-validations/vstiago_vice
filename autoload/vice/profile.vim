@@ -124,7 +124,7 @@ function! s:apply_buf_overlay(bufnr, entries, filter_by_file) abort
     if !has('nvim')
       let l:sname = l:heat ==# 'hot' ? 'ViceHeatHotSign' : (l:heat ==# 'warm' ? 'ViceHeatWarmSign' : 'ViceHeatCoolSign')
       if !empty(sign_getdefined(l:sname))
-        call add(l:signs, {'id': 0, 'group': 'vice_profile', 'name': l:sname, 'buffer': a:bufnr, 'lnum': l:lnum, 'priority': 25})
+        call add(l:signs, {'id': 0, 'group': 'vice_profile', 'name': l:sname, 'buffer': a:bufnr, 'lnum': l:lnum, 'priority': 17})
       endif
     endif
     let l:applied += 1
@@ -132,7 +132,11 @@ function! s:apply_buf_overlay(bufnr, entries, filter_by_file) abort
   if !has('nvim') && !empty(l:signs)
     call sign_placelist(l:signs)
   endif
-  call vice#compat#set_profile_eol(a:bufnr, l:eol_entries)
+  if has('nvim') || l:use_props
+    call vice#compat#set_profile_eol(a:bufnr, l:eol_entries)
+  else
+    call vice#compat#clear_profile_eol(a:bufnr)
+  endif
   return l:applied
 endfunction
 

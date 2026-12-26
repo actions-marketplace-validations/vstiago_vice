@@ -12,6 +12,7 @@ let s:nvim_jumps_ns = has('nvim') ? nvim_create_namespace('vice_jumps') : 0
 let s:nvim_heatmap_ns = has('nvim') ? nvim_create_namespace('vice_heatmap') : 0
 let s:nvim_inlined_ns = has('nvim') ? nvim_create_namespace('vice_inlined') : 0
 let s:nvim_remarks_ns = has('nvim') ? nvim_create_namespace('vice_remarks') : 0
+let s:nvim_remarks_signs_ns = has('nvim') ? nvim_create_namespace('vice_remarks_signs') : 0
 let s:nvim_source_heat_ns = has('nvim') ? nvim_create_namespace('vice_source_heat') : 0
 let s:nvim_profile_ns = has('nvim') ? nvim_create_namespace('vice_profile') : 0
 let s:nvim_debug_pc_ns = has('nvim') ? nvim_create_namespace('vice_debug_pc') : 0
@@ -465,7 +466,6 @@ function! vice#compat#apply_diff_cues_inner(bufnr, cues) abort
 endfunction
 
 let s:hover_winid = -1
-let s:hover_bufnr = -1
 let s:hover_origin_buf = -1
 let s:hover_origin_line = -1
 
@@ -565,7 +565,6 @@ function! vice#compat#close_hover() abort
     endif
   endif
   let s:hover_winid = -1
-  let s:hover_bufnr = -1
   let s:hover_origin_buf = -1
   let s:hover_origin_line = -1
 endfunction
@@ -580,14 +579,14 @@ function! vice#compat#show_hover(lines, ...) abort
   call vice#compat#close_hover()
 
   if has('nvim') && exists('*nvim_open_win') && !empty(nvim_list_uis())
+    let l:split_lines = vice#compat#split_lines(a:lines)
     let l:buf = nvim_create_buf(v:false, v:true)
-    call nvim_buf_set_lines(l:buf, 0, -1, v:false, a:lines)
+    call nvim_buf_set_lines(l:buf, 0, -1, v:false, l:split_lines)
     call setbufvar(l:buf, '&modifiable', 0)
     call setbufvar(l:buf, '&bufhidden', 'wipe')
     call setbufvar(l:buf, '&modeline', 0)
-    let l:cfg = vice#compat#compute_hover_layout(a:lines, &columns, &lines, screenrow(), screencol())
+    let l:cfg = vice#compat#compute_hover_layout(l:split_lines, &columns, &lines, screenrow(), screencol())
     let s:hover_winid = nvim_open_win(l:buf, v:false, l:cfg)
-    let s:hover_bufnr = l:buf
     let s:hover_origin_buf = l:origin_buf
     let s:hover_origin_line = l:origin_line
     silent! call win_execute(s:hover_winid, 'setlocal wrap nospell nonumber norelativenumber')
@@ -711,6 +710,11 @@ function! s:render_eol_layers(bufnr) abort
 endfunction
 
 function! s:set_eol_layer(bufnr, layer, entries) abort
+  for l:k in keys(s:eol_layers)
+    if !bufexists(str2nr(l:k))
+      call remove(s:eol_layers, l:k)
+    endif
+  endfor
   if !bufexists(a:bufnr)
     return
   endif
@@ -1153,8 +1157,12 @@ function! vice#compat#remark_highlight(kind) abort
 endfunction
 
 function! vice#compat#clear_remarks(bufnr) abort
-  if !has('nvim') && bufexists(a:bufnr)
-    call sign_unplace('vice_remarks', {'buffer': a:bufnr})
+  if bufexists(a:bufnr)
+    if has('nvim')
+      call nvim_buf_clear_namespace(a:bufnr, s:nvim_remarks_signs_ns, 0, -1)
+    else
+      call sign_unplace('vice_remarks', {'buffer': a:bufnr})
+    endif
   endif
   call s:clear_eol_layer(a:bufnr, 'remarks')
 endfunction
@@ -1179,7 +1187,9 @@ function! vice#compat#set_remarks(bufnr, by_line) abort
   if !bufexists(a:bufnr)
     return 'none'
   endif
-  if !has('nvim')
+  if has('nvim')
+    call nvim_buf_clear_namespace(a:bufnr, s:nvim_remarks_signs_ns, 0, -1)
+  else
     call sign_unplace('vice_remarks', {'buffer': a:bufnr})
   endif
   if empty(a:by_line)
@@ -1211,7 +1221,7 @@ function! vice#compat#set_remarks(bufnr, by_line) abort
         continue
       endif
       let l:hl = vice#compat#remark_highlight(l:g.kind)
-      call nvim_buf_set_extmark(a:bufnr, s:nvim_remarks_ns, l:ln - 1, 0, {
+      call nvim_buf_set_extmark(a:bufnr, s:nvim_remarks_signs_ns, l:ln - 1, 0, {
             \ 'priority': s:eol_layer_priority.remarks,
             \ 'sign_text': get(s:remark_sign_text, l:g.kind, 'R?'),
             \ 'sign_hl_group': l:hl,
