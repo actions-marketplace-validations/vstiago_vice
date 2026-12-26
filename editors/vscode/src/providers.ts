@@ -29,6 +29,10 @@ export class ViceContentProvider implements vscode.TextDocumentContentProvider {
     this.contents.delete(uri.toString());
   }
 
+  public clear(): void {
+    this.contents.clear();
+  }
+
   public provideTextDocumentContent(uri: vscode.Uri): string {
     return this.contents.get(uri.toString()) ?? "; Compiling with vice...\n";
   }
@@ -40,7 +44,7 @@ export class ViceContentProvider implements vscode.TextDocumentContentProvider {
 
 export class ViceHoverProvider implements vscode.HoverProvider {
   constructor(
-    private readonly rpc: ViceRpcClient,
+    private readonly getRpc: () => ViceRpcClient,
     private readonly getPaneMeta: (uri: vscode.Uri) => { compilerId?: string; target?: string } | undefined,
   ) {}
 
@@ -57,7 +61,7 @@ export class ViceHoverProvider implements vscode.HoverProvider {
     }
     const meta = this.getPaneMeta(document.uri);
     try {
-      const res = await this.rpc.request<ExplainOpcodeResult>(
+      const res = await this.getRpc().request<ExplainOpcodeResult>(
         "explain_opcode",
         {
           line: lineText,
@@ -108,6 +112,11 @@ export class ViceCodeLensProvider implements vscode.CodeLensProvider {
     } else {
       this.resultsBySource.delete(sourceUri.toString());
     }
+    this.onDidChangeEmitter.fire();
+  }
+
+  public clear(): void {
+    this.resultsBySource.clear();
     this.onDidChangeEmitter.fire();
   }
 

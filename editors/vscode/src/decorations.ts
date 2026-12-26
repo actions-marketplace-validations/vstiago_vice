@@ -74,6 +74,8 @@ export class ViceDecorationManager implements vscode.Disposable {
   private readonly regHighlight: vscode.TextEditorDecorationType;
   private readonly remarkTypes: Record<RemarkKind, vscode.TextEditorDecorationType>;
   private readonly heatTypes: Record<HeatLevel, vscode.TextEditorDecorationType>;
+  private readonly staleDim: vscode.TextEditorDecorationType;
+  private readonly cursorSyncLine: vscode.TextEditorDecorationType;
 
   constructor() {
     this.lineTypes = DARK_PALETTE.map((darkBg, idx) =>
@@ -145,6 +147,49 @@ export class ViceDecorationManager implements vscode.Disposable {
       warm: heatType("warm"),
       hot: heatType("hot"),
     };
+
+    this.staleDim = vscode.window.createTextEditorDecorationType({
+      isWholeLine: true,
+      opacity: "0.55",
+    });
+
+    this.cursorSyncLine = vscode.window.createTextEditorDecorationType({
+      isWholeLine: true,
+      borderWidth: "1px 0 1px 0",
+      borderStyle: "solid",
+      dark: { borderColor: "rgba(88, 166, 255, 0.55)" },
+      light: { borderColor: "rgba(9, 105, 218, 0.45)" },
+    });
+  }
+
+  /** Dim retained stale mirror output when the latest compile failed transiently. */
+  public applyStaleDim(editor: vscode.TextEditor | undefined, isStale: boolean): void {
+    if (!editor) {
+      return;
+    }
+    if (!isStale || editor.document.lineCount === 0) {
+      editor.setDecorations(this.staleDim, []);
+      return;
+    }
+    const lastLine = editor.document.lineCount - 1;
+    editor.setDecorations(this.staleDim, [new vscode.Range(0, 0, lastLine, 0)]);
+  }
+
+  /** Highlight the currently cursor-synced 0-based lines without stealing focus. */
+  public applyCursorSyncLines(
+    editor: vscode.TextEditor | undefined,
+    lines0: readonly number[],
+  ): void {
+    if (!editor) {
+      return;
+    }
+    const ranges: vscode.Range[] = [];
+    for (const line0 of lines0) {
+      if (line0 >= 0 && line0 < editor.document.lineCount) {
+        ranges.push(new vscode.Range(line0, 0, line0, 0));
+      }
+    }
+    editor.setDecorations(this.cursorSyncLine, ranges);
   }
 
   /** Render per-source-line cost heat and badges on the source editor. */
@@ -206,9 +251,11 @@ export class ViceDecorationManager implements vscode.Disposable {
     sourceEditor: vscode.TextEditor | undefined,
     asmEditor: vscode.TextEditor | undefined,
     result: CompilationResult,
-  ): void {
+    bucketBySourceLine?: ReadonlyMap<number, number>,
+  ): Map<number, number> {
     const srcBuckets: vscode.Range[][] = Array.from({ length: this.lineTypes.length }, () => []);
     const asmBuckets: vscode.Range[][] = Array.from({ length: this.lineTypes.length }, () => []);
+    const usedBuckets = new Map<number, number>();
 
     const mappedSrcLines = Object.keys(result.mappings.source_to_asm)
       .map((k) => Number.parseInt(k, 10))
@@ -217,7 +264,8 @@ export class ViceDecorationManager implements vscode.Disposable {
 
     for (let i = 0; i < mappedSrcLines.length; i += 1) {
       const srcLine = mappedSrcLines[i];
-      const bucket = i % this.lineTypes.length;
+      const bucket = bucketBySourceLine?.get(srcLine) ?? i % this.lineTypes.length;
+      usedBuckets.set(srcLine, bucket);
       if (sourceEditor && srcLine <= sourceEditor.document.lineCount) {
         srcBuckets[bucket].push(new vscode.Range(srcLine - 1, 0, srcLine - 1, 0));
       }
@@ -239,6 +287,7 @@ export class ViceDecorationManager implements vscode.Disposable {
         asmEditor.setDecorations(this.lineTypes[i], asmBuckets[i]);
       }
     }
+    return usedBuckets;
   }
 
   public applyDiffCues(
@@ -295,6 +344,8 @@ export class ViceDecorationManager implements vscode.Disposable {
     for (const dt of Object.values(this.heatTypes)) {
       editor.setDecorations(dt, []);
     }
+    editor.setDecorations(this.staleDim, []);
+    editor.setDecorations(this.cursorSyncLine, []);
   }
 
   public dispose(): void {
@@ -311,5 +362,7 @@ export class ViceDecorationManager implements vscode.Disposable {
     for (const dt of Object.values(this.heatTypes)) {
       dt.dispose();
     }
+    this.staleDim.dispose();
+    this.cursorSyncLine.dispose();
   }
 }

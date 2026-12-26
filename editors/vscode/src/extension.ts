@@ -3,21 +3,29 @@
  * Communicates directly with `vice serve` over NDJSON JSON-RPC 2.0 (no LSP).
  */
 
+import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { ViceDecorationManager } from "./decorations";
 import {
   CompilationResult,
+  CompileResponseGate,
   DiffResult,
   RemarksMode,
+  RpcCommandCandidate,
   SourceCostReport,
+  buildRpcCommandCandidates,
   computeRemarkDecorations,
   computeSourceHeatDecorations,
   findRegisterOrSsaSpans,
   isRemarksMode,
+  mapAsmLineToSourceLine,
   mapLanguageIdToFiletype,
+  mapSourceLineToAsmLines,
   nextRemarksMode,
   resolveGlobalPythonPath,
+  selectRpcCommandCandidate,
+  shouldApplyCompileResult,
 } from "./protocol";
 import {
   VICE_SCHEME,
@@ -34,9 +42,13 @@ interface PaneState {
   compilerId: string;
   extraArgs: string[];
   lastResult: CompilationResult | null;
+  lastError: string | null;
+  isStale: boolean;
+  gate: CompileResponseGate;
 }
 
 let rpcClient: ViceRpcClient | null = null;
+let outputChannel: vscode.OutputChannel | null = null;
 let decorations: ViceDecorationManager | null = null;
 let contentProvider: ViceContentProvider | null = null;
 let codeLensProvider: ViceCodeLensProvider | null = null;
@@ -47,14 +59,48 @@ const panesByAsmUri = new Map<string, PaneState>();
 const panesBySourceUri = new Map<string, PaneState[]>();
 const lastSourceCostByUri = new Map<string, SourceCostReport>();
 const sourceCostSeqByUri = new Map<string, number>();
+const lastDiffBySourceUri = new Map<string, DiffResult>();
+const diffSeqBySourceUri = new Map<string, number>();
+const colorBucketsBySourceUri = new Map<string, Map<number, number>>();
+const asmLinesCache = new Map<string, { version: number; lines: string[] }>();
 const debounceTimers = new Map<string, NodeJS.Timeout>();
 let paneSeq = 1;
+let rpcRestartSeq = 0;
+let cachedRpcCommand: RpcCommandCandidate | null = null;
 let remarksMode: RemarksMode = "off";
 let showSourceHeat = false;
+let activeGlobalPythonPath = "";
+let isSyncingReveal = false;
+
+const SHOW_OUTPUT_COMMAND = "vice.showOutput";
+
+function findVisibleEditor(uriStr: string): vscode.TextEditor | undefined {
+  return vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uriStr);
+}
 
 function configuredRemarksMode(key: "remarks" | "remarksDefault", fallback: RemarksMode): RemarksMode {
   const raw = vscode.workspace.getConfiguration("vice").get<string>(key, fallback);
   return isRemarksMode(raw) ? raw : fallback;
+}
+
+function updateStatusBar(text: string, tooltip: string, command: string): void {
+  if (!statusBar) {
+    return;
+  }
+  statusBar.text = text;
+  statusBar.tooltip = tooltip;
+  statusBar.command = command;
+  statusBar.show();
+}
+
+function resetStatusBar(): void {
+  if (!statusBar) {
+    return;
+  }
+  statusBar.text = "$(chip) vice";
+  statusBar.tooltip = "vice: Open Compiler Output";
+  statusBar.command = "vice.open";
+  statusBar.hide();
 }
 
 /** Re-render remark decorations for a source document from all of its panes. */
@@ -62,12 +108,10 @@ function refreshRemarks(sourceUri: vscode.Uri): void {
   if (!decorations) {
     return;
   }
-  const panes = panesBySourceUri.get(sourceUri.toString()) ?? [];
-  const srcEditor = vscode.window.visibleTextEditors.find(
-    (e) => e.document.uri.toString() === sourceUri.toString(),
-  );
+  const srcKey = sourceUri.toString();
+  const panes = panesBySourceUri.get(srcKey) ?? [];
   decorations.applyRemarks(
-    srcEditor,
+    findVisibleEditor(srcKey),
     computeRemarkDecorations(
       panes.map((p) => p.lastResult),
       remarksMode,
@@ -83,8 +127,7 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
   const key = sourceUri.toString();
   const seq = (sourceCostSeqByUri.get(key) ?? 0) + 1;
   sourceCostSeqByUri.set(key, seq);
-  const findSrcEditor = () =>
-    vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === key);
+  const findSrcEditor = () => findVisibleEditor(key);
   if (!showSourceHeat) {
     lastSourceCostByUri.delete(key);
     decorations.applySourceHeat(findSrcEditor(), []);
@@ -127,13 +170,153 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
   decorations.applySourceHeat(findSrcEditor(), computeSourceHeatDecorations(report));
 }
 
+function applyPaneHighlights(pane: PaneState, syncSiblings = false): void {
+  if (!decorations) {
+    return;
+  }
+  const srcKey = pane.sourceUri.toString();
+  const panes = panesBySourceUri.get(srcKey) ?? [];
+  const asmEditor = findVisibleEditor(pane.asmUri.toString());
+  const isPrimary = panes[0] === pane;
+  if (!pane.lastResult?.ok) {
+    decorations.applyStaleDim(asmEditor, false);
+    if (isPrimary) {
+      colorBucketsBySourceUri.delete(srcKey);
+      const srcEditor = findVisibleEditor(srcKey);
+      decorations.clearEditor(srcEditor);
+    }
+    return;
+  }
+  if (isPrimary) {
+    const buckets = decorations.applySyncHighlights(
+      findVisibleEditor(srcKey),
+      asmEditor,
+      pane.lastResult,
+    );
+    colorBucketsBySourceUri.set(srcKey, buckets);
+    if (syncSiblings) {
+      for (const sibling of panes.slice(1)) {
+        if (sibling.lastResult?.ok) {
+          const sibEditor = findVisibleEditor(sibling.asmUri.toString());
+          decorations.applySyncHighlights(undefined, sibEditor, sibling.lastResult, buckets);
+          decorations.applyStaleDim(sibEditor, sibling.isStale);
+        }
+      }
+    }
+  } else {
+    // Secondary compare pane must not clobber the primary pane's source highlights.
+    decorations.applySyncHighlights(
+      undefined,
+      asmEditor,
+      pane.lastResult,
+      colorBucketsBySourceUri.get(srcKey),
+    );
+  }
+  decorations.applyStaleDim(asmEditor, pane.isStale);
+}
+
+function refreshStatusBarForPane(pane: PaneState): void {
+  if (pane.lastResult?.ok) {
+    const compId = pane.lastResult.compiler?.id ?? pane.compilerId;
+    if (pane.isStale) {
+      updateStatusBar(
+        `$(warning) vice: ${compId} (stale)`,
+        `Showing previous output (latest compile failed: ${pane.lastError ?? "error"})\nClick to set compiler flags`,
+        "vice.setFlags",
+      );
+      return;
+    }
+    const target = pane.lastResult.compiler?.target ? ` [${pane.lastResult.compiler.target}]` : "";
+    const insns = pane.lastResult.lines.filter((l) => l.kind === "instruction").length;
+    const flags = pane.extraArgs.length > 0 ? `\nFlags: ${pane.extraArgs.join(" ")}` : "";
+    updateStatusBar(
+      `$(chip) vice: ${compId} (${insns} insns)`,
+      `vice: ${compId}${target} — ${insns} instructions${flags}\nClick to set compiler flags`,
+      "vice.setFlags",
+    );
+    return;
+  }
+  if (pane.lastError) {
+    updateStatusBar(
+      `$(error) vice: ${pane.compilerId} failed`,
+      `Compilation failed: ${pane.lastError}\nClick to show vice output`,
+      SHOW_OUTPUT_COMMAND,
+    );
+    return;
+  }
+  resetStatusBar();
+}
+
+function applyCachedDiff(sourceUri: vscode.Uri): void {
+  if (!decorations) {
+    return;
+  }
+  const srcKey = sourceUri.toString();
+  const panes = panesBySourceUri.get(srcKey) ?? [];
+  const diff = lastDiffBySourceUri.get(srcKey);
+  if (panes.length !== 2 || !diff) {
+    return;
+  }
+  decorations.applyDiffCues(findVisibleEditor(panes[0].asmUri.toString()), diff.left_cues);
+  decorations.applyDiffCues(findVisibleEditor(panes[1].asmUri.toString()), diff.right_cues);
+}
+
+function reapplyVisibleDecorations(): void {
+  for (const [srcKey, panes] of panesBySourceUri) {
+    const uri = vscode.Uri.parse(srcKey);
+    refreshRemarks(uri);
+    void refreshSourceHeat(uri, false);
+    for (const pane of panes) {
+      applyPaneHighlights(pane);
+    }
+    if (panes.length === 2) {
+      applyCachedDiff(uri);
+    }
+  }
+}
+
 function createRpcClient(): ViceRpcClient {
   const cfg = vscode.workspace.getConfiguration("vice");
   const pythonPath = resolveGlobalPythonPath(cfg.inspect<string>("pythonPath"));
-  if (pythonPath) {
-    return new ViceRpcClient({ command: pythonPath, args: ["-m", "vice_core", "serve"] });
+  if (pythonPath !== activeGlobalPythonPath) {
+    cachedRpcCommand = null;
   }
-  return new ViceRpcClient({ command: "vice", args: ["serve"] });
+  activeGlobalPythonPath = pythonPath;
+  if (!cachedRpcCommand) {
+    const candidates = buildRpcCommandCandidates(pythonPath, process.platform);
+    cachedRpcCommand = selectRpcCommandCandidate(candidates, (candidate) => {
+      try {
+        const probe = spawnSync(candidate.command, candidate.probeArgs, {
+          shell: false,
+          stdio: "ignore",
+          windowsHide: true,
+          timeout: 2000,
+        });
+        if (probe.status !== 0) {
+          outputChannel?.appendLine(
+            `[probe] skipped '${candidate.command}' (status=${String(probe.status)})`,
+          );
+          return false;
+        }
+        return true;
+      } catch (err) {
+        outputChannel?.appendLine(
+          `[probe] failed '${candidate.command}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return false;
+      }
+    });
+    outputChannel?.appendLine(
+      `[rpc] selected '${cachedRpcCommand.command} ${cachedRpcCommand.args.join(" ")}'`,
+    );
+  }
+  return new ViceRpcClient({
+    command: cachedRpcCommand.command,
+    args: cachedRpcCommand.args,
+    onStderr: (chunk) => {
+      outputChannel?.append(chunk);
+    },
+  });
 }
 
 function getOrCreateRpc(): ViceRpcClient {
@@ -143,9 +326,37 @@ function getOrCreateRpc(): ViceRpcClient {
   return rpcClient;
 }
 
+async function restartRpcClient(): Promise<void> {
+  const myRestartSeq = ++rpcRestartSeq;
+  cachedRpcCommand = null;
+  // Invalidate in-flight requests BEFORE shutdown so expected shutdown errors never flash stale/error.
+  for (const [srcKey, panes] of panesBySourceUri) {
+    diffSeqBySourceUri.set(srcKey, (diffSeqBySourceUri.get(srcKey) ?? 0) + 1);
+    sourceCostSeqByUri.set(srcKey, (sourceCostSeqByUri.get(srcKey) ?? 0) + 1);
+    for (const pane of panes) {
+      pane.gate.latestSeq += 1;
+    }
+  }
+  const old = rpcClient;
+  rpcClient = null;
+  if (old) {
+    await old.shutdown();
+  }
+  if (myRestartSeq !== rpcRestartSeq) {
+    return;
+  }
+  for (const panes of panesBySourceUri.values()) {
+    for (const pane of panes) {
+      void compilePane(pane);
+    }
+  }
+}
+
 function buildAsmUri(sourceUri: vscode.Uri, paneId: string, compilerId: string): vscode.Uri {
   const base = path.basename(sourceUri.fsPath || "untitled");
-  return vscode.Uri.parse(`${VICE_SCHEME}://output/${encodeURIComponent(paneId)}/${encodeURIComponent(base)}.${encodeURIComponent(compilerId)}.s`);
+  return vscode.Uri.parse(
+    `${VICE_SCHEME}://output/${encodeURIComponent(paneId)}/${encodeURIComponent(base)}.${encodeURIComponent(compilerId)}.s`,
+  );
 }
 
 function updateDiagnostics(sourceUri: vscode.Uri, result: CompilationResult): void {
@@ -170,20 +381,127 @@ function updateDiagnostics(sourceUri: vscode.Uri, result: CompilationResult): vo
   diagCollection.set(sourceUri, items);
 }
 
+function cancelPaneRpc(paneId: string): void {
+  if (rpcClient?.isRunning()) {
+    rpcClient.notify("cancel", { pane_id: paneId });
+  }
+}
+
+function closeTabsForUris(uriStrings: ReadonlySet<string>, closeAllViceTabs = false): void {
+  const toClose: vscode.Tab[] = [];
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      if (tab.input instanceof vscode.TabInputText) {
+        const uri = tab.input.uri;
+        if (uriStrings.has(uri.toString()) || (closeAllViceTabs && uri.scheme === VICE_SCHEME)) {
+          toClose.push(tab);
+        }
+      }
+    }
+  }
+  if (toClose.length > 0) {
+    void vscode.window.tabGroups.close(toClose, true);
+  }
+}
+
+function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
+  const timer = debounceTimers.get(srcKey);
+  if (timer) {
+    clearTimeout(timer);
+    debounceTimers.delete(srcKey);
+  }
+  panesBySourceUri.delete(srcKey);
+  lastSourceCostByUri.delete(srcKey);
+  sourceCostSeqByUri.delete(srcKey);
+  lastDiffBySourceUri.delete(srcKey);
+  diffSeqBySourceUri.delete(srcKey);
+  colorBucketsBySourceUri.delete(srcKey);
+  diagCollection?.delete(sourceUri);
+  codeLensProvider?.setResult(sourceUri, null);
+  decorations?.clearEditor(findVisibleEditor(srcKey));
+  if (panesBySourceUri.size === 0) {
+    resetStatusBar();
+  }
+}
+
+function handleDocumentClosed(doc: vscode.TextDocument): void {
+  const uriStr = doc.uri.toString();
+  if (doc.uri.scheme === VICE_SCHEME) {
+    const pane = panesByAsmUri.get(uriStr);
+    if (!pane) {
+      return;
+    }
+    panesByAsmUri.delete(uriStr);
+    asmLinesCache.delete(uriStr);
+    cancelPaneRpc(pane.paneId);
+    contentProvider?.delete(pane.asmUri);
+
+    const srcKey = pane.sourceUri.toString();
+    const prevPanes = panesBySourceUri.get(srcKey) ?? [];
+    const closedPrimary = prevPanes[0] === pane;
+    const remaining = prevPanes.filter((p) => p !== pane);
+    if (remaining.length === 0) {
+      clearSourceSession(srcKey, pane.sourceUri);
+      return;
+    }
+    panesBySourceUri.set(srcKey, remaining);
+    lastDiffBySourceUri.delete(srcKey);
+    diffSeqBySourceUri.set(srcKey, (diffSeqBySourceUri.get(srcKey) ?? 0) + 1);
+    const remainingEditor = findVisibleEditor(remaining[0].asmUri.toString());
+    decorations?.applyDiffCues(remainingEditor, {});
+    applyPaneHighlights(remaining[0], true);
+    codeLensProvider?.setResult(pane.sourceUri, remaining[0].lastResult);
+    if (closedPrimary) {
+      lastSourceCostByUri.delete(srcKey);
+      if (remaining[0].lastResult) {
+        updateDiagnostics(pane.sourceUri, remaining[0].lastResult);
+      } else {
+        diagCollection?.delete(pane.sourceUri);
+      }
+      void refreshSourceHeat(pane.sourceUri, true);
+    } else {
+      void refreshSourceHeat(pane.sourceUri, false);
+    }
+    refreshRemarks(pane.sourceUri);
+    refreshStatusBarForPane(remaining[0]);
+    return;
+  }
+
+  const panes = panesBySourceUri.get(uriStr);
+  if (!panes) {
+    return;
+  }
+  const asmUris = new Set<string>();
+  for (const pane of panes) {
+    const asmKey = pane.asmUri.toString();
+    asmUris.add(asmKey);
+    panesByAsmUri.delete(asmKey);
+    asmLinesCache.delete(asmKey);
+    cancelPaneRpc(pane.paneId);
+    contentProvider?.delete(pane.asmUri);
+  }
+  clearSourceSession(uriStr, doc.uri);
+  closeTabsForUris(asmUris);
+}
+
 async function compilePane(pane: PaneState): Promise<void> {
-  const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === pane.sourceUri.toString());
-  if (!doc || !contentProvider || !decorations) {
+  const srcKey = pane.sourceUri.toString();
+  const asmKey = pane.asmUri.toString();
+  const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === srcKey);
+  if (!doc || !contentProvider || !decorations || panesByAsmUri.get(asmKey) !== pane) {
     return;
   }
   const cfg = vscode.workspace.getConfiguration("vice");
   const syntax = cfg.get<string>("syntax", "intel");
   const demangle = cfg.get<boolean>("demangle", true);
   const rpc = getOrCreateRpc();
+  const requestSeq = ++pane.gate.latestSeq;
 
-  if (statusBar) {
-    statusBar.text = `$(sync~spin) vice: ${pane.compilerId}`;
-    statusBar.show();
-  }
+  updateStatusBar(
+    `$(sync~spin) vice: ${pane.compilerId}`,
+    `Compiling with ${pane.compilerId}… (click to edit flags)`,
+    "vice.setFlags",
+  );
 
   try {
     const result = await rpc.request<CompilationResult>("compile", {
@@ -199,78 +517,119 @@ async function compilePane(pane: PaneState): Promise<void> {
       remarks: remarksMode,
     });
 
-    pane.lastResult = result;
+    if (
+      panesByAsmUri.get(asmKey) !== pane ||
+      !shouldApplyCompileResult(pane.gate, requestSeq, result.buffer_tick)
+    ) {
+      return;
+    }
+    pane.gate.lastAppliedSeq = requestSeq;
+    if (typeof result.buffer_tick === "number") {
+      pane.gate.lastAppliedTick = result.buffer_tick;
+    }
+
     updateDiagnostics(pane.sourceUri, result);
 
     if (result.ok) {
+      pane.lastResult = result;
+      pane.lastError = null;
+      pane.isStale = false;
       const text = result.lines.map((ln) => ln.text).join("\n");
       contentProvider.update(pane.asmUri, text || "; (empty assembly output)");
-      if (codeLensProvider) {
+      const panes = panesBySourceUri.get(srcKey) ?? [];
+      if (codeLensProvider && panes[0] === pane) {
         codeLensProvider.setResult(pane.sourceUri, result);
       }
-      const srcEditor = vscode.window.visibleTextEditors.find(
-        (e) => e.document.uri.toString() === pane.sourceUri.toString(),
-      );
-      const asmEditor = vscode.window.visibleTextEditors.find(
-        (e) => e.document.uri.toString() === pane.asmUri.toString(),
-      );
-      decorations.applySyncHighlights(srcEditor, asmEditor, result);
+      applyPaneHighlights(pane, panes[0] === pane);
       refreshRemarks(pane.sourceUri);
       void refreshSourceHeat(pane.sourceUri, true);
-      if (statusBar) {
-        const compId = result.compiler?.id ?? pane.compilerId;
-        const insns = result.lines.filter((l) => l.kind === "instruction").length;
-        statusBar.text = `$(chip) vice: ${compId} (${insns} insns)`;
-      }
+      refreshStatusBarForPane(pane);
     } else {
-      const errLines = [`; Compilation failed (${result.error_kind ?? "error"})`];
-      for (const d of result.diagnostics) {
-        errLines.push(`; ${d.severity}: ${d.message}`);
-      }
-      if (result.diagnostics.length === 0 && result.raw_stderr) {
-        for (const raw of result.raw_stderr.split("\n").slice(0, 20)) {
-          errLines.push(`; ${raw}`);
+      const errKind = result.error_kind ?? "compile_error";
+      const firstDiag = result.diagnostics.find((d) => d.severity === "error") ?? result.diagnostics[0];
+      const errDetail = firstDiag?.message ?? errKind;
+      pane.lastError = errDetail;
+
+      if (pane.lastResult?.ok) {
+        // Retain previous good output dimmed rather than blanking the mirror on transient errors.
+        pane.isStale = true;
+        decorations.applyStaleDim(findVisibleEditor(asmKey), true);
+        refreshStatusBarForPane(pane);
+        void refreshSourceHeat(pane.sourceUri, false);
+      } else {
+        pane.isStale = false;
+        const errLines = [`; Compilation failed (${errKind})`];
+        for (const d of result.diagnostics) {
+          errLines.push(`; ${d.severity}: ${d.message}`);
         }
+        if (result.diagnostics.length === 0 && result.raw_stderr) {
+          for (const raw of result.raw_stderr.split("\n").slice(0, 20)) {
+            errLines.push(`; ${raw}`);
+          }
+        }
+        contentProvider.update(pane.asmUri, errLines.join("\n"));
+        decorations.applyStaleDim(findVisibleEditor(asmKey), false);
+        refreshStatusBarForPane(pane);
+        void refreshSourceHeat(pane.sourceUri, false);
       }
-      contentProvider.update(pane.asmUri, errLines.join("\n"));
-      if (statusBar) {
-        statusBar.text = `$(error) vice: ${pane.compilerId} failed`;
-      }
-      void refreshSourceHeat(pane.sourceUri, false);
     }
 
     await refreshCompareDiff(pane.sourceUri);
   } catch (err) {
+    if (panesByAsmUri.get(asmKey) !== pane || requestSeq !== pane.gate.latestSeq) {
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
-    contentProvider.update(pane.asmUri, `; vice RPC error: ${message}`);
-    if (statusBar) {
-      statusBar.text = "$(warning) vice: RPC error";
+    pane.lastError = message;
+    if (pane.lastResult?.ok) {
+      pane.isStale = true;
+      decorations.applyStaleDim(findVisibleEditor(asmKey), true);
+      const compId = pane.lastResult.compiler?.id ?? pane.compilerId;
+      updateStatusBar(
+        `$(warning) vice: ${compId} (stale)`,
+        `Showing previous output (RPC error: ${message})\nClick to show vice output`,
+        SHOW_OUTPUT_COMMAND,
+      );
+    } else {
+      pane.isStale = false;
+      contentProvider.update(pane.asmUri, `; vice RPC error: ${message}`);
+      updateStatusBar(
+        "$(warning) vice: RPC error",
+        `vice RPC error: ${message}\nClick to show vice output`,
+        SHOW_OUTPUT_COMMAND,
+      );
     }
   }
 }
 
 async function refreshCompareDiff(sourceUri: vscode.Uri): Promise<void> {
-  const panes = panesBySourceUri.get(sourceUri.toString()) ?? [];
+  const srcKey = sourceUri.toString();
+  const panes = panesBySourceUri.get(srcKey) ?? [];
   if (panes.length !== 2 || !decorations) {
     return;
   }
   const [left, right] = panes;
-  if (!left.lastResult?.ok || !right.lastResult?.ok) {
+  if (!left.lastResult?.ok || !right.lastResult?.ok || left.isStale || right.isStale) {
     return;
   }
+  const seq = (diffSeqBySourceUri.get(srcKey) ?? 0) + 1;
+  diffSeqBySourceUri.set(srcKey, seq);
   try {
     const diff = await getOrCreateRpc().request<DiffResult>("diff", {
       left_pane: left.paneId,
       right_pane: right.paneId,
     });
-    const leftEditor = vscode.window.visibleTextEditors.find(
-      (e) => e.document.uri.toString() === left.asmUri.toString(),
-    );
-    const rightEditor = vscode.window.visibleTextEditors.find(
-      (e) => e.document.uri.toString() === right.asmUri.toString(),
-    );
-    decorations.applyDiffCues(leftEditor, diff.left_cues);
-    decorations.applyDiffCues(rightEditor, diff.right_cues);
+    const current = panesBySourceUri.get(srcKey) ?? [];
+    if (
+      diffSeqBySourceUri.get(srcKey) !== seq ||
+      current.length !== 2 ||
+      current[0] !== left ||
+      current[1] !== right
+    ) {
+      return;
+    }
+    lastDiffBySourceUri.set(srcKey, diff);
+    applyCachedDiff(sourceUri);
   } catch {
     // Ignore diff errors if cache evicted
   }
@@ -289,11 +648,117 @@ function scheduleCompile(sourceUri: vscode.Uri): void {
   const debounceMs = vscode.workspace.getConfiguration("vice").get<number>("debounceMs", 400);
   const timer = setTimeout(() => {
     debounceTimers.delete(key);
-    for (const pane of panes) {
+    const currentPanes = panesBySourceUri.get(key) ?? [];
+    for (const pane of currentPanes) {
       void compilePane(pane);
     }
   }, Math.max(50, debounceMs));
   debounceTimers.set(key, timer);
+}
+
+async function applyRemarksMode(next: RemarksMode): Promise<void> {
+  remarksMode = next;
+  for (const [key, panes] of panesBySourceUri) {
+    if (remarksMode === "off") {
+      for (const pane of panes) {
+        if (pane.lastResult) {
+          pane.lastResult = { ...pane.lastResult, remarks: [] };
+        }
+      }
+      refreshRemarks(vscode.Uri.parse(key));
+    }
+    for (const pane of panes) {
+      await compilePane(pane);
+    }
+  }
+}
+
+function revealLinesGuarded(editor: vscode.TextEditor, line0: number): void {
+  if (line0 < 0 || line0 >= editor.document.lineCount) {
+    return;
+  }
+  isSyncingReveal = true;
+  try {
+    const range = new vscode.Range(line0, 0, line0, 0);
+    editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  } finally {
+    isSyncingReveal = false;
+  }
+}
+
+function handleCursorSelection(e: vscode.TextEditorSelectionChangeEvent): void {
+  if (!decorations || isSyncingReveal || e.textEditor !== vscode.window.activeTextEditor) {
+    return;
+  }
+  const pos = e.selections[0]?.active;
+  if (!pos) {
+    return;
+  }
+  const uriStr = e.textEditor.document.uri.toString();
+
+  if (e.textEditor.document.uri.scheme === VICE_SCHEME) {
+    const cached = asmLinesCache.get(uriStr);
+    const lines =
+      cached && cached.version === e.textEditor.document.version
+        ? cached.lines
+        : e.textEditor.document.getText().split("\n");
+    if (!cached || cached.version !== e.textEditor.document.version) {
+      asmLinesCache.set(uriStr, { version: e.textEditor.document.version, lines });
+    }
+    decorations.applyRegisterSpans(e.textEditor, findRegisterOrSsaSpans(lines, pos.line, pos.character));
+
+    const pane = panesByAsmUri.get(uriStr);
+    if (!pane?.lastResult?.ok) {
+      decorations.applyCursorSyncLines(e.textEditor, []);
+      return;
+    }
+    const srcLine0 = mapAsmLineToSourceLine(pane.lastResult, pos.line);
+    const srcKey = pane.sourceUri.toString();
+    const srcEditor = findVisibleEditor(srcKey);
+    const allPanes = panesBySourceUri.get(srcKey) ?? [];
+    if (srcLine0 === null) {
+      decorations.applyCursorSyncLines(e.textEditor, []);
+      decorations.applyCursorSyncLines(srcEditor, []);
+      for (const sibling of allPanes) {
+        if (sibling !== pane) {
+          decorations.applyCursorSyncLines(findVisibleEditor(sibling.asmUri.toString()), []);
+        }
+      }
+      return;
+    }
+    const siblingAsmLines = mapSourceLineToAsmLines(pane.lastResult, srcLine0);
+    decorations.applyCursorSyncLines(e.textEditor, siblingAsmLines);
+    decorations.applyCursorSyncLines(srcEditor, [srcLine0]);
+    if (srcEditor) {
+      revealLinesGuarded(srcEditor, srcLine0);
+    }
+    for (const sibling of allPanes) {
+      if (sibling !== pane) {
+        const sibEditor = findVisibleEditor(sibling.asmUri.toString());
+        const sibLines = mapSourceLineToAsmLines(sibling.lastResult, srcLine0);
+        decorations.applyCursorSyncLines(sibEditor, sibLines);
+      }
+    }
+    return;
+  }
+
+  const panes = panesBySourceUri.get(uriStr);
+  if (!panes || panes.length === 0) {
+    return;
+  }
+  let anyMapped = false;
+  for (const pane of panes) {
+    const asmEditor = findVisibleEditor(pane.asmUri.toString());
+    const asmLines = mapSourceLineToAsmLines(pane.lastResult, pos.line);
+    decorations.applyCursorSyncLines(asmEditor, asmLines);
+    if (asmLines.length > 0) {
+      anyMapped = true;
+      if (asmEditor) {
+        revealLinesGuarded(asmEditor, asmLines[0]);
+      }
+    }
+  }
+  decorations.applyCursorSyncLines(e.textEditor, anyMapped ? [pos.line] : []);
 }
 
 async function openPane(
@@ -311,6 +776,9 @@ async function openPane(
     compilerId,
     extraArgs,
     lastResult: null,
+    lastError: null,
+    isStale: false,
+    gate: { latestSeq: 0, lastAppliedSeq: 0, lastAppliedTick: -1 },
   };
   panesByAsmUri.set(asmUri.toString(), pane);
   const key = sourceEditor.document.uri.toString();
@@ -330,29 +798,39 @@ async function openPane(
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  outputChannel = vscode.window.createOutputChannel("vice");
   decorations = new ViceDecorationManager();
   contentProvider = new ViceContentProvider();
   codeLensProvider = new ViceCodeLensProvider();
   diagCollection = vscode.languages.createDiagnosticCollection("vice");
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  statusBar.command = "vice.open";
+  statusBar.tooltip = "vice: Open Compiler Output";
 
   remarksMode = configuredRemarksMode("remarks", "off");
   showSourceHeat = vscode.workspace.getConfiguration("vice").get<boolean>("showSourceHeat", false);
+  activeGlobalPythonPath = resolveGlobalPythonPath(
+    vscode.workspace.getConfiguration("vice").inspect<string>("pythonPath"),
+  );
   const showMetrics = vscode.workspace.getConfiguration("vice").get<boolean>("showMetrics", false);
   codeLensProvider.setEnabled(showMetrics);
 
-  const hoverProvider = new ViceHoverProvider(getOrCreateRpc(), (uri) => {
-    const pane = panesByAsmUri.get(uri.toString());
-    if (!pane) {
-      return undefined;
-    }
-    return {
-      compilerId: pane.lastResult?.compiler?.id ?? pane.compilerId,
-      target: pane.lastResult?.compiler?.target,
-    };
-  });
+  const hoverProvider = new ViceHoverProvider(
+    () => getOrCreateRpc(),
+    (uri) => {
+      const pane = panesByAsmUri.get(uri.toString());
+      if (!pane) {
+        return undefined;
+      }
+      return {
+        compilerId: pane.lastResult?.compiler?.id ?? pane.compilerId,
+        target: pane.lastResult?.compiler?.target,
+      };
+    },
+  );
 
   context.subscriptions.push(
+    outputChannel,
     decorations,
     contentProvider,
     codeLensProvider,
@@ -360,54 +838,44 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar,
     vscode.workspace.registerTextDocumentContentProvider(VICE_SCHEME, contentProvider),
     vscode.languages.registerHoverProvider({ scheme: VICE_SCHEME }, hoverProvider),
-    vscode.languages.registerCodeLensProvider({ scheme: "file" }, codeLensProvider),
+    vscode.languages.registerCodeLensProvider(
+      [{ scheme: "file" }, { scheme: "untitled" }],
+      codeLensProvider,
+    ),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleCompile(e.document.uri)),
-    vscode.window.onDidChangeVisibleTextEditors(() => {
-      for (const [key] of panesBySourceUri) {
-        const uri = vscode.Uri.parse(key);
-        refreshRemarks(uri);
-        void refreshSourceHeat(uri, false);
-      }
-    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => handleDocumentClosed(doc)),
+    vscode.window.onDidChangeVisibleTextEditors(() => reapplyVisibleDecorations()),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("vice.remarks")) {
-        remarksMode = configuredRemarksMode("remarks", "off");
-        for (const [key, panes] of panesBySourceUri) {
-          if (remarksMode === "off") {
-            for (const pane of panes) {
-              if (pane.lastResult) {
-                pane.lastResult = { ...pane.lastResult, remarks: [] };
-              }
-            }
-            refreshRemarks(vscode.Uri.parse(key));
-          }
+      const cfg = vscode.workspace.getConfiguration("vice");
+      if (e.affectsConfiguration("vice.pythonPath")) {
+        const nextPython = resolveGlobalPythonPath(cfg.inspect<string>("pythonPath"));
+        if (nextPython !== activeGlobalPythonPath) {
+          activeGlobalPythonPath = nextPython;
+          cachedRpcCommand = null;
+          void restartRpcClient();
+        }
+      }
+      if (e.affectsConfiguration("vice.syntax") || e.affectsConfiguration("vice.demangle")) {
+        for (const panes of panesBySourceUri.values()) {
           for (const pane of panes) {
             void compilePane(pane);
           }
         }
       }
+      if (e.affectsConfiguration("vice.showMetrics")) {
+        codeLensProvider?.setEnabled(cfg.get<boolean>("showMetrics", false));
+      }
+      if (e.affectsConfiguration("vice.remarks")) {
+        void applyRemarksMode(configuredRemarksMode("remarks", "off"));
+      }
       if (e.affectsConfiguration("vice.showSourceHeat")) {
-        showSourceHeat = vscode.workspace
-          .getConfiguration("vice")
-          .get<boolean>("showSourceHeat", false);
+        showSourceHeat = cfg.get<boolean>("showSourceHeat", false);
         for (const [key] of panesBySourceUri) {
           void refreshSourceHeat(vscode.Uri.parse(key), true);
         }
       }
     }),
-    vscode.window.onDidChangeTextEditorSelection((e) => {
-      if (!decorations) {
-        return;
-      }
-      if (e.textEditor.document.uri.scheme === VICE_SCHEME) {
-        const lines = e.textEditor.document.getText().split("\n");
-        const pos = e.selections[0]?.active;
-        if (pos) {
-          const spans = findRegisterOrSsaSpans(lines, pos.line, pos.character);
-          decorations.applyRegisterSpans(e.textEditor, spans);
-        }
-      }
-    }),
+    vscode.window.onDidChangeTextEditorSelection((e) => handleCursorSelection(e)),
     vscode.commands.registerCommand("vice.open", async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor || editor.document.uri.scheme === VICE_SCHEME) {
@@ -507,25 +975,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("vice.toggleRemarks", async (mode?: unknown) => {
       // Optional programmatic argument (e.g. executeCommand("vice.toggleRemarks", "all")).
-      remarksMode = isRemarksMode(mode)
+      const next = isRemarksMode(mode)
         ? mode
         : nextRemarksMode(remarksMode, configuredRemarksMode("remarksDefault", "missed"));
       void vscode.window.showInformationMessage(
-        `vice: Optimization remarks ${remarksMode === "off" ? "disabled" : remarksMode}.`,
+        `vice: Optimization remarks ${next === "off" ? "disabled" : next}.`,
       );
-      for (const [key, panes] of panesBySourceUri) {
-        if (remarksMode === "off") {
-          for (const pane of panes) {
-            if (pane.lastResult) {
-              pane.lastResult = { ...pane.lastResult, remarks: [] };
-            }
-          }
-          refreshRemarks(vscode.Uri.parse(key));
-        }
-        for (const pane of panes) {
-          await compilePane(pane);
-        }
-      }
+      await applyRemarksMode(next);
     }),
     vscode.commands.registerCommand("vice.toggleSourceHeat", async () => {
       showSourceHeat = !showSourceHeat;
@@ -536,7 +992,19 @@ export function activate(context: vscode.ExtensionContext): void {
         await refreshSourceHeat(vscode.Uri.parse(key), true);
       }
     }),
+    vscode.commands.registerCommand(SHOW_OUTPUT_COMMAND, () => {
+      outputChannel?.show(true);
+    }),
     vscode.commands.registerCommand("vice.close", () => {
+      for (const timer of debounceTimers.values()) {
+        clearTimeout(timer);
+      }
+      debounceTimers.clear();
+      const asmUris = new Set<string>();
+      for (const pane of panesByAsmUri.values()) {
+        asmUris.add(pane.asmUri.toString());
+        cancelPaneRpc(pane.paneId);
+      }
       for (const editor of vscode.window.visibleTextEditors) {
         decorations?.clearEditor(editor);
       }
@@ -544,8 +1012,15 @@ export function activate(context: vscode.ExtensionContext): void {
       panesBySourceUri.clear();
       lastSourceCostByUri.clear();
       sourceCostSeqByUri.clear();
+      lastDiffBySourceUri.clear();
+      diffSeqBySourceUri.clear();
+      colorBucketsBySourceUri.clear();
+      asmLinesCache.clear();
+      contentProvider?.clear();
+      codeLensProvider?.clear();
       diagCollection?.clear();
-      statusBar?.hide();
+      resetStatusBar();
+      closeTabsForUris(asmUris, true);
     }),
   );
 }
@@ -555,8 +1030,24 @@ export async function deactivate(): Promise<void> {
     clearTimeout(timer);
   }
   debounceTimers.clear();
+  panesByAsmUri.clear();
+  panesBySourceUri.clear();
+  lastSourceCostByUri.clear();
+  sourceCostSeqByUri.clear();
+  lastDiffBySourceUri.clear();
+  diffSeqBySourceUri.clear();
+  colorBucketsBySourceUri.clear();
+  asmLinesCache.clear();
+  cachedRpcCommand = null;
   if (rpcClient) {
-    await rpcClient.shutdown();
+    const client = rpcClient;
     rpcClient = null;
+    await client.shutdown();
   }
+  outputChannel = null;
+  decorations = null;
+  contentProvider = null;
+  codeLensProvider = null;
+  diagCollection = null;
+  statusBar = null;
 }
