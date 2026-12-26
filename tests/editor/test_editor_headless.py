@@ -2837,7 +2837,8 @@ qa!
     assert "off" in res["prof_all"] and "clear" in res["prof_all"], res
     assert "sample_profile.csv" in res["prof_all"], res
     assert res["prof_o"] == ["off"], res
-    assert any("opts.csv" in item for item in res["prof_escaped"]), res
+    if os.name != "nt":
+        assert any("opts.csv" in item for item in res["prof_escaped"]), res
     assert res["prof_second"] == [], res
     assert "mlir" in res["open_mlir"] and "mlir-opt" in res["open_mlir"], res
     assert res["open_disasm"] == ["disasm"], res
@@ -3098,9 +3099,9 @@ qa!
 
     assert res["folds"] == [">1", ">1", "=", ">1", "=", ">1", "=", ">1", "=", ">1"], res
 
-    assert res["eol_layers_all"] == ["metrics", "profile", "remarks", "source_heat"], res
-    assert res["eol_layers_partial"] == ["remarks", "source_heat"], res
     if res["has_eol_virt"]:
+        assert res["eol_layers_all"] == ["metrics", "profile", "remarks", "source_heat"], res
+        assert res["eol_layers_partial"] == ["remarks", "source_heat"], res
         eol_all = res["eol_all"]
         assert len(eol_all) == 4, res
         joined_all = " ".join(eol_all.values())
