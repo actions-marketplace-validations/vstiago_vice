@@ -491,7 +491,7 @@ candidate = "build/head.elf"
 alloc_only = true
 fail_on_growth_pct = 3
 ```
-Run it locally with `vice ci-check --manifest .vice-ci.toml --format markdown`, or wire up `vstiago/vice@v0.8.0` with least-privilege permissions (`contents: read`, `pull-requests: write`).
+Run it locally with `vice ci-check --manifest .vice-ci.toml --format markdown`, or wire up `vstiago/vice@v0.9.0` with least-privilege permissions (`contents: read`, `pull-requests: write`).
 
 **Trust model:** The CI runner owns the workflow and compiler toolchain; `.vice-ci.toml` cannot define custom compiler executables, every target's `args` passes through the strict per-adapter `FlagPolicy` allowlist, symlinks and paths outside the workspace root are rejected, and all `${{ inputs.* }}` values are passed via `env:` instead of inline shell interpolation.
 

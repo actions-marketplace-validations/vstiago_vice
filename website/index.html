@@ -39,10 +39,10 @@
     "description": "Fast, local-first live Compiler Explorer for Vim (8.2+/9+), Neovim (0.10+), VS Code, and Emacs with 28 built-in compiler, GPU, and bytecode adapters (incl. CUDA, AMDGPU, SPIR-V, MLIR, V8, LuaJIT, Swift, OCaml, Haskell, Nim, Odin), 326 offline opcodes across 9 ISAs, reusable GitHub Action, CFG jump arrows, MCA heatmaps, and zero-dependency MCP v3 server.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, Windows, macOS",
-    "softwareVersion": "0.8.0",
+    "softwareVersion": "0.9.0",
     "url": "https://vstiago.github.io/vice/",
     "codeRepository": "https://github.com/vstiago/vice",
-    "downloadUrl": "https://github.com/vstiago/vice/releases/tag/v0.8.0",
+    "downloadUrl": "https://github.com/vstiago/vice/releases/tag/v0.9.0",
     "license": "https://opensource.org/licenses/MIT",
     "image": "https://vstiago.github.io/vice/assets/og-card.png",
     "author": {
@@ -502,7 +502,7 @@
       <a class="brand" href="#">
         <span class="brand-mark">v</span>
         <span>vice</span>
-        <span class="version-pill">v0.8.0</span>
+        <span class="version-pill">v0.9.0</span>
       </a>
       <nav class="links" aria-label="Primary">
         <a href="#demos">Demos</a>
@@ -717,7 +717,7 @@
           <article class="card">
             <span class="card-tag tag-cyan">AI &amp; MCP v3</span>
             <h3>Zero-Dep MCP Server</h3>
-            <p>Export focused source + exact mapped assembly via <code>:ViceContext</code>, or connect AI coding agents directly to <code>vice mcp</code> (9 tools: <code>compile_code</code>, <code>compare_compilers</code>, <code>compare_implementations</code>, <code>analyze_performance</code>, <code>explain_opcode</code>, <code>list_compilers</code>, <code>inspect_binary</code>, <code>profile_hotspots</code>, <code>binary_size</code>).</p>
+            <p>Export focused source + exact mapped assembly via <code>:ViceContext</code>, or connect AI coding agents directly to <code>vice mcp</code> (11 tools: <code>compile_code</code>, <code>compare_compilers</code>, <code>compare_implementations</code>, <code>analyze_performance</code>, <code>opt_pipeline</code>, <code>source_cost</code>, <code>explain_opcode</code>, <code>list_compilers</code>, <code>inspect_binary</code>, <code>profile_hotspots</code>, <code>binary_size</code>).</p>
           </article>
         </div>
       </div>
@@ -823,7 +823,7 @@ vice inspect build/libfoo.so hot_loop --workspace-root .
 vice profile perf.data --binary build/libfoo.so --workspace-root .
 vice size build/base.elf --diff build/head.elf --fail-on-growth 5 --format markdown
 
-# Start zero-dep MCP v3 server (9 tools, confines paths to workspace root)
+# Start zero-dep MCP v3 server (11 tools, confines paths to workspace root)
 vice mcp --workspace-root .</code></pre>
           </div>
         </div>
