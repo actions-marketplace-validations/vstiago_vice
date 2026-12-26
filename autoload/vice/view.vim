@@ -167,13 +167,20 @@ function! s:detect_reg_arch(bufnr, window_lines) abort
   if l:target =~# 'riscv'
     return 'riscv'
   endif
+  if l:target =~# 'x86\|i[3-6]86\|aarch64\|arm64\|arm\|wasm\|nvptx\|spirv'
+    return ''
+  endif
   for l:ln in a:window_lines
     if l:ln =~# '\.amdgcn_target\|\.amdhsa_kernel\|\<s_endpgm\>\|\<s_waitcnt\>\|\<s_load_b\|\<s_mov_b\|\<v_fma_\|\<v_add_\|\<v_mov_\|\<v_lshl\|\<global_load_\|\<global_store_\|\<ds_read_\|\<ds_write_\|\<vcc_lo\>\|\<vcc_hi\>\|\<exec_lo\>\|\<exec_hi\>\|\<ttmp\d\+\>'
       return 'amdgpu'
     endif
   endfor
   for l:ln in a:window_lines
-    if l:ln =~# '\<\(addi\|addiw\|auipc\|jalr\|jal\|lui\|slli\|srli\|srai\|beqz\|bnez\|bgeu\|bltu\|flw\|fsw\|fld\|fsd\|fmv\.\|fadd\.\|fsub\.\|fmul\.\|mv\|zero\|ra\|gp\|tp\|fa[0-7]\|ft[0-9]\|ft1[01]\|fs[0-9]\|fs1[01]\)\>'
+    if l:ln =~# '^\s*[.;#/@]' || l:ln =~# '^\s*//'
+      continue
+    endif
+    let l:code = substitute(l:ln, '\s*\([;#]\|//\).*$', '', '')
+    if l:code =~# '\<\(addi\|addiw\|auipc\|jalr\|jal\|lui\|slli\|srli\|srai\|beqz\|bnez\|bgeu\|bltu\|flw\|fsw\|fmv\.\|fadd\.s\|fadd\.d\|fsub\.s\|fsub\.d\|fmul\.s\|fmul\.d\|fa[0-7]\|ft[0-9]\|ft1[01]\|fs[0-9]\|fs1[01]\)\>'
       return 'riscv'
     endif
   endfor
@@ -272,6 +279,16 @@ endfunction
 
 let s:reg_hl_cache = {}
 
+function! s:clear_empty_reg_hl(bufnr, cur_lnum, tick) abort
+  let l:prev = get(s:reg_hl_cache, a:bufnr, {})
+  if get(l:prev, 'key', 'x') ==# '' && get(l:prev, 'tick', -2) == a:tick
+    return 0
+  endif
+  let s:reg_hl_cache[a:bufnr] = {'line': a:cur_lnum, 'key': '', 'tick': a:tick, 'count': 0}
+  call vice#compat#clear_reg_highlights(a:bufnr)
+  return 0
+endfunction
+
 function! vice#view#highlight_reg_under_cursor(bufnr) abort
   if !bufexists(a:bufnr) || bufnr('%') != a:bufnr
     return 0
@@ -288,6 +305,10 @@ function! vice#view#highlight_reg_under_cursor(bufnr) abort
   let l:tick = getbufvar(a:bufnr, 'changedtick', -1)
   let l:line = getline('.')
   let l:col1 = col('.')
+  let l:cidx = min([max([0, l:col1 - 1]), max([0, len(l:line) - 1])])
+  if empty(l:line) || l:line[l:cidx] !~# '[%A-Za-z0-9_.$]'
+    return s:clear_empty_reg_hl(a:bufnr, l:cur_lnum, l:tick)
+  endif
   let l:ft = getbufvar(a:bufnr, '&filetype', '')
   let l:total = line('$')
   let l:min_ln = max([1, l:cur_lnum - 400])
@@ -297,13 +318,7 @@ function! vice#view#highlight_reg_under_cursor(bufnr) abort
   let l:arch = s:detect_reg_arch(a:bufnr, l:window)
   let l:tok = s:extract_reg_or_ssa_token(l:line, l:col1, l:ft, l:arch)
   if empty(l:tok)
-    let l:prev = get(s:reg_hl_cache, a:bufnr, {})
-    if get(l:prev, 'key', 'x') ==# '' && get(l:prev, 'tick', -2) == l:tick
-      return 0
-    endif
-    let s:reg_hl_cache[a:bufnr] = {'line': l:cur_lnum, 'key': '', 'tick': l:tick, 'count': 0}
-    call vice#compat#clear_reg_highlights(a:bufnr)
-    return 0
+    return s:clear_empty_reg_hl(a:bufnr, l:cur_lnum, l:tick)
   endif
 
   let l:tok_key = l:arch . ':' . l:tok.kind . ':' . (l:tok.kind ==# 'ssa' ? l:tok.token : join(l:tok.members, ','))
@@ -1100,7 +1115,7 @@ function! vice#view#on_compile_response(src_bufnr, pane_id, sent_tick, err, res,
     call s:write_scratch_lines(l:pane.dst_bufnr, l:text_lines)
     let l:res_comp = get(a:res, 'compiler', {})
     let l:res_cid = type(l:res_comp) == v:t_dict ? get(l:res_comp, 'id', '') : ''
-    if !empty(l:res_cid)
+    if type(l:res_cid) == v:t_string && !empty(l:res_cid)
       let l:want_ft = vice#core#scratch_filetype(l:res_cid, l:pane.src_bufnr)
       if getbufvar(l:pane.dst_bufnr, '&filetype', '') !=# l:want_ft
         call setbufvar(l:pane.dst_bufnr, '&filetype', l:want_ft)
@@ -1497,6 +1512,9 @@ function! s:on_explain_response(origin_buf, origin_line, err, res) abort
     let l:q = type(a:res) == v:t_dict ? get(a:res, 'query', '') : ''
     let g:vice_last_hover_lines = []
     call vice#compat#notify('No offline reference entry for: ' . trim(l:q), 'info')
+    return
+  endif
+  if bufnr('%') != a:origin_buf || line('.') != a:origin_line
     return
   endif
   let l:lines = get(a:res, 'lines', [])
