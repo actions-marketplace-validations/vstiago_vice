@@ -291,7 +291,7 @@ def _cmd_explain(args: argparse.Namespace) -> int:
 
 
 def _cmd_passes(args: argparse.Namespace) -> int:
-    from vice_core.opt_pipeline import _is_mlir_request, run_opt_pipeline
+    from vice_core.opt_pipeline import is_mlir_request, run_opt_pipeline
 
     loaded = _read_source_input(args.file, label="vice passes", stdin_source_path=args.source_path)
     if loaded is None:
@@ -316,7 +316,7 @@ def _cmd_passes(args: argparse.Namespace) -> int:
         sys.stdout.write(json.dumps(result.to_dict(), ensure_ascii=False, indent=indent) + "\n")
         return 0 if result.ok else 1
 
-    is_mlir = _is_mlir_request(args.filetype, source_path) or Path(
+    is_mlir = is_mlir_request(args.filetype, source_path) or Path(
         result.compiler
     ).name.lower().startswith("mlir")
     label = "MLIR" if is_mlir else "LLVM"
