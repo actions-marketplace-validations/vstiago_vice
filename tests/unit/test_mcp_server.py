@@ -45,6 +45,8 @@ def test_mcp_initialize_list_tools_and_list_compilers(tmp_path: Path) -> None:
         "compare_compilers",
         "compare_implementations",
         "analyze_performance",
+        "opt_pipeline",
+        "source_cost",
         "explain_opcode",
         "inspect_binary",
         "profile_hotspots",
@@ -165,8 +167,11 @@ def test_mcp_security_guards_and_python_dos_protection() -> None:
                 },
             }
         )
-        assert "error" in blocked, f"Expected {bad_flag!r} to be blocked"
-        assert blocked["error"]["code"] == -32602  # type: ignore[index]
+        assert blocked["result"]["isError"] is True, f"Expected {bad_flag!r} to be blocked"  # type: ignore[index]
+        sc = blocked["result"]["structuredContent"]  # type: ignore[index]
+        assert sc["error_kind"] == "flag_policy"
+        assert "Disallowed compiler flag" in sc["error"]
+        assert sc["hint"]
 
     # Deeply nested Python code must return compile_error cleanly (not crash server)
     deep_expr = "(" * 2500 + "1" + ")" * 2500

@@ -18,7 +18,7 @@ from vice_core.adapters.nim_odin import NimAdapter
 from vice_core.adapters.python_dis import PythonDisAdapter
 from vice_core.adapters.sqlite_vdbe import SqliteVdbeAdapter
 from vice_core.config import SecurityBoundaryError, WorkspaceTrustStore
-from vice_core.mcp_server import ERR_INVALID_PARAMS, McpServer
+from vice_core.mcp_server import McpServer
 from vice_core.registry import CompilerRegistry, compile_source
 from vice_core.runner import RunResult
 from vice_core.schema import CommandSpec, CompileRequest
@@ -82,9 +82,11 @@ def test_mcp_rejects_unsafe_adapters_explicit(tmp_path: Path, compiler_id: str) 
     server = McpServer(registry=reg, trust_store=WorkspaceTrustStore(tmp_path / "trust.json"))
 
     resp = _mcp_call(server, "compile_code", {"source_text": "", "compiler_id": compiler_id})
-    assert resp["error"]["code"] == ERR_INVALID_PARAMS
-    assert "disabled in untrusted MCP contexts" in resp["error"]["message"]
-    assert "run via CLI or editor directly" in resp["error"]["message"]
+    assert resp["result"]["isError"] is True
+    sc = resp["result"]["structuredContent"]
+    assert sc["error_kind"] == "security_boundary"
+    assert "disabled in untrusted MCP contexts" in sc["error"]
+    assert "run via CLI or editor directly" in sc["error"]
 
 
 def test_mcp_list_compilers_exposes_safe_for_untrusted(tmp_path: Path) -> None:
@@ -117,8 +119,10 @@ def test_mcp_rejects_trusted_project_default_compiler(
         "compile_code",
         {"source_text": "x\n", "source_path": str(src), "compiler_id": "auto"},
     )
-    assert resp["error"]["code"] == ERR_INVALID_PARAMS
-    assert f"Adapter {default_compiler!r} is disabled" in resp["error"]["message"]
+    assert resp["result"]["isError"] is True
+    assert (
+        f"Adapter {default_compiler!r} is disabled" in resp["result"]["structuredContent"]["error"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -196,8 +200,10 @@ def test_mcp_rejects_unsafe_adapters_via_auto_and_all_tools(
         ),
     ):
         resp = _mcp_call(server, tool, args)
-        assert resp["error"]["code"] == ERR_INVALID_PARAMS, (tool, resp)
-        assert f"Adapter {expected_id!r} is disabled" in resp["error"]["message"]
+        assert resp["result"]["isError"] is True, (tool, resp)
+        assert (
+            f"Adapter {expected_id!r} is disabled" in resp["result"]["structuredContent"]["error"]
+        )
 
 
 def test_mcp_allows_safe_adapters(tmp_path: Path) -> None:

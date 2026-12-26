@@ -319,13 +319,11 @@ def test_mcp_rejects_disallowed_flags_through_every_tool(tmp_path: Path, bad: li
     srv = McpServer(registry=reg, trust_store=WorkspaceTrustStore(tmp_path / "trust.json"))
     for name, arguments in _tool_calls(bad):
         resp = _mcp_call(srv, name, arguments)
-        if "result" in resp:
-            # Only acceptable when no compiler at all is available for auto routing.
-            assert resp["result"]["isError"] is True, (name, resp)
-            assert "compiler_not_found" in json.dumps(resp["result"]), (name, resp)
-            continue
-        assert resp["error"]["code"] == -32602, (name, resp)
-        assert "Disallowed compiler flag" in resp["error"]["message"]
+        assert resp["result"]["isError"] is True, (name, resp)
+        sc = resp["result"]["structuredContent"]
+        assert "Disallowed compiler flag" in json.dumps(sc) or "compiler_not_found" in json.dumps(
+            sc
+        ), (name, resp)
 
 
 def test_mcp_rejects_flags_for_custom_compiler_without_opt_in(tmp_path: Path) -> None:
@@ -336,7 +334,8 @@ def test_mcp_rejects_flags_for_custom_compiler_without_opt_in(tmp_path: Path) ->
     resp = _mcp_call(
         srv, "compile_code", {"source_text": _SRC, "compiler_id": "mine", "extra_args": ["-O2"]}
     )
-    assert resp["error"]["code"] == -32602
+    assert resp["result"]["isError"] is True
+    assert resp["result"]["structuredContent"]["error_kind"] == "flag_policy"
     # Without extra args the (missing) compiler is simply attempted.
     ok = _mcp_call(srv, "compile_code", {"source_text": _SRC, "compiler_id": "mine"})
     assert "result" in ok
@@ -357,8 +356,8 @@ def test_mcp_source_path_must_stay_inside_workspace_root(tmp_path: Path) -> None
             "compile_code",
             {"source_text": "x = 1\n", "compiler_id": "python-dis", "source_path": outside},
         )
-        assert resp["error"]["code"] == -32602, outside
-        assert "workspace root" in resp["error"]["message"]
+        assert resp["result"]["isError"] is True, outside
+        assert "workspace root" in resp["result"]["structuredContent"]["error"]
 
     inside = _mcp_call(
         srv,

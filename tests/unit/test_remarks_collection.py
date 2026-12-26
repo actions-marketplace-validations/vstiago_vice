@@ -358,8 +358,8 @@ def test_mcp_rejects_user_supplied_record_output_paths(tmp_path: Path, bad_args:
         srv,
         {"source_text": "int f(void){return 1;}\n", "compiler_id": "clang", "extra_args": bad_args},
     )
-    assert "error" in resp
-    assert resp["error"]["code"] == -32602
+    assert resp["result"]["isError"] is True
+    assert resp["result"]["structuredContent"]["error_kind"] == "flag_policy"
     assert not (tmp_path / "path").exists()
 
 

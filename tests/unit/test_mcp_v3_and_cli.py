@@ -33,7 +33,7 @@ def test_mcp_lists_inspect_binary_and_enforces_workspace_confinement(tmp_path: P
     assert "inspect_binary" in names
     assert "profile_hotspots" in names
     assert "binary_size" in names
-    assert len(names) == 9
+    assert len(names) == 11
 
     # Path escape outside workspace_root MUST be rejected.
     escaped = _mcp_call(
@@ -42,8 +42,8 @@ def test_mcp_lists_inspect_binary_and_enforces_workspace_confinement(tmp_path: P
         {"name": "inspect_binary", "arguments": {"path": "../outside.o"}},
         req_id=2,
     )
-    assert "error" in escaped
-    assert "outside" in escaped["error"]["message"].lower()
+    assert escaped["result"]["isError"] is True
+    assert "outside" in escaped["result"]["structuredContent"]["error"].lower()
 
     # Unsafe symbol name MUST be rejected.
     dummy_bin = tmp_path / "dummy.o"
@@ -83,8 +83,8 @@ def test_mcp_rejects_dangerous_cuda_and_mlir_flags(
             },
         },
     )
-    assert "error" in resp
-    assert "disallowed" in resp["error"]["message"].lower()
+    assert resp["result"]["isError"] is True
+    assert "disallowed" in resp["result"]["structuredContent"]["error"].lower()
 
 
 def test_cli_diff_git_ref(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
