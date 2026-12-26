@@ -1,4 +1,6 @@
-"""Zero-dependency offline opcode reference (x86-64, ARM64, Python, JVM, WebAssembly).
+"""Zero-dependency offline opcode reference (326 opcodes across 9 ISAs).
+
+Covers x86-64, ARM64, RISC-V, CUDA PTX, AMDGPU, SPIR-V, Python, JVM, and WebAssembly.
 
 Static ISA reference tables live in ``vice_core/data/opcodes.json`` and are
 loaded lazily on the first :func:`explain_opcode` call via ``importlib.resources``

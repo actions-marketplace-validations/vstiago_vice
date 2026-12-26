@@ -1,6 +1,6 @@
 # `vice` Architecture & Design Decisions (ADRs)
 
-> Why `vice` is built the way it is—documenting the core architectural trade-offs, security boundaries, cross-platform constraints, and lessons learned from v0.0 through v0.3.
+> Why `vice` is built the way it is—documenting the core architectural trade-offs, security boundaries, cross-platform constraints, and lessons learned from v0.0 through v0.8.
 
 ---
 
@@ -36,7 +36,7 @@ flowchart LR
         Parsers --> Data
     end
 
-    RpcClient <== "Binary UTF-8 NDJSON\nJSON-RPC 2.0 over stdio" ==> Transport
+    RpcClient <==>|"Binary UTF-8 NDJSON<br/>JSON-RPC 2.0 over stdio"| Transport
 ```
 
 ---
@@ -95,7 +95,7 @@ flowchart LR
   4. **Sandboxed in-process backends:**
      - `python-dis` and `python-ast` call `compile()` / `ast.parse()` only—never `exec()`/`eval()`—and guard against deeply nested AST `RecursionError`/`MemoryError` DoS.
      - `sqlite` executes exclusively against an ephemeral `:memory:` DB, running `EXPLAIN` / `EXPLAIN QUERY PLAN` without executing DML/queries, and blocks `ATTACH`/`DETACH`/`PRAGMA`/`VACUUM`.
-  5. **MCP flag allowlisting:** `vice mcp` checks `extra_args` against a declarative per-adapter `FlagPolicy` allowlist (`flag_policy.py`, default = reject, normalized `--x`/`-x` and MSVC `/X`/`-X` spellings) for the adapter that actually runs; custom compilers need a user-owned `mcp_allowed_args` opt-in; `source_path` is confined to `--workspace-root`; it also validates `mcpu` and `remarks_pattern`, and forbids silent string-to-bool coercion (`"false"` → `True`).
+  5. **MCP flag allowlisting & adapter isolation:** `vice mcp` (v3, 11 tools, compact JSON, `isError: true` hints) restricts untrusted MCP calls to 24 safe built-in adapters (excluding `preprocess`, `haskell`, `haskell-core`, `nim`), checks `extra_args` against a declarative per-adapter `FlagPolicy` allowlist (`flag_policy.py`, default = reject, normalized `--x`/`-x` and MSVC `/X`/`-X` spellings) for the adapter that actually runs; custom compilers need a user-owned `mcp_allowed_args` opt-in; `source_path`, `inspect_binary`, `profile_hotspots`, and `binary_size` paths are confined to `--workspace-root` (symlink refusal for profile, size, and sibling `.pdb` files); it also validates `mcpu` and `remarks_pattern`, and forbids silent string-to-bool coercion (`"false"` → `True`).
 
 ---
 
@@ -128,7 +128,7 @@ flowchart LR
 - **Status:** Accepted
 - **Context:** Profiling v0.2.0 revealed two startup/compile latency traps: (1) `CompilerRegistry.resolve("auto")` probed every native compiler (including Windows `vswhere.exe` and `javac -dumpmachine`) before checking whether the compiler even supported the current file's language; (2) importing `opcodes.py` eagerly constructed ~1,300 lines of Python dicts on every CLI/RPC invocation even when `explain_opcode()` was never called.
 - **Decision:**
-  - `CompilerRegistry.resolve("auto")` filters adapters by inferred source language **first**, only calling `detect()` on matching candidates.
+  - `CompilerRegistry` registers built-in adapters lazily via `_BUILTIN_ADAPTER_SPECS` (importing modules only on demand) and `resolve("auto")` filters by inferred source language **first**, only calling `detect()` on matching candidates.
   - `process_utils.py` caches compiler version/target probes in a thread-safe process-wide map keyed by `(executable, mtime_ns)` and skips `-dumpmachine` on non-GCC/Clang tools like `javac`.
   - Static ISA reference tables live in packaged `src/vice_core/data/opcodes.json` (**326 instructions across 9 ISAs**: x86-64, ARM64, RISC-V, CUDA PTX, AMDGPU, SPIR-V, Python, JVM, and WebAssembly) and load lazily on the first `explain_opcode()` call via `importlib.resources`.
 
