@@ -2,6 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 
 const { ViceRpcClient } = require("../dist/rpcClient");
@@ -308,7 +309,7 @@ test("ViceRpcClient applies exponential crash backoff and resets on response", a
     await assert.rejects(() => client.request("ping"), /backing off/);
 
     // After backoff expires, a successful response resets consecutive crash count.
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, client.getBackoffRemainingMs() + 100));
     const pong = await client.request("ping");
     assert.deepEqual(pong, { pong: true });
     assert.equal(client.getConsecutiveCrashes(), 0);
@@ -318,6 +319,33 @@ test("ViceRpcClient applies exponential crash backoff and resets on response", a
   }
 });
 
+test("ViceRpcClient handles notify after worker exit/stdin close and fast-fails spawn shutdown", async () => {
+  const client = new ViceRpcClient({
+    command: process.execPath,
+    args: [FAKE_SERVER_SCRIPT],
+    requestTimeoutMs: 5000,
+  });
+  try {
+    await client.request("ping");
+    await assert.rejects(() => client.request("crash_now", { message: "bye" }), /bye/);
+    // Must not throw or trigger an unhandled 'error' (EPIPE) event on stdin.
+    assert.equal(client.notify("cancel", { pane_id: "p1" }), false);
+  } finally {
+    await client.shutdown();
+  }
+
+  // Spawn error shutdown must return immediately rather than waiting 1500ms.
+  const bad = new ViceRpcClient({
+    command: "nonexistent-vice-binary-xyz-999",
+    args: [],
+    requestTimeoutMs: 2000,
+  });
+  const t0 = Date.now();
+  await assert.rejects(() => bad.request("ping"), /spawn error/);
+  await bad.shutdown();
+  assert.ok(Date.now() - t0 < 1000, "spawn-failed shutdown should not wait 1500ms");
+});
+
 test("ViceRpcClient sends cancel notification on request timeout", async () => {
   const client = new ViceRpcClient({
     command: process.execPath,
@@ -325,6 +353,8 @@ test("ViceRpcClient sends cancel notification on request timeout", async () => {
     requestTimeoutMs: 5000,
   });
   try {
+    // Warm up worker spawn so the 50ms timeout measures RPC latency, not Node startup.
+    await client.request("ping");
     await assert.rejects(() => client.request("slow", { delayMs: 400 }, 50), /RPC timeout/);
     const { notifications } = await client.request("get_notifications");
     assert.ok(notifications.some((n) => n.method === "cancel" && typeof n.params.request_id === "number"));
@@ -413,49 +443,70 @@ test("bidirectional line mapping handles primary files, headers, and unmapped li
   assert.equal(mapAsmLineToSourceLine(result, 0), null);
 });
 
-test("LANGUAGE_ID_MAP and extension fallbacks cover all vice-core adapter languages", () => {
-  const { LANGUAGE_ID_MAP } = require("../dist/protocol");
+function parseRegistryDict(src, name) {
+  const re = new RegExp(`${name}\\s*:\\s*dict\\[str,\\s*str\\]\\s*=\\s*\\{([\\s\\S]*?)\\n\\}`);
+  const match = re.exec(src);
+  assert.ok(match, `failed to locate ${name} in registry.py`);
+  const map = new Map();
+  const entryRe = /"([^"]+)"\s*:\s*"([^"]+)"/g;
+  let m;
+  while ((m = entryRe.exec(match[1])) !== null) {
+    map.set(m[1], m[2]);
+  }
+  assert.ok(map.size > 0, `parsed empty ${name} from registry.py`);
+  return map;
+}
 
-  const expectedPairs = [
-    ["c", "c"],
-    ["cpp", "cpp"],
-    ["objective-c", "c"],
-    ["objective-cpp", "cpp"],
-    ["cuda-cpp", "cuda"],
-    ["hip", "hip"],
-    ["glsl", "glsl"],
-    ["hlsl", "hlsl"],
-    ["wgsl", "spirv"],
-    ["spirv", "spirv"],
-    ["opencl", "opencl"],
-    ["mlir", "mlir"],
-    ["llvm", "llvm-ir"],
-    ["wat", "wasm"],
-    ["rust", "rust"],
-    ["go", "go"],
-    ["zig", "zig"],
-    ["swift", "swift"],
-    ["ocaml", "ocaml"],
-    ["haskell", "haskell"],
-    ["nim", "nim"],
-    ["odin", "odin"],
-    ["python", "python"],
-    ["java", "java"],
-    ["javascript", "javascript"],
-    ["typescript", "javascript"],
-    ["lua", "lua"],
-    ["sql", "sql"],
-  ];
-  for (const [langId, expected] of expectedPairs) {
-    assert.equal(LANGUAGE_ID_MAP[langId], expected, `LANGUAGE_ID_MAP[${langId}]`);
+test("LANGUAGE_ID_MAP and EXTENSION_TO_FILETYPE match vice-core registry.py", () => {
+  const { LANGUAGE_ID_MAP, EXTENSION_TO_FILETYPE } = require("../dist/protocol");
+  const registrySrc = fs.readFileSync(
+    path.join(__dirname, "..", "..", "..", "src", "vice_core", "registry.py"),
+    "utf8",
+  );
+  const filetypeToLang = parseRegistryDict(registrySrc, "_FILETYPE_TO_LANG");
+  const extToLang = parseRegistryDict(registrySrc, "_EXT_TO_LANG");
+  const validLangs = new Set(filetypeToLang.values());
+
+  for (const [langId, target] of Object.entries(LANGUAGE_ID_MAP)) {
+    assert.ok(
+      validLangs.has(target),
+      `LANGUAGE_ID_MAP[${langId}]='${target}' is not in registry.py _FILETYPE_TO_LANG values`,
+    );
+  }
+  for (const [ext, target] of Object.entries(EXTENSION_TO_FILETYPE)) {
+    assert.ok(
+      validLangs.has(target),
+      `EXTENSION_TO_FILETYPE[${ext}]='${target}' is not in registry.py _FILETYPE_TO_LANG values`,
+    );
+    if (extToLang.has(ext)) {
+      assert.equal(
+        target,
+        extToLang.get(ext),
+        `EXTENSION_TO_FILETYPE[${ext}] mismatch vs registry.py _EXT_TO_LANG`,
+      );
+    }
+  }
+
+  for (const unsupported of [
+    "wgsl",
+    "spirv",
+    "llvm",
+    "llvm-ir",
+    "wat",
+    "wast",
+    "typescript",
+    "typescriptreact",
+    "javascriptreact",
+  ]) {
+    assert.equal(LANGUAGE_ID_MAP[unsupported], undefined, `must not map ${unsupported}`);
+  }
+  for (const unsupportedExt of [".wgsl", ".spv", ".ll", ".wat", ".wast", ".ts", ".tsx", ".jsx"]) {
+    assert.equal(EXTENSION_TO_FILETYPE[unsupportedExt], undefined, `must not map ${unsupportedExt}`);
   }
 
   assert.equal(mapLanguageIdToFiletype("plaintext", "kernel.hip"), "hip");
-  assert.equal(mapLanguageIdToFiletype("plaintext", "shader.wgsl"), "spirv");
-  assert.equal(mapLanguageIdToFiletype("plaintext", "mod.ll"), "llvm-ir");
-  assert.equal(mapLanguageIdToFiletype("plaintext", "mod.wat"), "wasm");
   assert.equal(mapLanguageIdToFiletype("plaintext", "app.odin"), "odin");
   assert.equal(mapLanguageIdToFiletype("plaintext", "app.nim"), "nim");
   assert.equal(mapLanguageIdToFiletype("plaintext", "script.lua"), "lua");
-  assert.equal(mapLanguageIdToFiletype("plaintext", "app.ts"), "javascript");
+  assert.equal(mapLanguageIdToFiletype("plaintext", "app.js"), "javascript");
 });
