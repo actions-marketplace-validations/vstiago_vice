@@ -1264,13 +1264,15 @@ let s:src = bufnr('%')
 function! s:virt() abort
   let l:out = {}
   if has('nvim')
-    for l:m in nvim_buf_get_extmarks(s:src, nvim_create_namespace('vice_remarks'), 0, -1, {'details': v:true})
-      let l:d = l:m[3]
-      if has_key(l:d, 'virt_text')
-        let l:out[string(l:m[1] + 1)] = {'hl': l:d.virt_text[0][1], 'text': l:d.virt_text[0][0], 'sign': 0}
-      elseif has_key(l:d, 'sign_text')
-        let l:out[string(l:m[1] + 1)] = {'hl': l:d.sign_hl_group, 'text': trim(l:d.sign_text), 'sign': 1}
-      endif
+    for l:nsname in ['vice_remarks', 'vice_remarks_signs']
+      for l:m in nvim_buf_get_extmarks(s:src, nvim_create_namespace(l:nsname), 0, -1, {'details': v:true})
+        let l:d = l:m[3]
+        if has_key(l:d, 'virt_text')
+          let l:out[string(l:m[1] + 1)] = {'hl': l:d.virt_text[0][1], 'text': l:d.virt_text[0][0], 'sign': 0}
+        elseif has_key(l:d, 'sign_text')
+          let l:out[string(l:m[1] + 1)] = {'hl': l:d.sign_hl_group, 'text': trim(l:d.sign_text), 'sign': 1}
+        endif
+      endfor
     endfor
   else
     for l:ln in range(1, len(getbufline(s:src, 1, '$')))
@@ -2714,6 +2716,9 @@ def test_headless_editor_17_4_3_completions_filetypes_and_palette(
     """Verify 17.4.3 command completions, scratch filetypes (incl. MLIR passes), and 16 distinct ctermbg."""
     prof_file = tmp_path / "sample_profile.csv"
     prof_file.write_text("file,line,samples\nmain.c,1,10\n", encoding="utf-8")
+    spaced_dir = tmp_path / "my dir"
+    spaced_dir.mkdir()
+    (spaced_dir / "opts.csv").write_text("file,line,samples\nmain.c,1,5\n", encoding="utf-8")
     mlir_file = tmp_path / "kernel.mlir"
     mlir_file.write_text(
         "module {\n  func.func @add(%a: i32, %b: i32) -> i32 {\n    return %a : i32\n  }\n}\n",
@@ -2737,6 +2742,7 @@ let s:res.passes_mlir = getcompletion('VicePasses --', 'cmdline')
 let s:res.pp_all = getcompletion('VicePreprocess ', 'cmdline')
 let s:res.prof_all = getcompletion('ViceProfile ', 'cmdline')
 let s:res.prof_o = getcompletion('ViceProfile o', 'cmdline')
+let s:res.prof_escaped = getcompletion('ViceProfile my\ dir/o', 'cmdline')
 let s:res.prof_second = getcompletion('ViceProfile sample_profile.csv ', 'cmdline')
 let s:res.open_mlir = getcompletion('ViceOpen mlir', 'cmdline')
 let s:res.open_disasm = getcompletion('ViceOpen disas', 'cmdline')
@@ -2831,6 +2837,7 @@ qa!
     assert "off" in res["prof_all"] and "clear" in res["prof_all"], res
     assert "sample_profile.csv" in res["prof_all"], res
     assert res["prof_o"] == ["off"], res
+    assert any("opts.csv" in item for item in res["prof_escaped"]), res
     assert res["prof_second"] == [], res
     assert "mlir" in res["open_mlir"] and "mlir-opt" in res["open_mlir"], res
     assert res["open_disasm"] == ["disasm"], res
@@ -2915,6 +2922,33 @@ let s:res.amd_v1 = vice#view#highlight_reg_under_cursor(s:amd_buf)
 call cursor(4, 13)
 let s:res.amd_vcc = vice#view#highlight_reg_under_cursor(s:amd_buf)
 
+" 2b. ARM64 with .zero directive and x86-64 with fld must NOT classify as RISC-V
+enew
+setlocal filetype=asm
+call setline(1, [
+      \ 'arm_fn:',
+      \ '  add w0, w0, #1',
+      \ '  str x0, [sp]',
+      \ '  .zero 4',
+      \ '  ret',
+      \ ])
+let s:arm_zero_buf = bufnr('%')
+call cursor(3, 7)
+let s:res.arm_zero_x0 = vice#view#highlight_reg_under_cursor(s:arm_zero_buf)
+
+enew
+setlocal filetype=asm
+call setline(1, [
+      \ 'x86_fld_fn:',
+      \ '  fld qword ptr [rax]',
+      \ '  add w0, w0, #1',
+      \ '  str x0, [sp]',
+      \ '  add x0, x0, zero',
+      \ ])
+let s:x86_fld_buf = bufnr('%')
+call cursor(4, 7)
+let s:res.x86_fld_x0 = vice#view#highlight_reg_under_cursor(s:x86_fld_buf)
+
 " 3. MLIR %a0 treated as SSA (not RISC-V register)
 enew
 setlocal filetype=mlir
@@ -2967,6 +3001,7 @@ function! s:eol_texts(bufnr, lnum) abort
   return l:out
 endfunction
 
+let s:res.has_eol_virt = has('nvim') || has('patch-9.0.0121')
 call vice#compat#set_metrics(s:src, {'5': 4})
 call vice#compat#set_source_heat(s:src, [{'line': 5, 'heat': 'hot', 'badge': '4 insns'}])
 call vice#compat#set_profile_eol(s:src, {'5': {'text': '62%', 'hl': 'ViceHeatHot', 'line_hl': 'ViceHeatHot', 'prop_type': 'ViceProfileHotProp'}})
@@ -2982,6 +3017,19 @@ let s:res.eol_layers_partial = sort(keys(vice#compat#get_eol_layers(s:src)))
 call vice#compat#clear_source_heat(s:src)
 call vice#compat#clear_remarks(s:src)
 let s:res.eol_after_all_clear = s:eol_texts(s:src, 5)
+
+" Remark signs must survive EOL layer re-renders (metrics set/clear) when virtual text is disabled
+let g:vice_remarks_virtual_text = 0
+call vice#compat#set_remarks(s:src, {'5': {'line': 5, 'kind': 'missed', 'label': '[missed] loop-vectorize'}})
+call vice#compat#set_metrics(s:src, {'5': 4})
+call vice#compat#clear_metrics(s:src)
+if has('nvim')
+  let s:res.remark_signs_survived = len(nvim_buf_get_extmarks(s:src, nvim_create_namespace('vice_remarks_signs'), 0, -1, {}))
+else
+  let s:res.remark_signs_survived = len(sign_getplaced(s:src, {'group': 'vice_remarks'})[0].signs)
+endif
+call vice#compat#clear_remarks(s:src)
+let g:vice_remarks_virtual_text = 1
 
 " 6. 2-mirror cursor sync (source -> A & B; mirror A -> source & B) & deterministic :ViceSourceHeat
 let s:pids = vice#core#compare(['gcc', '-O0', 'vs', 'gcc', '-O3'])
@@ -3044,18 +3092,25 @@ qa!
     assert res["rv_zero_x0"] == 2, res
     assert res["amd_v1"] == 2, res
     assert res["amd_vcc"] == 3, res
+    assert res["arm_zero_x0"] == 3, res
+    assert res["x86_fld_x0"] == 5, res
     assert res["mlir_ssa"] == 3, res
 
     assert res["folds"] == [">1", ">1", "=", ">1", "=", ">1", "=", ">1", "=", ">1"], res
 
     assert res["eol_layers_all"] == ["metrics", "profile", "remarks", "source_heat"], res
-    eol_all = res["eol_all"]
-    assert len(eol_all) == 4, res
-    joined_all = " ".join(eol_all.values())
-    assert "·" in joined_all, eol_all
     assert res["eol_layers_partial"] == ["remarks", "source_heat"], res
-    assert len(res["eol_after_partial_clear"]) == 2, res
+    if res["has_eol_virt"]:
+        eol_all = res["eol_all"]
+        assert len(eol_all) == 4, res
+        joined_all = " ".join(eol_all.values())
+        assert "·" in joined_all, eol_all
+        partial = res["eol_after_partial_clear"]
+        assert len(partial) == 2, res
+        heat_text = partial.get("source_heat") or partial.get("ViceSourceHeatProp", "")
+        assert heat_text.startswith("  ") and "·" not in heat_text, partial
     assert res["eol_after_all_clear"] == {}, res
+    assert res["remark_signs_survived"] == 1, res
 
     assert res["sync_from_src"] == [2, 6], res
     assert res["sync_from_p1"] == [5, 8], res
