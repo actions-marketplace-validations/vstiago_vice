@@ -1,6 +1,5 @@
 " autoload/vice/profile.vim — :ViceProfile overlay with heat badges & hotspot quickfix (#284)
 
-let s:nvim_profile_ns = has('nvim') ? nvim_create_namespace('vice_profile') : 0
 let s:vim_prop_types_ready = 0
 let s:state = {}
 
@@ -64,26 +63,17 @@ function! s:ensure_vim_props() abort
         \ ['ViceProfileHotProp', 'ViceHeatHot'],
         \ ]
     if empty(prop_type_get(l:pname))
-      call prop_type_add(l:pname, {'highlight': l:hl, 'combine': 1})
+      call prop_type_add(l:pname, {'highlight': l:hl, 'priority': 17, 'combine': 1})
     endif
   endfor
   let s:vim_prop_types_ready = 1
 endfunction
 
 function! s:clear_buf(bufnr) abort
-  if !bufexists(a:bufnr)
-    return
-  endif
-  if has('nvim')
-    call nvim_buf_clear_namespace(a:bufnr, s:nvim_profile_ns, 0, -1)
-  else
-    if exists('*prop_remove') && has('patch-9.0.0121')
-      for l:pname in ['ViceProfileCoolProp', 'ViceProfileWarmProp', 'ViceProfileHotProp']
-        silent! call prop_remove({'type': l:pname, 'bufnr': a:bufnr, 'all': 1})
-      endfor
-    endif
+  if !has('nvim') && bufexists(a:bufnr)
     silent! call sign_unplace('vice_profile', {'buffer': a:bufnr})
   endif
+  call vice#compat#clear_profile_eol(a:bufnr)
 endfunction
 
 function! s:clear_quickfix() abort
@@ -97,67 +87,52 @@ function! s:apply_buf_overlay(bufnr, entries, filter_by_file) abort
   if !bufexists(a:bufnr)
     return 0
   endif
-  call s:clear_buf(a:bufnr)
+  if !has('nvim')
+    silent! call sign_unplace('vice_profile', {'buffer': a:bufnr})
+  endif
   if empty(a:entries)
+    call vice#compat#clear_profile_eol(a:bufnr)
     return 0
   endif
   let l:max_line = len(getbufline(a:bufnr, 1, '$'))
   let l:applied = 0
-  if has('nvim')
-    for l:item in a:entries
-      if a:filter_by_file && !s:item_matches_buf(l:item, a:bufnr)
-        continue
-      endif
-      let l:lnum = get(l:item, 'line', 0)
-      if type(l:lnum) != v:t_number || l:lnum < 1 || l:lnum > l:max_line
-        continue
-      endif
-      let l:hl = s:heat_hl_group(get(l:item, 'heat', 'cool'))
-      let l:badge = ' ' . get(l:item, 'badge', '')
-      call nvim_buf_set_extmark(a:bufnr, s:nvim_profile_ns, l:lnum - 1, 0, {
-            \ 'line_hl_group': l:hl,
-            \ 'virt_text': [[l:badge, l:hl]],
-            \ 'virt_text_pos': 'eol',
-            \ 'priority': 25,
-            \ })
-      let l:applied += 1
-    endfor
-  else
+  let l:eol_entries = {}
+  let l:signs = []
+  let l:use_props = !has('nvim') && has('patch-9.0.0121') && exists('*prop_add')
+  if !has('nvim')
     call vice#compat#ensure_signs_defined()
-    let l:use_props = has('patch-9.0.0121') && exists('*prop_add')
     if l:use_props
       call s:ensure_vim_props()
     endif
-    let l:signs = []
-    for l:item in a:entries
-      if a:filter_by_file && !s:item_matches_buf(l:item, a:bufnr)
-        continue
-      endif
-      let l:lnum = get(l:item, 'line', 0)
-      if type(l:lnum) != v:t_number || l:lnum < 1 || l:lnum > l:max_line
-        continue
-      endif
-      let l:heat = get(l:item, 'heat', 'cool')
+  endif
+  for l:item in a:entries
+    if a:filter_by_file && !s:item_matches_buf(l:item, a:bufnr)
+      continue
+    endif
+    let l:lnum = get(l:item, 'line', 0)
+    if type(l:lnum) != v:t_number || l:lnum < 1 || l:lnum > l:max_line
+      continue
+    endif
+    let l:heat = get(l:item, 'heat', 'cool')
+    let l:hl = s:heat_hl_group(l:heat)
+    let l:eol_entries[string(l:lnum)] = {
+          \ 'text': get(l:item, 'badge', ''),
+          \ 'hl': l:hl,
+          \ 'line_hl': l:hl,
+          \ 'prop_type': s:prop_type_name(l:heat),
+          \ }
+    if !has('nvim')
       let l:sname = l:heat ==# 'hot' ? 'ViceHeatHotSign' : (l:heat ==# 'warm' ? 'ViceHeatWarmSign' : 'ViceHeatCoolSign')
       if !empty(sign_getdefined(l:sname))
         call add(l:signs, {'id': 0, 'group': 'vice_profile', 'name': l:sname, 'buffer': a:bufnr, 'lnum': l:lnum, 'priority': 25})
       endif
-      if l:use_props
-        let l:pname = s:prop_type_name(l:heat)
-        let l:badge = ' ' . get(l:item, 'badge', '')
-        call prop_add(l:lnum, 0, {
-              \ 'type': l:pname,
-              \ 'bufnr': a:bufnr,
-              \ 'text': l:badge,
-              \ 'text_align': 'after',
-              \ })
-      endif
-      let l:applied += 1
-    endfor
-    if !empty(l:signs)
-      call sign_placelist(l:signs)
     endif
+    let l:applied += 1
+  endfor
+  if !has('nvim') && !empty(l:signs)
+    call sign_placelist(l:signs)
   endif
+  call vice#compat#set_profile_eol(a:bufnr, l:eol_entries)
   return l:applied
 endfunction
 
