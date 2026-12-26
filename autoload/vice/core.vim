@@ -39,7 +39,57 @@ function! vice#core#get_pane_for_buf(bufnr) abort
   return get(l:sess.mirrors, l:ref.pane_id, {})
 endfunction
 
-function! s:create_scratch_pane(src_winid, compiler_id, extra_args) abort
+function! vice#core#scratch_filetype(compiler_id, ...) abort
+  let l:cid = tolower(trim(a:compiler_id))
+  let l:src_buf = a:0 > 0 ? a:1 : -1
+  let l:src_ft = l:src_buf > 0 && bufexists(l:src_buf) ? tolower(getbufvar(l:src_buf, '&filetype', '')) : ''
+  let l:src_ext = l:src_buf > 0 && bufexists(l:src_buf) ? tolower(fnamemodify(bufname(l:src_buf), ':e')) : ''
+
+  if l:cid ==# 'llvm-ir' || l:cid ==# 'ir' || l:cid ==# 'clang-ir' || l:cid =~# '[-_]ir$'
+    return 'llvm'
+  elseif l:cid ==# 'llvm-mca' || l:cid ==# 'mca' || l:cid =~# '[-_]mca$'
+    return 'text'
+  elseif l:cid ==# 'wasm' || l:cid ==# 'wat'
+    return 'wat'
+  elseif l:cid ==# 'mlir' || l:cid ==# 'mlir-opt'
+    return 'mlir'
+  elseif l:cid ==# 'python-dis' || l:cid ==# 'python-ast' || l:cid ==# 'python' || l:cid ==# 'py' || l:cid ==# 'dis' || l:cid ==# 'ast'
+    return 'python'
+  elseif l:cid ==# 'sqlite' || l:cid ==# 'sql' || l:cid ==# 'vdbe'
+    return 'sql'
+  elseif l:cid ==# 'java' || l:cid ==# 'javac' || l:cid ==# 'javap' || l:cid ==# 'jvm'
+    return 'java'
+  elseif l:cid ==# 'node-v8' || l:cid ==# 'js' || l:cid ==# 'v8' || l:cid ==# 'ignition'
+    return 'javascript'
+  elseif l:cid ==# 'luajit' || l:cid ==# 'lua'
+    return 'lua'
+  elseif l:cid ==# 'haskell-core' || l:cid ==# 'ghc-core' || l:cid ==# 'haskell-simpl'
+    return 'haskell'
+  elseif l:cid ==# 'preprocess' || l:cid ==# 'pp' || l:cid ==# 'cpp-e'
+    if l:src_ft ==# 'c' || (empty(l:src_ft) && l:src_ext ==# 'c')
+      return 'c'
+    endif
+    return 'cpp'
+  elseif empty(l:cid) || l:cid ==# 'auto'
+    if l:src_ft ==# 'mlir' || l:src_ext ==# 'mlir'
+      return 'mlir'
+    elseif l:src_ft ==# 'python' || l:src_ext ==# 'py' || l:src_ext ==# 'pyi'
+      return 'python'
+    elseif l:src_ft ==# 'sql' || l:src_ext ==# 'sql'
+      return 'sql'
+    elseif l:src_ft ==# 'java' || l:src_ext ==# 'java'
+      return 'java'
+    elseif l:src_ft ==# 'javascript' || l:src_ext ==# 'js' || l:src_ext ==# 'mjs' || l:src_ext ==# 'cjs'
+      return 'javascript'
+    elseif l:src_ft ==# 'lua' || l:src_ext ==# 'lua'
+      return 'lua'
+    endif
+  endif
+  return 'asm'
+endfunction
+
+function! s:create_scratch_pane(src_winid, compiler_id, extra_args, ...) abort
+  let l:src_bufnr = a:0 > 0 ? a:1 : winbufnr(a:src_winid)
   let s:pane_seq += 1
   let l:pane_id = 'pane_' . s:pane_seq
 
@@ -63,17 +113,7 @@ function! s:create_scratch_pane(src_winid, compiler_id, extra_args) abort
   setlocal nomodifiable
   setlocal nomodeline
   setlocal tabstop=8
-  if a:compiler_id =~? 'ir$' || a:compiler_id ==? 'llvm-ir'
-    setlocal filetype=llvm
-  elseif a:compiler_id =~? 'mca$'
-    setlocal filetype=text
-  elseif a:compiler_id ==? 'wasm' || a:compiler_id ==? 'wat'
-    setlocal filetype=wat
-  elseif a:compiler_id ==? 'preprocess' || a:compiler_id ==? 'pp' || a:compiler_id ==? 'cpp-e'
-    setlocal filetype=cpp
-  else
-    setlocal filetype=asm
-  endif
+  let &l:filetype = vice#core#scratch_filetype(a:compiler_id, l:src_bufnr)
 
   let l:label = empty(a:compiler_id) ? 'auto' : a:compiler_id
   let l:buf_name = 'vice://' . l:label . '/' . l:pane_id
@@ -129,7 +169,7 @@ function! vice#core#open(compiler_id, extra_args) abort
   let l:comp = empty(a:compiler_id) ? get(g:, 'vice_default_compiler', 'auto') : a:compiler_id
   let l:args = type(a:extra_args) == v:t_list ? copy(a:extra_args) : split(a:extra_args)
 
-  let l:created = s:create_scratch_pane(l:src_winid, l:comp, l:args)
+  let l:created = s:create_scratch_pane(l:src_winid, l:comp, l:args, l:cur_buf)
   let l:pane = {
         \ 'pane_id': l:created.pane_id,
         \ 'src_bufnr': l:cur_buf,

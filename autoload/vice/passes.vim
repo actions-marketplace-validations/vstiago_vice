@@ -6,6 +6,7 @@ let s:state = {
       \ 'ir_bufnr': -1,
       \ 'ir_winid': -1,
       \ 'src_winid': -1,
+      \ 'src_bufnr': -1,
       \ 'passes': [],
       \ 'selected_idx': -1,
       \ 'total_raw': 0,
@@ -57,16 +58,33 @@ function! s:format_list_line(pass) abort
   return l:idx . ' [' . l:delta . '] ' . get(a:pass, 'name', '') . l:suffix
 endfunction
 
+function! s:passes_ir_filetype(src_bufnr) abort
+  if a:src_bufnr <= 0 || !bufexists(a:src_bufnr)
+    return 'llvm'
+  endif
+  let l:ft = tolower(getbufvar(a:src_bufnr, '&filetype', ''))
+  let l:ext = tolower(fnamemodify(bufname(a:src_bufnr), ':e'))
+  return (l:ft ==# 'mlir' || l:ext ==# 'mlir') ? 'mlir' : 'llvm'
+endfunction
+
 function! s:ensure_explorer_windows(src_winid) abort
+  let l:ir_ft = s:passes_ir_filetype(s:state.src_bufnr)
   let l:have_list = s:state.list_bufnr > 0 && bufexists(s:state.list_bufnr) && bufwinid(s:state.list_bufnr) != -1
   let l:have_ir = s:state.ir_bufnr > 0 && bufexists(s:state.ir_bufnr) && bufwinid(s:state.ir_bufnr) != -1
   if l:have_list && l:have_ir
     let s:state.list_winid = bufwinid(s:state.list_bufnr)
     let s:state.ir_winid = bufwinid(s:state.ir_bufnr)
+    if getbufvar(s:state.ir_bufnr, '&filetype', '') !=# l:ir_ft
+      call setbufvar(s:state.ir_bufnr, '&filetype', l:ir_ft)
+    endif
     return
   endif
 
+  let l:saved_src_buf = s:state.src_bufnr
+  let l:saved_src_win = s:state.src_winid
   call vice#passes#close()
+  let s:state.src_bufnr = l:saved_src_buf
+  let s:state.src_winid = l:saved_src_win
 
   let l:saved_splitright = &splitright
   let &splitright = 1
@@ -78,7 +96,7 @@ function! s:ensure_explorer_windows(src_winid) abort
     let s:state.ir_bufnr = bufnr('%')
     let s:state.ir_winid = win_getid()
     setlocal buftype=nofile bufhidden=wipe noswapfile nobuflisted nowrap nomodifiable nomodeline
-    setlocal filetype=llvm
+    let &l:filetype = l:ir_ft
     silent! file vice://passes/ir
     let b:vice_passes_status = 'loading...'
     let &l:statusline = ' [vice passes: %{get(b:, "vice_passes_status", "")}]%=%l/%L '
@@ -205,6 +223,7 @@ function! vice#passes#close() abort
     if s:state.src_winid > 0 && win_id2win(s:state.src_winid) > 0
       call win_gotoid(s:state.src_winid)
     endif
+    let s:state.src_bufnr = -1
   finally
     let s:closing = 0
   endtry
@@ -279,6 +298,7 @@ function! vice#passes#open(bang, extra_args) abort
   let l:sess = vice#core#get_session(l:cur_buf)
   let l:src_buf = empty(l:sess) ? l:cur_buf : l:sess.src_bufnr
   let l:src_win = bufwinid(l:src_buf)
+  let s:state.src_bufnr = l:src_buf
   let s:state.src_winid = l:src_win != -1 ? l:src_win : win_getid()
 
   call vice#compat#define_default_highlights()

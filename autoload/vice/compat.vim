@@ -12,18 +12,33 @@ let s:nvim_jumps_ns = has('nvim') ? nvim_create_namespace('vice_jumps') : 0
 let s:nvim_heatmap_ns = has('nvim') ? nvim_create_namespace('vice_heatmap') : 0
 let s:nvim_inlined_ns = has('nvim') ? nvim_create_namespace('vice_inlined') : 0
 let s:nvim_remarks_ns = has('nvim') ? nvim_create_namespace('vice_remarks') : 0
+let s:nvim_remarks_signs_ns = has('nvim') ? nvim_create_namespace('vice_remarks_signs') : 0
 let s:nvim_source_heat_ns = has('nvim') ? nvim_create_namespace('vice_source_heat') : 0
+let s:nvim_profile_ns = has('nvim') ? nvim_create_namespace('vice_profile') : 0
 let s:nvim_debug_pc_ns = has('nvim') ? nvim_create_namespace('vice_debug_pc') : 0
 let s:vim_reg_matches = {}
 let s:signs_defined = 0
-let s:metric_prop_defined = 0
 let s:jump_prop_defined = 0
 let s:heat_prop_defined = 0
 let s:inlined_prop_defined = 0
 let s:remark_props_defined = 0
-let s:source_heat_prop_defined = 0
 let s:remark_hl = {'missed': 'ViceRemarkMissed', 'passed': 'ViceRemarkPassed', 'analysis': 'ViceRemarkAnalysis'}
 let s:remark_sign_text = {'missed': 'R!', 'passed': 'R+', 'analysis': 'R?'}
+let s:eol_layer_order = ['metrics', 'source_heat', 'profile', 'remarks']
+let s:eol_layer_priority = {'metrics': 20, 'source_heat': 18, 'profile': 17, 'remarks': 16}
+let s:eol_layer_ns = {
+      \ 'metrics': s:nvim_metrics_ns,
+      \ 'source_heat': s:nvim_source_heat_ns,
+      \ 'profile': s:nvim_profile_ns,
+      \ 'remarks': s:nvim_remarks_ns,
+      \ }
+let s:eol_layer_prop_types = {
+      \ 'metrics': ['ViceMetricProp'],
+      \ 'source_heat': ['ViceSourceHeatProp'],
+      \ 'profile': ['ViceProfileCoolProp', 'ViceProfileWarmProp', 'ViceProfileHotProp'],
+      \ 'remarks': ['ViceRemarkMissedProp', 'ViceRemarkPassedProp', 'ViceRemarkAnalysisProp'],
+      \ }
+let s:eol_layers = {}
 
 let s:applied_hl_defs = {}
 
@@ -147,17 +162,17 @@ function! vice#compat#define_default_highlights(...) abort
           \ ['ViceLine3',  'ctermbg=225 guibg=#f5e6ff'],
           \ ['ViceLine4',  'ctermbg=230 guibg=#fff8e1'],
           \ ['ViceLine5',  'ctermbg=224 guibg=#ffe8ec'],
-          \ ['ViceLine6',  'ctermbg=195 guibg=#e0f7fa'],
+          \ ['ViceLine6',  'ctermbg=159 guibg=#e0f7fa'],
           \ ['ViceLine7',  'ctermbg=229 guibg=#f9fbe7'],
-          \ ['ViceLine8',  'ctermbg=225 guibg=#fce4ec'],
-          \ ['ViceLine9',  'ctermbg=194 guibg=#e8f5e9'],
+          \ ['ViceLine8',  'ctermbg=218 guibg=#fce4ec'],
+          \ ['ViceLine9',  'ctermbg=157 guibg=#e8f5e9'],
           \ ['ViceLine10', 'ctermbg=189 guibg=#ede7f6'],
           \ ['ViceLine11', 'ctermbg=223 guibg=#fff3e0'],
-          \ ['ViceLine12', 'ctermbg=195 guibg=#e1f5fe'],
+          \ ['ViceLine12', 'ctermbg=153 guibg=#e1f5fe'],
           \ ['ViceLine13', 'ctermbg=254 guibg=#eeeeee'],
-          \ ['ViceLine14', 'ctermbg=224 guibg=#fbe9e7'],
-          \ ['ViceLine15', 'ctermbg=194 guibg=#e0f2f1'],
-          \ ['ViceLine16', 'ctermbg=225 guibg=#f3e5f5'],
+          \ ['ViceLine14', 'ctermbg=217 guibg=#fbe9e7'],
+          \ ['ViceLine15', 'ctermbg=158 guibg=#e0f2f1'],
+          \ ['ViceLine16', 'ctermbg=219 guibg=#f3e5f5'],
           \ ['ViceStale',  'ctermfg=244 guifg=#8a8a8a'],
           \ ['ViceRegHighlight', 'ctermbg=229 guibg=#fff3b0 cterm=underline gui=underline'],
           \ ['ViceHeatCool', 'ctermbg=194 guibg=#e8f5e9'],
@@ -176,16 +191,16 @@ function! vice#compat#define_default_highlights(...) abort
           \ ['ViceLine4',  'ctermbg=58  guibg=#332b18'],
           \ ['ViceLine5',  'ctermbg=52  guibg=#381d22'],
           \ ['ViceLine6',  'ctermbg=23  guibg=#173036'],
-          \ ['ViceLine7',  'ctermbg=58  guibg=#292e1a'],
-          \ ['ViceLine8',  'ctermbg=53  guibg=#361c2e'],
-          \ ['ViceLine9',  'ctermbg=22  guibg=#1b3326'],
-          \ ['ViceLine10', 'ctermbg=17  guibg=#211f3b'],
+          \ ['ViceLine7',  'ctermbg=235 guibg=#292e1a'],
+          \ ['ViceLine8',  'ctermbg=89  guibg=#361c2e'],
+          \ ['ViceLine9',  'ctermbg=29  guibg=#1b3326'],
+          \ ['ViceLine10', 'ctermbg=54  guibg=#211f3b'],
           \ ['ViceLine11', 'ctermbg=94  guibg=#382616'],
-          \ ['ViceLine12', 'ctermbg=23  guibg=#182b3a'],
+          \ ['ViceLine12', 'ctermbg=18  guibg=#182b3a'],
           \ ['ViceLine13', 'ctermbg=236 guibg=#2a2a2e'],
-          \ ['ViceLine14', 'ctermbg=52  guibg=#36201c'],
-          \ ['ViceLine15', 'ctermbg=23  guibg=#17332f'],
-          \ ['ViceLine16', 'ctermbg=53  guibg=#2e1e36'],
+          \ ['ViceLine14', 'ctermbg=88  guibg=#36201c'],
+          \ ['ViceLine15', 'ctermbg=237 guibg=#17332f'],
+          \ ['ViceLine16', 'ctermbg=95  guibg=#2e1e36'],
           \ ['ViceStale',  'ctermfg=242 guifg=#6e7681'],
           \ ['ViceRegHighlight', 'ctermbg=60 guibg=#3a3f58 cterm=underline gui=underline'],
           \ ['ViceHeatCool', 'ctermbg=22  guibg=#172b1f'],
@@ -451,8 +466,95 @@ function! vice#compat#apply_diff_cues_inner(bufnr, cues) abort
 endfunction
 
 let s:hover_winid = -1
+let s:hover_origin_buf = -1
+let s:hover_origin_line = -1
+
+function! vice#compat#compute_hover_layout(lines, columns, lines_total, cur_row, cur_col) abort
+  let l:cols = max([4, a:columns])
+  let l:rows = max([4, a:lines_total])
+  let l:max_w = max([1, l:cols - 4])
+  let l:content_w = 1
+  for l:ln in a:lines
+    let l:dw = strdisplaywidth(l:ln)
+    if l:dw > l:content_w
+      let l:content_w = l:dw
+    endif
+  endfor
+  let l:width = min([max([min([20, l:max_w]), l:content_w + 2]), l:max_w])
+  let l:wrapped_h = 0
+  for l:ln in a:lines
+    let l:dw = max([1, strdisplaywidth(l:ln)])
+    let l:wrapped_h += (l:dw + l:width - 1) / l:width
+  endfor
+  let l:max_h = max([1, l:rows - 4])
+  let l:height = min([max([len(a:lines), l:wrapped_h, 1]), l:max_h])
+
+  let l:outer_h = l:height + 2
+  let l:outer_w = l:width + 2
+  let l:space_below = max([0, l:rows - a:cur_row - 1])
+  let l:space_above = max([0, a:cur_row - 1])
+  let l:anchor = 'NW'
+  let l:row = 1
+  if l:space_below < l:outer_h && l:space_above > l:space_below
+    let l:anchor = 'SW'
+    let l:row = 0
+    let l:avail_h = max([1, l:space_above - 2])
+    if l:height > l:avail_h
+      let l:height = l:avail_h
+    endif
+  elseif l:space_below < l:outer_h
+    let l:avail_h = max([1, l:space_below - 2])
+    if l:height > l:avail_h
+      let l:height = l:avail_h
+    endif
+  endif
+
+  let l:col = 0
+  if a:cur_col - 1 + l:outer_w > l:cols
+    let l:col = l:cols - l:outer_w - (a:cur_col - 1)
+  endif
+  return {
+        \ 'relative': 'cursor',
+        \ 'anchor': l:anchor,
+        \ 'row': l:row,
+        \ 'col': l:col,
+        \ 'width': l:width,
+        \ 'height': l:height,
+        \ 'style': 'minimal',
+        \ 'border': 'rounded',
+        \ 'focusable': v:true,
+        \ }
+endfunction
+
+function! s:maybe_close_hover() abort
+  if s:hover_winid == -1
+    return
+  endif
+  if win_getid() == s:hover_winid
+    return
+  endif
+  call vice#compat#close_hover()
+endfunction
+
+function! vice#compat#focus_hover(...) abort
+  if s:hover_winid == -1 || !has('nvim') || !nvim_win_is_valid(s:hover_winid)
+    return 0
+  endif
+  if win_getid() == s:hover_winid
+    return 1
+  endif
+  if a:0 >= 2 && (a:1 != s:hover_origin_buf || a:2 != s:hover_origin_line)
+    return 0
+  endif
+  call nvim_set_current_win(s:hover_winid)
+  return 1
+endfunction
 
 function! vice#compat#close_hover() abort
+  if exists('#ViceHoverClose')
+    silent! autocmd! ViceHoverClose
+    silent! augroup! ViceHoverClose
+  endif
   if s:hover_winid != -1
     if has('nvim')
       if nvim_win_is_valid(s:hover_winid)
@@ -461,49 +563,39 @@ function! vice#compat#close_hover() abort
     elseif exists('*popup_close')
       silent! call popup_close(s:hover_winid)
     endif
-    let s:hover_winid = -1
   endif
+  let s:hover_winid = -1
+  let s:hover_origin_buf = -1
+  let s:hover_origin_line = -1
 endfunction
 
-function! vice#compat#show_hover(lines) abort
+function! vice#compat#show_hover(lines, ...) abort
   let g:vice_last_hover_lines = copy(a:lines)
   if empty(a:lines)
     return
   endif
+  let l:origin_buf = a:0 >= 1 ? a:1 : bufnr('%')
+  let l:origin_line = a:0 >= 2 ? a:2 : line('.')
   call vice#compat#close_hover()
 
   if has('nvim') && exists('*nvim_open_win') && !empty(nvim_list_uis())
+    let l:split_lines = vice#compat#split_lines(a:lines)
     let l:buf = nvim_create_buf(v:false, v:true)
-    call nvim_buf_set_lines(l:buf, 0, -1, v:false, a:lines)
+    call nvim_buf_set_lines(l:buf, 0, -1, v:false, l:split_lines)
     call setbufvar(l:buf, '&modifiable', 0)
     call setbufvar(l:buf, '&bufhidden', 'wipe')
-    let l:width = 20
-    for l:ln in a:lines
-      if strdisplaywidth(l:ln) > l:width
-        let l:width = strdisplaywidth(l:ln)
-      endif
-    endfor
-    let l:max_w = max([20, &columns - 6])
-    let l:width = min([l:width + 2, l:max_w])
-    let l:wrapped_h = 0
-    for l:ln in a:lines
-      let l:dw = max([1, strdisplaywidth(l:ln)])
-      let l:wrapped_h += (l:dw + l:width - 1) / l:width
-    endfor
-    let l:height = min([max([len(a:lines), l:wrapped_h]), max([1, &lines - 6])])
-    let s:hover_winid = nvim_open_win(l:buf, v:false, {
-          \ 'relative': 'cursor',
-          \ 'row': 1,
-          \ 'col': 0,
-          \ 'width': l:width,
-          \ 'height': l:height,
-          \ 'style': 'minimal',
-          \ 'border': 'rounded',
-          \ 'focusable': v:false,
-          \ })
+    call setbufvar(l:buf, '&modeline', 0)
+    let l:cfg = vice#compat#compute_hover_layout(l:split_lines, &columns, &lines, screenrow(), screencol())
+    let s:hover_winid = nvim_open_win(l:buf, v:false, l:cfg)
+    let s:hover_origin_buf = l:origin_buf
+    let s:hover_origin_line = l:origin_line
+    silent! call win_execute(s:hover_winid, 'setlocal wrap nospell nonumber norelativenumber')
+    call nvim_buf_set_keymap(l:buf, 'n', 'q', ':<C-u>call vice#compat#close_hover()<CR>', {'noremap': v:true, 'silent': v:true})
+    call nvim_buf_set_keymap(l:buf, 'n', '<Esc>', ':<C-u>call vice#compat#close_hover()<CR>', {'noremap': v:true, 'silent': v:true})
     augroup ViceHoverClose
       autocmd!
-      autocmd CursorMoved,CursorMovedI,InsertEnter,BufLeave * ++once call vice#compat#close_hover()
+      autocmd CursorMoved,CursorMovedI,InsertEnter,WinEnter * call s:maybe_close_hover()
+      execute 'autocmd BufWipeout <buffer=' . l:buf . '> call vice#compat#close_hover()'
     augroup END
     return
   endif
@@ -529,15 +621,139 @@ function! vice#compat#show_hover(lines) abort
   endfor
 endfunction
 
-function! vice#compat#clear_metrics(bufnr) abort
+" ---------------------------------------------------------------------------
+" Coordinated stacked EOL virtual text layers (metrics, source_heat, profile, remarks)
+" ---------------------------------------------------------------------------
+
+function! s:ensure_prop_type(name, hl, priority) abort
+  if !has('textprop') || !exists('*prop_add') || !exists('*prop_type_add')
+    return 0
+  endif
+  if empty(prop_type_get(a:name))
+    silent! call prop_type_add(a:name, {'highlight': a:hl, 'priority': a:priority, 'combine': 1})
+  endif
+  return 1
+endfunction
+
+function! s:eol_clear_layer_render(bufnr, layer) abort
   if !bufexists(a:bufnr)
     return
   endif
   if has('nvim')
-    call nvim_buf_clear_namespace(a:bufnr, s:nvim_metrics_ns, 0, -1)
-  elseif has('textprop') && exists('*prop_remove') && s:metric_prop_defined
-    silent! call prop_remove({'type': 'ViceMetricProp', 'bufnr': a:bufnr, 'all': 1})
+    let l:ns = get(s:eol_layer_ns, a:layer, 0)
+    if l:ns
+      call nvim_buf_clear_namespace(a:bufnr, l:ns, 0, -1)
+    endif
+  elseif has('textprop') && exists('*prop_remove')
+    for l:ptype in get(s:eol_layer_prop_types, a:layer, [])
+      if !empty(prop_type_get(l:ptype))
+        silent! call prop_remove({'type': l:ptype, 'bufnr': a:bufnr, 'all': 1})
+      endif
+    endfor
   endif
+endfunction
+
+function! s:render_eol_layers(bufnr) abort
+  if !bufexists(a:bufnr)
+    return
+  endif
+  let l:bkey = string(a:bufnr)
+  let l:buf_layers = get(s:eol_layers, l:bkey, {})
+  let l:max_ln = has('nvim') ? nvim_buf_line_count(a:bufnr) : len(getbufline(a:bufnr, 1, '$'))
+  let l:line_has_text = {}
+
+  for l:layer in s:eol_layer_order
+    call s:eol_clear_layer_render(a:bufnr, l:layer)
+    let l:entries = get(l:buf_layers, l:layer, {})
+    if empty(l:entries)
+      continue
+    endif
+    let l:prio = get(s:eol_layer_priority, l:layer, 16)
+    let l:ns = get(s:eol_layer_ns, l:layer, 0)
+    for [l:ln_str, l:entry] in items(l:entries)
+      let l:ln = str2nr(l:ln_str)
+      if l:ln < 1 || l:ln > l:max_ln
+        continue
+      endif
+      let l:raw_text = get(l:entry, 'text', '')
+      let l:prefix = has_key(l:line_has_text, l:ln_str) ? '  · ' : '  '
+      if !empty(l:raw_text)
+        let l:line_has_text[l:ln_str] = 1
+      endif
+      if has('nvim')
+        let l:opts = {'priority': l:prio}
+        if has_key(l:entry, 'line_hl') && !empty(l:entry.line_hl)
+          let l:opts.line_hl_group = l:entry.line_hl
+        endif
+        if !empty(l:raw_text)
+          let l:opts.virt_text = [[l:prefix . l:raw_text, l:entry.hl]]
+          let l:opts.virt_text_pos = 'eol'
+        endif
+        call nvim_buf_set_extmark(a:bufnr, l:ns, l:ln - 1, 0, l:opts)
+      elseif !empty(l:raw_text) && has('textprop') && exists('*prop_add') && exists('*prop_type_add')
+        if s:ensure_prop_type(l:entry.prop_type, l:entry.hl, l:prio)
+          try
+            call prop_add(l:ln, 0, {
+                  \ 'bufnr': a:bufnr,
+                  \ 'type': l:entry.prop_type,
+                  \ 'text': l:prefix . l:raw_text,
+                  \ 'text_align': 'after',
+                  \ })
+          catch
+            " Older Vim 8.2 without virtual text props: skip silently
+            break
+          endtry
+        endif
+      endif
+    endfor
+  endfor
+endfunction
+
+function! s:set_eol_layer(bufnr, layer, entries) abort
+  for l:k in keys(s:eol_layers)
+    if !bufexists(str2nr(l:k))
+      call remove(s:eol_layers, l:k)
+    endif
+  endfor
+  if !bufexists(a:bufnr)
+    return
+  endif
+  let l:bkey = string(a:bufnr)
+  if empty(a:entries)
+    if has_key(s:eol_layers, l:bkey) && has_key(s:eol_layers[l:bkey], a:layer)
+      call remove(s:eol_layers[l:bkey], a:layer)
+      if empty(s:eol_layers[l:bkey])
+        call remove(s:eol_layers, l:bkey)
+      endif
+    endif
+  else
+    if !has_key(s:eol_layers, l:bkey)
+      let s:eol_layers[l:bkey] = {}
+    endif
+    let s:eol_layers[l:bkey][a:layer] = a:entries
+  endif
+  call s:render_eol_layers(a:bufnr)
+endfunction
+
+function! s:clear_eol_layer(bufnr, layer) abort
+  let l:bkey = string(a:bufnr)
+  if has_key(s:eol_layers, l:bkey) && has_key(s:eol_layers[l:bkey], a:layer)
+    call remove(s:eol_layers[l:bkey], a:layer)
+    if empty(s:eol_layers[l:bkey])
+      call remove(s:eol_layers, l:bkey)
+    endif
+  endif
+  if bufexists(a:bufnr)
+    call s:render_eol_layers(a:bufnr)
+  endif
+endfunction
+
+function! vice#compat#get_eol_layers(bufnr) abort
+  return deepcopy(get(s:eol_layers, string(a:bufnr), {}))
+endfunction
+
+function! vice#compat#clear_metrics(bufnr) abort
+  call s:clear_eol_layer(a:bufnr, 'metrics')
 endfunction
 
 function! vice#compat#clear_reg_highlights(bufnr) abort
@@ -625,52 +841,22 @@ function! vice#compat#set_metrics(bufnr, counts) abort
   if !bufexists(a:bufnr)
     return
   endif
-  call vice#compat#clear_metrics(a:bufnr)
   if empty(a:counts)
+    call s:clear_eol_layer(a:bufnr, 'metrics')
     return
   endif
 
-  if has('nvim')
-    let l:max_ln = nvim_buf_line_count(a:bufnr)
-    for [l:ln_str, l:cnt] in items(a:counts)
-      let l:ln = str2nr(l:ln_str)
-      if l:ln < 1 || l:ln > l:max_ln || l:cnt < 1
-        continue
-      endif
-      let l:label = '  [' . l:cnt . (l:cnt == 1 ? ' insn]' : ' insns]')
-      call nvim_buf_set_extmark(a:bufnr, s:nvim_metrics_ns, l:ln - 1, 0, {
-            \ 'virt_text': [[l:label, 'ViceMetric']],
-            \ 'virt_text_pos': 'eol',
-            \ 'priority': 20,
-            \ })
-    endfor
-  elseif has('textprop') && exists('*prop_add') && exists('*prop_type_add')
-    if !s:metric_prop_defined
-      if empty(prop_type_get('ViceMetricProp'))
-        silent! call prop_type_add('ViceMetricProp', {'highlight': 'ViceMetric'})
-      endif
-      let s:metric_prop_defined = 1
+  let l:entries = {}
+  let l:max_ln = has('nvim') ? nvim_buf_line_count(a:bufnr) : len(getbufline(a:bufnr, 1, '$'))
+  for [l:ln_str, l:cnt] in items(a:counts)
+    let l:ln = str2nr(l:ln_str)
+    if l:ln < 1 || l:ln > l:max_ln || l:cnt < 1
+      continue
     endif
-    let l:max_ln = len(getbufline(a:bufnr, 1, '$'))
-    for [l:ln_str, l:cnt] in items(a:counts)
-      let l:ln = str2nr(l:ln_str)
-      if l:ln < 1 || l:ln > l:max_ln || l:cnt < 1
-        continue
-      endif
-      let l:label = '  [' . l:cnt . (l:cnt == 1 ? ' insn]' : ' insns]')
-      try
-        call prop_add(l:ln, 0, {
-              \ 'bufnr': a:bufnr,
-              \ 'type': 'ViceMetricProp',
-              \ 'text': l:label,
-              \ 'text_align': 'after',
-              \ })
-      catch
-        " Older Vim 8.2 without virtual text props: skip silently
-        break
-      endtry
-    endfor
-  endif
+    let l:label = '[' . l:cnt . (l:cnt == 1 ? ' insn]' : ' insns]')
+    let l:entries[string(l:ln)] = {'text': l:label, 'hl': 'ViceMetric', 'prop_type': 'ViceMetricProp'}
+  endfor
+  call s:set_eol_layer(a:bufnr, 'metrics', l:entries)
 endfunction
 
 function! vice#compat#clear_jumps(bufnr) abort
@@ -826,17 +1012,10 @@ function! vice#compat#set_heatmap(bufnr, metrics) abort
 endfunction
 
 function! vice#compat#clear_source_heat(bufnr) abort
-  if !bufexists(a:bufnr)
-    return
-  endif
-  if has('nvim')
-    call nvim_buf_clear_namespace(a:bufnr, s:nvim_source_heat_ns, 0, -1)
-  else
+  if !has('nvim') && bufexists(a:bufnr)
     call sign_unplace('vice_source_heat', {'buffer': a:bufnr})
-    if has('textprop') && exists('*prop_remove') && s:source_heat_prop_defined
-      silent! call prop_remove({'type': 'ViceSourceHeatProp', 'bufnr': a:bufnr, 'all': 1})
-    endif
   endif
+  call s:clear_eol_layer(a:bufnr, 'source_heat')
 endfunction
 
 " items: list of source_cost line dicts ({'line', 'heat', 'badge', ...}).
@@ -845,40 +1024,20 @@ function! vice#compat#set_source_heat(bufnr, items) abort
   if !bufexists(a:bufnr)
     return 'none'
   endif
-  call vice#compat#clear_source_heat(a:bufnr)
+  if !has('nvim')
+    call sign_unplace('vice_source_heat', {'buffer': a:bufnr})
+  endif
   if empty(a:items)
+    call s:clear_eol_layer(a:bufnr, 'source_heat')
     return 'none'
   endif
 
-  if has('nvim')
-    let l:max_ln = nvim_buf_line_count(a:bufnr)
-    for l:item in a:items
-      let l:ln = get(l:item, 'line', 0)
-      if l:ln < 1 || l:ln > l:max_ln
-        continue
-      endif
-      let l:heat = get(l:item, 'heat', 'cool')
-      let l:hl = l:heat ==# 'hot' ? 'ViceHeatHot' : (l:heat ==# 'warm' ? 'ViceHeatWarm' : 'ViceHeatCool')
-      let l:badge = '  ' . get(l:item, 'badge', '')
-      call nvim_buf_set_extmark(a:bufnr, s:nvim_source_heat_ns, l:ln - 1, 0, {
-            \ 'line_hl_group': l:hl,
-            \ 'virt_text': [[l:badge, 'ViceMetric']],
-            \ 'virt_text_pos': 'eol',
-            \ 'priority': 18,
-            \ })
-    endfor
-    return 'virtual'
-  endif
-
-  call vice#compat#ensure_signs_defined()
-  let l:max_ln = len(getbufline(a:bufnr, 1, '$'))
+  let l:max_ln = has('nvim') ? nvim_buf_line_count(a:bufnr) : len(getbufline(a:bufnr, 1, '$'))
+  let l:has_virt = has('nvim') || (has('patch-9.0.0121') && has('textprop') && exists('*prop_add') && exists('*prop_type_add'))
+  let l:entries = {}
   let l:signs = []
-  let l:has_virt = has('patch-9.0.0121') && has('textprop') && exists('*prop_add') && exists('*prop_type_add')
-  if l:has_virt && !s:source_heat_prop_defined
-    if empty(prop_type_get('ViceSourceHeatProp'))
-      silent! call prop_type_add('ViceSourceHeatProp', {'highlight': 'ViceMetric'})
-    endif
-    let s:source_heat_prop_defined = 1
+  if !has('nvim')
+    call vice#compat#ensure_signs_defined()
   endif
   for l:item in a:items
     let l:ln = get(l:item, 'line', 0)
@@ -886,28 +1045,42 @@ function! vice#compat#set_source_heat(bufnr, items) abort
       continue
     endif
     let l:heat = get(l:item, 'heat', 'cool')
-    let l:sname = l:heat ==# 'hot' ? 'ViceHeatHotSign' : (l:heat ==# 'warm' ? 'ViceHeatWarmSign' : 'ViceHeatCoolSign')
-    call add(l:signs, {
-          \ 'id': 0,
-          \ 'group': 'vice_source_heat',
-          \ 'name': l:sname,
-          \ 'buffer': a:bufnr,
-          \ 'lnum': l:ln,
-          \ 'priority': 18,
-          \ })
-    if l:has_virt && s:source_heat_prop_defined
-      call prop_add(l:ln, 0, {
-            \ 'bufnr': a:bufnr,
-            \ 'type': 'ViceSourceHeatProp',
-            \ 'text': '  ' . get(l:item, 'badge', ''),
-            \ 'text_align': 'after',
+    let l:hl = l:heat ==# 'hot' ? 'ViceHeatHot' : (l:heat ==# 'warm' ? 'ViceHeatWarm' : 'ViceHeatCool')
+    let l:entries[string(l:ln)] = {
+          \ 'text': get(l:item, 'badge', ''),
+          \ 'hl': 'ViceMetric',
+          \ 'line_hl': l:hl,
+          \ 'prop_type': 'ViceSourceHeatProp',
+          \ }
+    if !has('nvim')
+      let l:sname = l:heat ==# 'hot' ? 'ViceHeatHotSign' : (l:heat ==# 'warm' ? 'ViceHeatWarmSign' : 'ViceHeatCoolSign')
+      call add(l:signs, {
+            \ 'id': 0,
+            \ 'group': 'vice_source_heat',
+            \ 'name': l:sname,
+            \ 'buffer': a:bufnr,
+            \ 'lnum': l:ln,
+            \ 'priority': 18,
             \ })
     endif
   endfor
-  if !empty(l:signs)
+  if !has('nvim') && !empty(l:signs)
     call sign_placelist(l:signs)
   endif
-  return l:has_virt ? 'virtual' : 'signs'
+  if l:has_virt
+    call s:set_eol_layer(a:bufnr, 'source_heat', l:entries)
+    return 'virtual'
+  endif
+  call s:clear_eol_layer(a:bufnr, 'source_heat')
+  return 'signs'
+endfunction
+
+function! vice#compat#clear_profile_eol(bufnr) abort
+  call s:clear_eol_layer(a:bufnr, 'profile')
+endfunction
+
+function! vice#compat#set_profile_eol(bufnr, entries) abort
+  call s:set_eol_layer(a:bufnr, 'profile', a:entries)
 endfunction
 
 function! vice#compat#clear_inlined(bufnr) abort
@@ -984,19 +1157,14 @@ function! vice#compat#remark_highlight(kind) abort
 endfunction
 
 function! vice#compat#clear_remarks(bufnr) abort
-  if !bufexists(a:bufnr)
-    return
+  if bufexists(a:bufnr)
+    if has('nvim')
+      call nvim_buf_clear_namespace(a:bufnr, s:nvim_remarks_signs_ns, 0, -1)
+    else
+      call sign_unplace('vice_remarks', {'buffer': a:bufnr})
+    endif
   endif
-  if has('nvim')
-    call nvim_buf_clear_namespace(a:bufnr, s:nvim_remarks_ns, 0, -1)
-    return
-  endif
-  call sign_unplace('vice_remarks', {'buffer': a:bufnr})
-  if has('textprop') && exists('*prop_remove') && s:remark_props_defined
-    for l:hl in values(s:remark_hl)
-      silent! call prop_remove({'type': l:hl . 'Prop', 'bufnr': a:bufnr, 'all': 1})
-    endfor
-  endif
+  call s:clear_eol_layer(a:bufnr, 'remarks')
 endfunction
 
 function! s:ensure_remark_props() abort
@@ -1007,9 +1175,7 @@ function! s:ensure_remark_props() abort
     return 0
   endif
   for l:hl in values(s:remark_hl)
-    if empty(prop_type_get(l:hl . 'Prop'))
-      silent! call prop_type_add(l:hl . 'Prop', {'highlight': l:hl})
-    endif
+    call s:ensure_prop_type(l:hl . 'Prop', l:hl, s:eol_layer_priority.remarks)
   endfor
   let s:remark_props_defined = 1
   return 1
@@ -1021,48 +1187,47 @@ function! vice#compat#set_remarks(bufnr, by_line) abort
   if !bufexists(a:bufnr)
     return 'none'
   endif
-  call vice#compat#clear_remarks(a:bufnr)
+  if has('nvim')
+    call nvim_buf_clear_namespace(a:bufnr, s:nvim_remarks_signs_ns, 0, -1)
+  else
+    call sign_unplace('vice_remarks', {'buffer': a:bufnr})
+  endif
   if empty(a:by_line)
+    call s:clear_eol_layer(a:bufnr, 'remarks')
     return 'none'
   endif
   let l:virtual = get(g:, 'vice_remarks_virtual_text', 1)
+  let l:max_ln = has('nvim') ? nvim_buf_line_count(a:bufnr) : len(getbufline(a:bufnr, 1, '$'))
 
-  if has('nvim')
-    let l:max_ln = nvim_buf_line_count(a:bufnr)
+  if l:virtual && (has('nvim') || (has('patch-9.0.0121') && s:ensure_remark_props()))
+    let l:entries = {}
     for l:g in values(a:by_line)
       let l:ln = get(l:g, 'line', 0)
       if l:ln < 1 || l:ln > l:max_ln
         continue
       endif
       let l:hl = vice#compat#remark_highlight(l:g.kind)
-      let l:opts = {'priority': 16}
-      if l:virtual
-        let l:opts.virt_text = [['  ' . l:g.label, l:hl]]
-        let l:opts.virt_text_pos = 'eol'
-      else
-        let l:opts.sign_text = get(s:remark_sign_text, l:g.kind, 'R?')
-        let l:opts.sign_hl_group = l:hl
-      endif
-      call nvim_buf_set_extmark(a:bufnr, s:nvim_remarks_ns, l:ln - 1, 0, l:opts)
+      let l:entries[string(l:ln)] = {'text': l:g.label, 'hl': l:hl, 'prop_type': l:hl . 'Prop'}
     endfor
-    return l:virtual ? 'virtual' : 'signs'
+    call s:set_eol_layer(a:bufnr, 'remarks', l:entries)
+    return 'virtual'
   endif
 
-  let l:max_ln = len(getbufline(a:bufnr, 1, '$'))
-  if l:virtual && has('patch-9.0.0121') && s:ensure_remark_props()
+  call s:clear_eol_layer(a:bufnr, 'remarks')
+  if has('nvim')
     for l:g in values(a:by_line)
       let l:ln = get(l:g, 'line', 0)
       if l:ln < 1 || l:ln > l:max_ln
         continue
       endif
-      call prop_add(l:ln, 0, {
-            \ 'bufnr': a:bufnr,
-            \ 'type': vice#compat#remark_highlight(l:g.kind) . 'Prop',
-            \ 'text': '  ' . l:g.label,
-            \ 'text_align': 'after',
+      let l:hl = vice#compat#remark_highlight(l:g.kind)
+      call nvim_buf_set_extmark(a:bufnr, s:nvim_remarks_signs_ns, l:ln - 1, 0, {
+            \ 'priority': s:eol_layer_priority.remarks,
+            \ 'sign_text': get(s:remark_sign_text, l:g.kind, 'R?'),
+            \ 'sign_hl_group': l:hl,
             \ })
     endfor
-    return 'virtual'
+    return 'signs'
   endif
 
   call vice#compat#ensure_signs_defined()
