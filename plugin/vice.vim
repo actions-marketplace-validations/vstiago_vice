@@ -47,8 +47,11 @@ function! s:cmd_open(fargs) abort
   endif
 endfunction
 
-let s:comp_choices = ['auto', 'clang', 'clang++', 'gcc', 'g++', 'llvm-ir', 'ir', 'llvm-mca', 'mca', 'objdump', 'preprocess', 'pp', 'cpp-e', 'wasm', 'wat', 'python-dis', 'python', 'python-ast', 'ast', 'java', 'sqlite', 'sql', 'rustc', 'rust', 'msvc', 'cl', 'zig', 'go', 'cuda-ptx', 'cuda', 'ptx', 'cuda-sass', 'sass', 'mlir', 'node-v8', 'js', 'v8', 'ignition', 'luajit', 'lua', 'amdgpu', 'hip', 'rocm', 'amdgcn', 'hipcc', 'spirv', 'spv', 'spirv-dis', 'glslang', 'vulkan', 'glsl', 'hlsl', 'opencl', 'swift', 'swiftc', 'ocaml', 'ocamlopt', 'haskell', 'ghc', 'hs', 'haskell-core', 'ghc-core', 'haskell-simpl', 'nim', 'nimc', 'odin', 'odinc']
+let s:comp_choices = ['auto', 'clang', 'clang++', 'gcc', 'g++', 'llvm-ir', 'ir', 'clang-ir', 'llvm-mca', 'mca', 'objdump', 'disasm', 'wasm', 'wat', 'rustc', 'rust', 'msvc', 'cl', 'zig', 'go', 'python-dis', 'python', 'py', 'dis', 'python-ast', 'ast', 'java', 'javac', 'javap', 'jvm', 'preprocess', 'pp', 'cpp-e', 'sqlite', 'sql', 'vdbe', 'cuda-ptx', 'cuda', 'ptx', 'nvcc', 'cuda-sass', 'sass', 'mlir', 'mlir-opt', 'node-v8', 'js', 'v8', 'ignition', 'luajit', 'lua', 'amdgpu', 'hip', 'rocm', 'amdgcn', 'hipcc', 'spirv', 'spv', 'spirv-dis', 'glslang', 'vulkan', 'glsl', 'hlsl', 'opencl', 'swift', 'swiftc', 'ocaml', 'ocamlopt', 'haskell', 'ghc', 'hs', 'haskell-core', 'ghc-core', 'haskell-simpl', 'nim', 'nimc', 'odin', 'odinc']
 let s:flag_choices = ['-O0', '-O1', '-O2', '-O3', '-Os', '-std=c++20', '-std=c++23', '-Wall', '/Od', '/O2']
+let s:passes_choices = ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz', '-std=c11', '-std=c17', '-std=c++17', '-std=c++20', '-std=c++23', '-march=native', '--canonicalize', '--cse', '--inline', '--loop-invariant-code-motion', '--symbol-dce', '--pass-pipeline=']
+let s:preprocess_choices = ['-D', '-I', '-U', '-std=c11', '-std=c17', '-std=c++17'] + s:flag_choices
+let s:context_choices = ['markdown', 'md', 'json']
 
 function! s:all_comp_choices() abort
   let l:choices = copy(s:comp_choices)
@@ -99,6 +102,39 @@ function! s:complete_snapshot(arglead, cmdline, cursorpos) abort
   return s:filter_prefix(['git', 'clear'], a:arglead)
 endfunction
 
+function! s:complete_passes(arglead, cmdline, cursorpos) abort
+  return s:filter_prefix(s:passes_choices, a:arglead)
+endfunction
+
+function! s:complete_preprocess(arglead, cmdline, cursorpos) abort
+  return s:filter_prefix(s:preprocess_choices, a:arglead)
+endfunction
+
+function! s:complete_profile(arglead, cmdline, cursorpos) abort
+  let l:before = strpart(a:cmdline, 0, a:cursorpos)
+  let l:parts = split(l:before)
+  let l:first_arg = len(l:parts) <= 1 || (len(l:parts) == 2 && !empty(a:arglead))
+  if !l:first_arg
+    return []
+  endif
+  let l:out = s:filter_prefix(['off', 'clear'], a:arglead)
+  let l:seen = {}
+  for l:item in l:out
+    let l:seen[l:item] = 1
+  endfor
+  for l:f in getcompletion(a:arglead, 'file')
+    if !has_key(l:seen, l:f)
+      call add(l:out, l:f)
+      let l:seen[l:f] = 1
+    endif
+  endfor
+  return l:out
+endfunction
+
+function! s:complete_context(arglead, cmdline, cursorpos) abort
+  return s:filter_prefix(s:context_choices, a:arglead)
+endfunction
+
 command! -nargs=* -complete=customlist,s:complete_open ViceOpen
       \ call s:cmd_open([<f-args>])
 command! -nargs=* -complete=customlist,s:complete_compare ViceCompare
@@ -113,15 +149,15 @@ command! -nargs=? ViceExplain
       \ call vice#view#explain_opcode(<q-args>)
 command! -bang -nargs=? -complete=customlist,s:complete_snapshot ViceSnapshot
       \ call vice#core#snapshot(<bang>0, <q-args>)
-command! -bang -nargs=* VicePasses
+command! -bang -nargs=* -complete=customlist,s:complete_passes VicePasses
       \ call vice#passes#open(<bang>0, [<f-args>])
-command! -nargs=* VicePreprocess
+command! -nargs=* -complete=customlist,s:complete_preprocess VicePreprocess
       \ call vice#core#open('preprocess', [<f-args>])
 command! -nargs=* -complete=customlist,s:complete_open ViceMatrix
       \ call vice#matrix#open([<f-args>])
 command! -nargs=+ -complete=file ViceInspectBin
       \ call vice#core#inspect_bin([<f-args>])
-command! -nargs=* -complete=file ViceProfile
+command! -nargs=* -complete=customlist,s:complete_profile ViceProfile
       \ call vice#profile#open([<f-args>])
 command! -nargs=+ -complete=file ViceSize
       \ call vice#size#open([<f-args>])
@@ -149,7 +185,7 @@ command! -nargs=? -complete=file ViceTrust
       \ call vice#core#trust_file(<q-args>)
 command! -nargs=0 ViceCheckHealth
       \ call vice#bootstrap#check_health()
-command! -range=% -bang -nargs=? ViceContext
+command! -range=% -bang -nargs=? -complete=customlist,s:complete_context ViceContext
       \ call vice#context#export(<line1>, <line2>, <range>, <bang>0, <q-args>)
 
 " Non-invasive opt-in <Plug> mappings (no hardcoded leader mappings)
