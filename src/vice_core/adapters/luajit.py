@@ -74,13 +74,21 @@ class LuaJitAdapter:
     ) -> CommandSpec:
         exe = self._find_exe() or "luajit"
         src = req.source_path or "input.lua"
-        argv = (exe, "-E", "-bl", *project_args, *req.extra_args, "--", src)
+        # LuaJIT's collectargs() rejects flag options before -bl; isolate via unset_env instead.
+        argv = (exe, "-bl", *project_args, *req.extra_args, "--", src)
         return CommandSpec(
             argv=argv,
             input_mode="file",
             output_mode="stdout",
             cwd=cwd_override or req.cwd,
-            env={"LUA_INIT": "", "LUA_INIT_5_1": ""},
+            unset_env=(
+                "LUA_INIT",
+                "LUA_INIT_5_1",
+                "LUA_PATH",
+                "LUA_PATH_5_1",
+                "LUA_CPATH",
+                "LUA_CPATH_5_1",
+            ),
             target="luajit-bc",
         )
 
@@ -113,11 +121,18 @@ class LuaJitAdapter:
                 except ValueError:
                     extra = req.extra_args
             run_spec = CommandSpec(
-                argv=(exe, "-E", "-bl", *extra, "--", str(tmp_file)),
+                argv=(exe, "-bl", *extra, "--", str(tmp_file)),
                 input_mode="file",
                 output_mode="stdout",
                 cwd=spec.cwd or tmpdir,
-                env={"LUA_INIT": "", "LUA_INIT_5_1": ""},
+                unset_env=(
+                    "LUA_INIT",
+                    "LUA_INIT_5_1",
+                    "LUA_PATH",
+                    "LUA_PATH_5_1",
+                    "LUA_CPATH",
+                    "LUA_CPATH_5_1",
+                ),
                 target="luajit-bc",
             )
             return run_command_spec(

@@ -205,6 +205,8 @@ class CommandSpec:
     output_mode: OutputMode = "stdout"
     cwd: str | None = None
     env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    #: Environment variable names removed case-insensitively before applying ``env``.
+    unset_env: tuple[str, ...] = ()
     stdin_filename: str = "<stdin>"
     temp_suffix: str = ".cpp"
     input_placeholder: str = "{input}"
