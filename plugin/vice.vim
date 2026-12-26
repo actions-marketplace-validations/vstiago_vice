@@ -112,7 +112,7 @@ endfunction
 
 function! s:complete_profile(arglead, cmdline, cursorpos) abort
   let l:before = strpart(a:cmdline, 0, a:cursorpos)
-  let l:parts = split(l:before)
+  let l:parts = split(l:before, '\\\@<!\s\+')
   let l:first_arg = len(l:parts) <= 1 || (len(l:parts) == 2 && !empty(a:arglead))
   if !l:first_arg
     return []
