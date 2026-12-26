@@ -12,6 +12,7 @@ import {
   CompileResponseGate,
   DiffResult,
   RemarksMode,
+  RpcCommandCandidate,
   SourceCostReport,
   buildRpcCommandCandidates,
   computeRemarkDecorations,
@@ -61,12 +62,17 @@ const sourceCostSeqByUri = new Map<string, number>();
 const lastDiffBySourceUri = new Map<string, DiffResult>();
 const diffSeqBySourceUri = new Map<string, number>();
 const colorBucketsBySourceUri = new Map<string, Map<number, number>>();
+const asmLinesCache = new Map<string, { version: number; lines: string[] }>();
 const debounceTimers = new Map<string, NodeJS.Timeout>();
 let paneSeq = 1;
+let rpcRestartSeq = 0;
+let cachedRpcCommand: RpcCommandCandidate | null = null;
 let remarksMode: RemarksMode = "off";
 let showSourceHeat = false;
 let activeGlobalPythonPath = "";
 let isSyncingReveal = false;
+
+const SHOW_OUTPUT_COMMAND = "vice.showOutput";
 
 function findVisibleEditor(uriStr: string): vscode.TextEditor | undefined {
   return vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uriStr);
@@ -164,18 +170,23 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
   decorations.applySourceHeat(findSrcEditor(), computeSourceHeatDecorations(report));
 }
 
-function applyPaneHighlights(pane: PaneState): void {
+function applyPaneHighlights(pane: PaneState, syncSiblings = false): void {
   if (!decorations) {
     return;
   }
   const srcKey = pane.sourceUri.toString();
   const panes = panesBySourceUri.get(srcKey) ?? [];
   const asmEditor = findVisibleEditor(pane.asmUri.toString());
+  const isPrimary = panes[0] === pane;
   if (!pane.lastResult?.ok) {
     decorations.applyStaleDim(asmEditor, false);
+    if (isPrimary) {
+      colorBucketsBySourceUri.delete(srcKey);
+      const srcEditor = findVisibleEditor(srcKey);
+      decorations.clearEditor(srcEditor);
+    }
     return;
   }
-  const isPrimary = panes.length === 0 || panes[0] === pane;
   if (isPrimary) {
     const buckets = decorations.applySyncHighlights(
       findVisibleEditor(srcKey),
@@ -183,6 +194,15 @@ function applyPaneHighlights(pane: PaneState): void {
       pane.lastResult,
     );
     colorBucketsBySourceUri.set(srcKey, buckets);
+    if (syncSiblings) {
+      for (const sibling of panes.slice(1)) {
+        if (sibling.lastResult?.ok) {
+          const sibEditor = findVisibleEditor(sibling.asmUri.toString());
+          decorations.applySyncHighlights(undefined, sibEditor, sibling.lastResult, buckets);
+          decorations.applyStaleDim(sibEditor, sibling.isStale);
+        }
+      }
+    }
   } else {
     // Secondary compare pane must not clobber the primary pane's source highlights.
     decorations.applySyncHighlights(
@@ -193,6 +213,38 @@ function applyPaneHighlights(pane: PaneState): void {
     );
   }
   decorations.applyStaleDim(asmEditor, pane.isStale);
+}
+
+function refreshStatusBarForPane(pane: PaneState): void {
+  if (pane.lastResult?.ok) {
+    const compId = pane.lastResult.compiler?.id ?? pane.compilerId;
+    if (pane.isStale) {
+      updateStatusBar(
+        `$(warning) vice: ${compId} (stale)`,
+        `Showing previous output (latest compile failed: ${pane.lastError ?? "error"})\nClick to set compiler flags`,
+        "vice.setFlags",
+      );
+      return;
+    }
+    const target = pane.lastResult.compiler?.target ? ` [${pane.lastResult.compiler.target}]` : "";
+    const insns = pane.lastResult.lines.filter((l) => l.kind === "instruction").length;
+    const flags = pane.extraArgs.length > 0 ? `\nFlags: ${pane.extraArgs.join(" ")}` : "";
+    updateStatusBar(
+      `$(chip) vice: ${compId} (${insns} insns)`,
+      `vice: ${compId}${target} — ${insns} instructions${flags}\nClick to set compiler flags`,
+      "vice.setFlags",
+    );
+    return;
+  }
+  if (pane.lastError) {
+    updateStatusBar(
+      `$(error) vice: ${pane.compilerId} failed`,
+      `Compilation failed: ${pane.lastError}\nClick to show vice output`,
+      SHOW_OUTPUT_COMMAND,
+    );
+    return;
+  }
+  resetStatusBar();
 }
 
 function applyCachedDiff(sourceUri: vscode.Uri): void {
@@ -226,24 +278,41 @@ function reapplyVisibleDecorations(): void {
 function createRpcClient(): ViceRpcClient {
   const cfg = vscode.workspace.getConfiguration("vice");
   const pythonPath = resolveGlobalPythonPath(cfg.inspect<string>("pythonPath"));
+  if (pythonPath !== activeGlobalPythonPath) {
+    cachedRpcCommand = null;
+  }
   activeGlobalPythonPath = pythonPath;
-  const candidates = buildRpcCommandCandidates(pythonPath, process.platform);
-  const selected = selectRpcCommandCandidate(candidates, (candidate) => {
-    try {
-      const probe = spawnSync(candidate.command, candidate.probeArgs, {
-        shell: false,
-        stdio: "ignore",
-        windowsHide: true,
-        timeout: 2000,
-      });
-      return probe.status === 0;
-    } catch {
-      return false;
-    }
-  });
+  if (!cachedRpcCommand) {
+    const candidates = buildRpcCommandCandidates(pythonPath, process.platform);
+    cachedRpcCommand = selectRpcCommandCandidate(candidates, (candidate) => {
+      try {
+        const probe = spawnSync(candidate.command, candidate.probeArgs, {
+          shell: false,
+          stdio: "ignore",
+          windowsHide: true,
+          timeout: 2000,
+        });
+        if (probe.status !== 0) {
+          outputChannel?.appendLine(
+            `[probe] skipped '${candidate.command}' (status=${String(probe.status)})`,
+          );
+          return false;
+        }
+        return true;
+      } catch (err) {
+        outputChannel?.appendLine(
+          `[probe] failed '${candidate.command}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return false;
+      }
+    });
+    outputChannel?.appendLine(
+      `[rpc] selected '${cachedRpcCommand.command} ${cachedRpcCommand.args.join(" ")}'`,
+    );
+  }
   return new ViceRpcClient({
-    command: selected.command,
-    args: selected.args,
+    command: cachedRpcCommand.command,
+    args: cachedRpcCommand.args,
     onStderr: (chunk) => {
       outputChannel?.append(chunk);
     },
@@ -258,10 +327,23 @@ function getOrCreateRpc(): ViceRpcClient {
 }
 
 async function restartRpcClient(): Promise<void> {
+  const myRestartSeq = ++rpcRestartSeq;
+  cachedRpcCommand = null;
+  // Invalidate in-flight requests BEFORE shutdown so expected shutdown errors never flash stale/error.
+  for (const [srcKey, panes] of panesBySourceUri) {
+    diffSeqBySourceUri.set(srcKey, (diffSeqBySourceUri.get(srcKey) ?? 0) + 1);
+    sourceCostSeqByUri.set(srcKey, (sourceCostSeqByUri.get(srcKey) ?? 0) + 1);
+    for (const pane of panes) {
+      pane.gate.latestSeq += 1;
+    }
+  }
   const old = rpcClient;
   rpcClient = null;
   if (old) {
     await old.shutdown();
+  }
+  if (myRestartSeq !== rpcRestartSeq) {
+    return;
   }
   for (const panes of panesBySourceUri.values()) {
     for (const pane of panes) {
@@ -350,11 +432,14 @@ function handleDocumentClosed(doc: vscode.TextDocument): void {
       return;
     }
     panesByAsmUri.delete(uriStr);
+    asmLinesCache.delete(uriStr);
     cancelPaneRpc(pane.paneId);
     contentProvider?.delete(pane.asmUri);
 
     const srcKey = pane.sourceUri.toString();
-    const remaining = (panesBySourceUri.get(srcKey) ?? []).filter((p) => p !== pane);
+    const prevPanes = panesBySourceUri.get(srcKey) ?? [];
+    const closedPrimary = prevPanes[0] === pane;
+    const remaining = prevPanes.filter((p) => p !== pane);
     if (remaining.length === 0) {
       clearSourceSession(srcKey, pane.sourceUri);
       return;
@@ -364,10 +449,21 @@ function handleDocumentClosed(doc: vscode.TextDocument): void {
     diffSeqBySourceUri.set(srcKey, (diffSeqBySourceUri.get(srcKey) ?? 0) + 1);
     const remainingEditor = findVisibleEditor(remaining[0].asmUri.toString());
     decorations?.applyDiffCues(remainingEditor, {});
-    applyPaneHighlights(remaining[0]);
+    applyPaneHighlights(remaining[0], true);
     codeLensProvider?.setResult(pane.sourceUri, remaining[0].lastResult);
+    if (closedPrimary) {
+      lastSourceCostByUri.delete(srcKey);
+      if (remaining[0].lastResult) {
+        updateDiagnostics(pane.sourceUri, remaining[0].lastResult);
+      } else {
+        diagCollection?.delete(pane.sourceUri);
+      }
+      void refreshSourceHeat(pane.sourceUri, true);
+    } else {
+      void refreshSourceHeat(pane.sourceUri, false);
+    }
     refreshRemarks(pane.sourceUri);
-    void refreshSourceHeat(pane.sourceUri, false);
+    refreshStatusBarForPane(remaining[0]);
     return;
   }
 
@@ -377,8 +473,10 @@ function handleDocumentClosed(doc: vscode.TextDocument): void {
   }
   const asmUris = new Set<string>();
   for (const pane of panes) {
-    asmUris.add(pane.asmUri.toString());
-    panesByAsmUri.delete(pane.asmUri.toString());
+    const asmKey = pane.asmUri.toString();
+    asmUris.add(asmKey);
+    panesByAsmUri.delete(asmKey);
+    asmLinesCache.delete(asmKey);
     cancelPaneRpc(pane.paneId);
     contentProvider?.delete(pane.asmUri);
   }
@@ -439,21 +537,13 @@ async function compilePane(pane: PaneState): Promise<void> {
       const text = result.lines.map((ln) => ln.text).join("\n");
       contentProvider.update(pane.asmUri, text || "; (empty assembly output)");
       const panes = panesBySourceUri.get(srcKey) ?? [];
-      if (codeLensProvider && (panes.length === 0 || panes[0] === pane)) {
+      if (codeLensProvider && panes[0] === pane) {
         codeLensProvider.setResult(pane.sourceUri, result);
       }
-      applyPaneHighlights(pane);
+      applyPaneHighlights(pane, panes[0] === pane);
       refreshRemarks(pane.sourceUri);
       void refreshSourceHeat(pane.sourceUri, true);
-      const compId = result.compiler?.id ?? pane.compilerId;
-      const target = result.compiler?.target ? ` [${result.compiler.target}]` : "";
-      const insns = result.lines.filter((l) => l.kind === "instruction").length;
-      const flags = pane.extraArgs.length > 0 ? `\nFlags: ${pane.extraArgs.join(" ")}` : "";
-      updateStatusBar(
-        `$(chip) vice: ${compId} (${insns} insns)`,
-        `vice: ${compId}${target} — ${insns} instructions${flags}\nClick to set compiler flags`,
-        "vice.setFlags",
-      );
+      refreshStatusBarForPane(pane);
     } else {
       const errKind = result.error_kind ?? "compile_error";
       const firstDiag = result.diagnostics.find((d) => d.severity === "error") ?? result.diagnostics[0];
@@ -464,12 +554,7 @@ async function compilePane(pane: PaneState): Promise<void> {
         // Retain previous good output dimmed rather than blanking the mirror on transient errors.
         pane.isStale = true;
         decorations.applyStaleDim(findVisibleEditor(asmKey), true);
-        const compId = pane.lastResult.compiler?.id ?? pane.compilerId;
-        updateStatusBar(
-          `$(warning) vice: ${compId} (stale)`,
-          `Showing previous output (latest compile failed: ${errDetail})\nClick to set compiler flags`,
-          "vice.setFlags",
-        );
+        refreshStatusBarForPane(pane);
         void refreshSourceHeat(pane.sourceUri, false);
       } else {
         pane.isStale = false;
@@ -484,11 +569,7 @@ async function compilePane(pane: PaneState): Promise<void> {
         }
         contentProvider.update(pane.asmUri, errLines.join("\n"));
         decorations.applyStaleDim(findVisibleEditor(asmKey), false);
-        updateStatusBar(
-          `$(error) vice: ${pane.compilerId} failed`,
-          `Compilation failed: ${errDetail}\nClick to set compiler flags`,
-          "vice.setFlags",
-        );
+        refreshStatusBarForPane(pane);
         void refreshSourceHeat(pane.sourceUri, false);
       }
     }
@@ -506,16 +587,16 @@ async function compilePane(pane: PaneState): Promise<void> {
       const compId = pane.lastResult.compiler?.id ?? pane.compilerId;
       updateStatusBar(
         `$(warning) vice: ${compId} (stale)`,
-        `Showing previous output (RPC error: ${message})\nClick to set compiler flags`,
-        "vice.setFlags",
+        `Showing previous output (RPC error: ${message})\nClick to show vice output`,
+        SHOW_OUTPUT_COMMAND,
       );
     } else {
       pane.isStale = false;
       contentProvider.update(pane.asmUri, `; vice RPC error: ${message}`);
       updateStatusBar(
         "$(warning) vice: RPC error",
-        `vice RPC error: ${message}\nClick to set compiler flags`,
-        "vice.setFlags",
+        `vice RPC error: ${message}\nClick to show vice output`,
+        SHOW_OUTPUT_COMMAND,
       );
     }
   }
@@ -528,7 +609,7 @@ async function refreshCompareDiff(sourceUri: vscode.Uri): Promise<void> {
     return;
   }
   const [left, right] = panes;
-  if (!left.lastResult?.ok || !right.lastResult?.ok) {
+  if (!left.lastResult?.ok || !right.lastResult?.ok || left.isStale || right.isStale) {
     return;
   }
   const seq = (diffSeqBySourceUri.get(srcKey) ?? 0) + 1;
@@ -616,7 +697,14 @@ function handleCursorSelection(e: vscode.TextEditorSelectionChangeEvent): void {
   const uriStr = e.textEditor.document.uri.toString();
 
   if (e.textEditor.document.uri.scheme === VICE_SCHEME) {
-    const lines = e.textEditor.document.getText().split("\n");
+    const cached = asmLinesCache.get(uriStr);
+    const lines =
+      cached && cached.version === e.textEditor.document.version
+        ? cached.lines
+        : e.textEditor.document.getText().split("\n");
+    if (!cached || cached.version !== e.textEditor.document.version) {
+      asmLinesCache.set(uriStr, { version: e.textEditor.document.version, lines });
+    }
     decorations.applyRegisterSpans(e.textEditor, findRegisterOrSsaSpans(lines, pos.line, pos.character));
 
     const pane = panesByAsmUri.get(uriStr);
@@ -625,10 +713,17 @@ function handleCursorSelection(e: vscode.TextEditorSelectionChangeEvent): void {
       return;
     }
     const srcLine0 = mapAsmLineToSourceLine(pane.lastResult, pos.line);
-    const srcEditor = findVisibleEditor(pane.sourceUri.toString());
+    const srcKey = pane.sourceUri.toString();
+    const srcEditor = findVisibleEditor(srcKey);
+    const allPanes = panesBySourceUri.get(srcKey) ?? [];
     if (srcLine0 === null) {
       decorations.applyCursorSyncLines(e.textEditor, []);
       decorations.applyCursorSyncLines(srcEditor, []);
+      for (const sibling of allPanes) {
+        if (sibling !== pane) {
+          decorations.applyCursorSyncLines(findVisibleEditor(sibling.asmUri.toString()), []);
+        }
+      }
       return;
     }
     const siblingAsmLines = mapSourceLineToAsmLines(pane.lastResult, srcLine0);
@@ -636,6 +731,13 @@ function handleCursorSelection(e: vscode.TextEditorSelectionChangeEvent): void {
     decorations.applyCursorSyncLines(srcEditor, [srcLine0]);
     if (srcEditor) {
       revealLinesGuarded(srcEditor, srcLine0);
+    }
+    for (const sibling of allPanes) {
+      if (sibling !== pane) {
+        const sibEditor = findVisibleEditor(sibling.asmUri.toString());
+        const sibLines = mapSourceLineToAsmLines(sibling.lastResult, srcLine0);
+        decorations.applyCursorSyncLines(sibEditor, sibLines);
+      }
     }
     return;
   }
@@ -749,6 +851,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const nextPython = resolveGlobalPythonPath(cfg.inspect<string>("pythonPath"));
         if (nextPython !== activeGlobalPythonPath) {
           activeGlobalPythonPath = nextPython;
+          cachedRpcCommand = null;
           void restartRpcClient();
         }
       }
@@ -889,6 +992,9 @@ export function activate(context: vscode.ExtensionContext): void {
         await refreshSourceHeat(vscode.Uri.parse(key), true);
       }
     }),
+    vscode.commands.registerCommand(SHOW_OUTPUT_COMMAND, () => {
+      outputChannel?.show(true);
+    }),
     vscode.commands.registerCommand("vice.close", () => {
       for (const timer of debounceTimers.values()) {
         clearTimeout(timer);
@@ -909,6 +1015,7 @@ export function activate(context: vscode.ExtensionContext): void {
       lastDiffBySourceUri.clear();
       diffSeqBySourceUri.clear();
       colorBucketsBySourceUri.clear();
+      asmLinesCache.clear();
       contentProvider?.clear();
       codeLensProvider?.clear();
       diagCollection?.clear();
@@ -930,9 +1037,17 @@ export async function deactivate(): Promise<void> {
   lastDiffBySourceUri.clear();
   diffSeqBySourceUri.clear();
   colorBucketsBySourceUri.clear();
+  asmLinesCache.clear();
+  cachedRpcCommand = null;
   if (rpcClient) {
     const client = rpcClient;
     rpcClient = null;
     await client.shutdown();
   }
+  outputChannel = null;
+  decorations = null;
+  contentProvider = null;
+  codeLensProvider = null;
+  diagCollection = null;
+  statusBar = null;
 }
