@@ -493,7 +493,9 @@ class TestWorkflowPinning:
         assert checked >= 20
 
         release_text = (repo_root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        assert "@vscode/vsce@3.9.2" in release_text
-        assert "@vscode/vsce@3 " not in release_text
+        assert "@vscode/vsce@4.1.1" in release_text
+        assert "@vscode/vsce@4 " not in release_text
+        assert "--oidc" in release_text
+        assert "VSCE_PAT" not in release_text
         assert "ovsx@0.10.12" in release_text
         assert "ovsx@0.10 " not in release_text

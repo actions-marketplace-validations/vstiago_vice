@@ -159,7 +159,9 @@ jobs:
         working-directory: editors/vscode
         env:
           TAG: ${{ github.ref_name }}
-        run: npx --yes @vscode/vsce@3.9.2 package --no-dependencies -o "vice-vscode-${TAG#v}.vsix"
+        run: |
+          cp ../../LICENSE LICENSE
+          npx --yes @vscode/vsce@4.1.1 package --no-dependencies -o "vice-vscode-${TAG#v}.vsix"
 
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -169,9 +171,11 @@ jobs:
           if-no-files-found: error
 
   publish-vscode-marketplace:
-    name: Publish VS Code Extension to Marketplace
+    name: Publish VS Code Extension to Marketplace (trusted publishing)
     needs: build-vscode
-    # Opt-in: set repository variable VSCODE_PUBLISH=true and secret VSCE_PAT.
+    # Opt-in until a Marketplace Trusted Publishing policy is configured for
+    # workflow ``release.yml`` (environment ``vscode-marketplace``): set
+    # repository variable VSCODE_PUBLISH=true to enable.
     if: vars.VSCODE_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment:
@@ -179,6 +183,7 @@ jobs:
       url: https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode
     permissions:
       contents: read
+      id-token: write # OIDC token for VS Code Marketplace trusted publishing
 
     steps:
       - name: Download VSIX artifact
@@ -193,14 +198,7 @@ jobs:
           node-version: "22"
 
       - name: Publish to VS Code Marketplace
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: |
-          if [ -z "$VSCE_PAT" ]; then
-            echo "::error::VSCE_PAT secret is required when VSCODE_PUBLISH=true"
-            exit 1
-          fi
-          npx --yes @vscode/vsce@3.9.2 publish --packagePath vsix/*.vsix
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath vsix/*.vsix
 
   publish-openvsx:
     name: Publish VS Code Extension to Open VSX
