@@ -391,6 +391,18 @@ class CompilerRegistry:
                     entries.append((aid, adapter.languages))
             return entries
 
+    def languages_for(self, compiler_id: str) -> tuple[str, ...] | None:
+        """Return declared languages for ``compiler_id`` without loading lazy built-ins."""
+        with self._lock:
+            canonical = self._aliases.get(compiler_id, compiler_id)
+            existing = self._adapters.get(canonical)
+            if existing is not None:
+                return existing.languages
+            spec = self._lazy_builtins.get(canonical)
+            if spec is not None:
+                return spec.languages
+        return None
+
     def get(self, compiler_id: str) -> CompilerAdapter | None:
         with self._lock:
             canonical = self._aliases.get(compiler_id, compiler_id)

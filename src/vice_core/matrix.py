@@ -384,11 +384,13 @@ def select_default_matrix_compilers(
     target_lang = infer_source_language(filetype=filetype, source_path=source_path)
     matched: list[str] = []
     for cid in DEFAULT_MATRIX_COMPILER_IDS:
+        langs = registry.languages_for(cid)
+        if langs is None:
+            continue
+        if langs and target_lang not in langs:
+            continue
         adapter = registry.get(cid)
         if adapter is None:
-            continue
-        langs = adapter.languages
-        if langs and target_lang not in langs:
             continue
         if adapter.detect().available:
             matched.append(adapter.id)
@@ -457,7 +459,12 @@ def _analyze_entry_mca(
         mca_argv.append(f"-mtriple={target}")
     mca_argv.extend(mca_extra)
 
-    forced_att = any(a == "-masm=att" for a in comp_args)
+    forced_att = False
+    for arg in comp_args:
+        if arg == "-masm=att":
+            forced_att = True
+        elif arg == "-masm=intel":
+            forced_att = False
     asm_text = "\n".join(insn_lines) + "\n"
     if (
         syntax == "intel"
