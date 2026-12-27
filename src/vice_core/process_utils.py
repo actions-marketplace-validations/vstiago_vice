@@ -11,10 +11,16 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vice_core.runner import CapturedRun
 
 #: Default TTL (seconds) for caching failed probes so broken binaries aren't re-spawned on every keystroke.
 DEFAULT_PROBE_FAILURE_TTL_S = 5.0
 _MAX_PROBE_CACHE = 128
+_MAX_PROBE_OUTPUT_BYTES = 256 * 1024
+_MAX_PROBE_STDERR_BYTES = 256 * 1024
 
 # Maps (executable, mtime_ns, mode) -> ((version, target), expires_at | None).
 # expires_at is None for positive results, or a monotonic deadline for negative results.
@@ -101,6 +107,29 @@ def _cached_probe(
     return result
 
 
+def _run_probe_subprocess(
+    argv: list[str],
+    *,
+    timeout: float,
+    max_output_bytes: int | None = None,
+    max_stderr_bytes: int | None = None,
+) -> CapturedRun | None:
+    """Execute a short-lived toolchain probe with capped output without import cycles."""
+    from vice_core.runner import run_captured_subprocess
+
+    out_cap = _MAX_PROBE_OUTPUT_BYTES if max_output_bytes is None else max_output_bytes
+    err_cap = _MAX_PROBE_STDERR_BYTES if max_stderr_bytes is None else max_stderr_bytes
+    res = run_captured_subprocess(
+        argv,
+        timeout_ms=max(1, int(timeout * 1000)),
+        max_output_bytes=out_cap,
+        max_stderr_bytes=err_cap,
+    )
+    if res.not_found or res.timed_out or res.cancelled or res.stdout_truncated or res.error:
+        return None
+    return res
+
+
 def probe_compiler_cached(
     executable: str,
     *,
@@ -111,20 +140,11 @@ def probe_compiler_cached(
     """Return cached ``(version_line, target_triple)`` for a C/C++ compiler executable."""
 
     def _run() -> tuple[str, str]:
-        try:
-            proc = subprocess.run(  # noqa: S603 - argv list, shell=False (AGENTS.md rule 3)
-                [executable, "--version"],
-                capture_output=True,
-                timeout=timeout,
-                shell=False,
-                creationflags=creation_flags(),
-            )
-        except (OSError, subprocess.SubprocessError):
-            return "", ""
-        if proc.returncode != 0:
+        proc = _run_probe_subprocess([executable, "--version"], timeout=timeout)
+        if proc is None or proc.exit_code != 0:
             return "", ""
 
-        lines = proc.stdout.decode("utf-8", errors="replace").splitlines()
+        lines = proc.stdout_text.splitlines()
         version = lines[0].strip() if lines else ""
         target = ""
         for line in lines[1:5]:
@@ -133,18 +153,9 @@ def probe_compiler_cached(
                 target = stripped.split(":", 1)[1].strip()
                 break
         if not target and allow_dumpmachine:
-            try:
-                dm = subprocess.run(  # noqa: S603 - argv list, shell=False (AGENTS.md rule 3)
-                    [executable, "-dumpmachine"],
-                    capture_output=True,
-                    timeout=timeout,
-                    shell=False,
-                    creationflags=creation_flags(),
-                )
-                if dm.returncode == 0:
-                    target = dm.stdout.decode("utf-8", errors="replace").strip()
-            except (OSError, subprocess.SubprocessError):
-                pass
+            dm = _run_probe_subprocess([executable, "-dumpmachine"], timeout=timeout)
+            if dm is not None and dm.exit_code == 0:
+                target = dm.stdout_text.strip()
         return version, target
 
     mode = "cc-dm" if allow_dumpmachine else "cc"
@@ -160,19 +171,10 @@ def probe_rustc_cached(
     """Return cached ``(version_line, host_triple)`` for a ``rustc`` executable."""
 
     def _run() -> tuple[str, str]:
-        try:
-            proc = subprocess.run(  # noqa: S603 - argv list, shell=False (AGENTS.md rule 3)
-                [executable, "--version", "--verbose"],
-                capture_output=True,
-                timeout=timeout,
-                shell=False,
-                creationflags=creation_flags(),
-            )
-        except (OSError, subprocess.SubprocessError):
+        proc = _run_probe_subprocess([executable, "--version", "--verbose"], timeout=timeout)
+        if proc is None or proc.exit_code != 0:
             return "", ""
-        if proc.returncode != 0:
-            return "", ""
-        lines = proc.stdout.decode("utf-8", errors="replace").splitlines()
+        lines = proc.stdout_text.splitlines()
         version = lines[0].strip() if lines else ""
         target = ""
         for line in lines[1:]:
@@ -196,22 +198,15 @@ def probe_tool_version_cached(
     """Return cached first-line version string for an external tool executable."""
 
     def _run() -> tuple[str, str]:
-        try:
-            proc = subprocess.run(  # noqa: S603 - argv list, shell=False (AGENTS.md rule 3)
-                [executable, version_flag],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=timeout,
-                check=False,
-                shell=False,
-                creationflags=creation_flags(),
-            )
-        except (OSError, subprocess.SubprocessError):
+        proc = _run_probe_subprocess([executable, version_flag], timeout=timeout)
+        if proc is None or proc.exit_code != 0:
             return "", ""
-        if proc.returncode != 0:
+        if proc.stdout_bytes:
+            text = proc.stdout_text.strip()
+        elif allow_stderr and not proc.stderr_truncated:
+            text = proc.stderr_text.strip()
+        else:
             return "", ""
-        raw = proc.stdout or (proc.stderr if allow_stderr else b"")
-        text = raw.decode("utf-8", errors="replace").strip()
         version = text.splitlines()[0].strip() if text else ""
         return version, ""
 

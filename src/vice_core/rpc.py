@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from vice_core import __version__
-from vice_core.config import SecurityBoundaryError, WorkspaceTrustStore
+from vice_core.config import MAX_PROJECT_CONFIG_BYTES, SecurityBoundaryError, WorkspaceTrustStore
 from vice_core.demangle import get_default_demangler
 from vice_core.diff import semantic_diff
 from vice_core.opcodes import explain_opcode
@@ -664,7 +664,7 @@ class RpcServer:
                 cfg_path = find_project_config_file(start)
                 if cfg_path is not None and not is_symlink_path(cfg_path):
                     all_candidates.append(cfg_path)
-                    if not _is_trusted_streaming(cfg_path, 8 * 1024 * 1024):
+                    if not _is_trusted_streaming(cfg_path, MAX_PROJECT_CONFIG_BYTES):
                         untrusted.append(cfg_path)
 
                 for db_path in find_all_compile_commands(start):

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from vice_core._md import md_code
 from vice_core.adapters.c_cpp import is_x86_target
 from vice_core.adapters.llvm_mca import split_mca_args
 from vice_core.codegen_diff import (
@@ -25,7 +26,7 @@ from vice_core.codegen_diff import (
 )
 from vice_core.config import WorkspaceTrustStore
 from vice_core.flag_policy import LLVM_MCA_POLICY, is_allowed
-from vice_core.process_utils import creation_flags, find_llvm_tool, probe_compiler_cached
+from vice_core.process_utils import find_llvm_tool, probe_compiler_cached
 from vice_core.proctree import kill_registered_tree
 from vice_core.registry import CompilerRegistry, compile_source, infer_source_language
 from vice_core.runner import run_captured_subprocess
@@ -40,6 +41,8 @@ _VERSIONED_BIN_RE = re.compile(
 _LLVM_DIR_RE = re.compile(r"^llvm-(?P<ver>\d+(?:\.\d+)?)$", re.IGNORECASE)
 _BREW_LLVM_RE = re.compile(r"^llvm@(?P<ver>\d+(?:\.\d+)?)$", re.IGNORECASE)
 _MSVC_VER_RE = re.compile(r"(?P<ver>\d+\.\d+(?:\.\d+)?)")
+_MAX_VSWHERE_BYTES = 1 * 1024 * 1024
+_MAX_VSWHERE_STDERR_BYTES = 64 * 1024
 
 ProbeFn = Callable[[str], tuple[str, str]]
 
@@ -101,24 +104,24 @@ def _discover_msvc_via_vswhere(
     """Query ``vswhere.exe`` safely (``shell=False``) for installed MSVC ``cl.exe`` tools."""
     if not vswhere_exe.is_file():
         return []
-    try:
-        proc = subprocess.run(  # noqa: S603 - fixed vswhere.exe path, shell=False
-            [str(vswhere_exe), "-all", "-products", "*", "-format", "json"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5.0,
-            shell=False,
-            check=False,
-            creationflags=creation_flags(),
-        )
-    except (OSError, subprocess.SubprocessError):
+    res = run_captured_subprocess(
+        [str(vswhere_exe), "-all", "-products", "*", "-format", "json"],
+        timeout_ms=5_000,
+        max_output_bytes=_MAX_VSWHERE_BYTES,
+        max_stderr_bytes=_MAX_VSWHERE_STDERR_BYTES,
+    )
+    if (
+        res.not_found
+        or res.timed_out
+        or res.cancelled
+        or res.stdout_truncated
+        or res.error
+        or res.exit_code != 0
+        or not res.stdout_text.strip()
+    ):
         return []
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return []
     try:
-        instances = json.loads(proc.stdout)
+        instances = json.loads(res.stdout_text)
     except json.JSONDecodeError:
         return []
     if not isinstance(instances, list):
@@ -780,10 +783,11 @@ def format_matrix_markdown(report: MatrixReport) -> str:
             if idx == report.best_index
             else (" (worst)" if idx == report.worst_index else "")
         )
+        label_md = md_code(entry.label, escape_pipes=True)
         if entry.ok and entry.metrics is not None:
             m = entry.metrics
             row = [
-                f"`{entry.label}`{tag}",
+                f"{label_md}{tag}",
                 str(m.instruction_count),
                 str(m.branch_count),
                 str(m.call_count),
@@ -798,9 +802,9 @@ def format_matrix_markdown(report: MatrixReport) -> str:
                 )
             row.extend([str(entry.compile_ms), "ok"])
         else:
-            row = [f"`{entry.label}`", "-", "-", "-", "-", "-"]
+            row = [label_md, "-", "-", "-", "-", "-"]
             if has_mca:
                 row.append("-")
-            row.extend([str(entry.compile_ms), entry.error or "error"])
+            row.extend([str(entry.compile_ms), md_code(entry.error or "error", escape_pipes=True)])
         lines.append(f"| {' | '.join(row)} |")
     return "\n".join(lines)

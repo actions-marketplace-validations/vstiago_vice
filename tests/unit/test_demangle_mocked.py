@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,10 +9,25 @@ import pytest
 
 from vice_core import demangle as dm
 from vice_core.demangle import Demangler, detect_abi, is_mangled
+from vice_core.runner import CapturedRun
 
 
-def _proc(stdout: str, returncode: int = 0) -> Any:
-    return SimpleNamespace(stdout=stdout.encode("utf-8"), stderr=b"", returncode=returncode)
+def _proc(
+    stdout: str,
+    returncode: int = 0,
+    *,
+    timed_out: bool = False,
+    stdout_truncated: bool = False,
+    error: str = "",
+) -> CapturedRun:
+    return CapturedRun(
+        exit_code=returncode,
+        stdout_bytes=stdout.encode("utf-8"),
+        stderr_bytes=b"",
+        timed_out=timed_out,
+        stdout_truncated=stdout_truncated,
+        error=error,
+    )
 
 
 # --- prefixes --------------------------------------------------------------------------------
@@ -109,11 +123,11 @@ def test_parse_undname_lines_plain_format_and_mismatch() -> None:
 
 
 def test_llvm_undname_nonzero_exit_still_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run(argv: list[str], **kwargs: Any) -> Any:
-        assert argv == ["llvm-undname"] and kwargs["shell"] is False
+    def fake_run(argv: list[str], **kwargs: Any) -> CapturedRun:
+        assert argv == ["llvm-undname"] and kwargs["max_output_bytes"] > 0
         return _proc("?f@@YAXXZ\nvoid __cdecl f(void)\n\n?x\nerror: Invalid mangled name\n", 1)
 
-    monkeypatch.setattr(dm.subprocess, "run", fake_run)
+    monkeypatch.setattr(dm, "run_captured_subprocess", fake_run)
     dem = Demangler(llvm_undname="llvm-undname", auto_discover=False)
     assert dem.demangle_many(["?f@@YAXXZ", "?x"]) == {
         "?f@@YAXXZ": "void __cdecl f(void)",
@@ -122,42 +136,44 @@ def test_llvm_undname_nonzero_exit_still_parsed(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_llvm_undname_oserror_falls_back_to_cxxfilt(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run(argv: list[str], **_kw: Any) -> Any:
+    def fake_run(argv: list[str], **_kw: Any) -> CapturedRun:
         if argv[0] == "llvm-undname":
-            raise OSError("missing")
+            return _proc("", 1, error="missing")
         return _proc("void f(void)\n")
 
-    monkeypatch.setattr(dm.subprocess, "run", fake_run)
+    monkeypatch.setattr(dm, "run_captured_subprocess", fake_run)
     dem = Demangler(llvm_undname="llvm-undname", llvm_cxxfilt="llvm-cxxfilt", auto_discover=False)
     assert dem.demangle("?f@@YAXXZ") == "void f(void)"
 
 
 def test_exec_line_tool_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     dem = Demangler(auto_discover=False)
-    monkeypatch.setattr(dm.subprocess, "run", lambda *_a, **_k: _proc("x\n", 1))
+    monkeypatch.setattr(dm, "run_captured_subprocess", lambda *_a, **_k: _proc("x\n", 1))
     assert dem._exec_line_tool(["t"], ["_Z1a"]) is None
-    monkeypatch.setattr(dm.subprocess, "run", lambda *_a, **_k: _proc("x\ny\n"))
+    monkeypatch.setattr(dm, "run_captured_subprocess", lambda *_a, **_k: _proc("x\ny\n"))
     assert dem._exec_line_tool(["t"], ["_Z1a"]) is None
-    monkeypatch.setattr(dm.subprocess, "run", lambda *_a, **_k: _proc("\r\n"))
+    monkeypatch.setattr(dm, "run_captured_subprocess", lambda *_a, **_k: _proc("\r\n"))
     assert dem._exec_line_tool(["t"], ["_Z1a"]) == ["_Z1a"]
-
-    def boom(*_a: Any, **_k: Any) -> Any:
-        raise subprocess.TimeoutExpired("t", 5.0)
-
-    monkeypatch.setattr(dm.subprocess, "run", boom)
+    monkeypatch.setattr(
+        dm, "run_captured_subprocess", lambda *_a, **_k: _proc("", -1, timed_out=True)
+    )
+    assert dem._exec_line_tool(["t"], ["_Z1a"]) is None
+    monkeypatch.setattr(
+        dm, "run_captured_subprocess", lambda *_a, **_k: _proc("x\n", 0, stdout_truncated=True)
+    )
     assert dem._exec_line_tool(["t"], ["_Z1a"]) is None
 
 
 def test_exec_undname_parses_and_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[int] = []
 
-    def fake_run(argv: list[str], **_kw: Any) -> Any:
+    def fake_run(argv: list[str], **_kw: Any) -> CapturedRun:
         syms = argv[1:]
         seen.append(len(syms))
         body = "\n".join(f'Undecoration of :- "{s}"\nis :- "u({s})"' for s in syms)
         return _proc(body + "\n")
 
-    monkeypatch.setattr(dm.subprocess, "run", fake_run)
+    monkeypatch.setattr(dm, "run_captured_subprocess", fake_run)
     dem = Demangler(undname="undname", auto_discover=False)
     batch = [f"?f{i}@@YAXXZ" for i in range(70)]
     res = dem.demangle_many(batch)
@@ -167,15 +183,11 @@ def test_exec_undname_parses_and_chunks(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_exec_undname_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     dem = Demangler(undname="undname", auto_discover=False)
-    monkeypatch.setattr(dm.subprocess, "run", lambda *_a, **_k: _proc("", 1))
+    monkeypatch.setattr(dm, "run_captured_subprocess", lambda *_a, **_k: _proc("", 1))
     assert dem._exec_undname(["?f@@YAXXZ"]) is None
-    monkeypatch.setattr(dm.subprocess, "run", lambda *_a, **_k: _proc("nothing\n"))
+    monkeypatch.setattr(dm, "run_captured_subprocess", lambda *_a, **_k: _proc("nothing\n"))
     assert dem._exec_undname(["?f@@YAXXZ"]) is None
-
-    def boom(*_a: Any, **_k: Any) -> Any:
-        raise OSError("gone")
-
-    monkeypatch.setattr(dm.subprocess, "run", boom)
+    monkeypatch.setattr(dm, "run_captured_subprocess", lambda *_a, **_k: _proc("", 1, error="gone"))
     assert dem._exec_undname(["?f@@YAXXZ"]) is None
     # All MSVC tools failing -> identity.
     assert dem.demangle("?f@@YAXXZ") == "?f@@YAXXZ"

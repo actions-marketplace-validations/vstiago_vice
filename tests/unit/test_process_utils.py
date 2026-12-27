@@ -2,29 +2,26 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from vice_core import process_utils
-from vice_core.runner import run_command_spec
+from vice_core import process_utils, runner
+from vice_core.runner import CapturedRun, run_command_spec
 from vice_core.schema import CommandSpec
 
 
-def _fake_completed(stdout: str, returncode: int = 0) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.CompletedProcess(
-        args=["fake"], returncode=returncode, stdout=stdout.encode("utf-8"), stderr=b""
-    )
+def _fake_completed(stdout: str, returncode: int = 0) -> CapturedRun:
+    return CapturedRun(exit_code=returncode, stdout_bytes=stdout.encode("utf-8"), stderr_bytes=b"")
 
 
 def test_probe_compiler_cached_positive_and_dumpmachine(monkeypatch: pytest.MonkeyPatch) -> None:
     process_utils.clear_probe_cache()
     calls: list[list[str]] = []
 
-    def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(argv: list[str], **_kwargs: object) -> CapturedRun:
         calls.append(argv)
         if "--version" in argv:
             return _fake_completed("gcc (Ubuntu) 13.2.0\nCopyright...\n")
@@ -32,7 +29,7 @@ def test_probe_compiler_cached_positive_and_dumpmachine(monkeypatch: pytest.Monk
             return _fake_completed("x86_64-linux-gnu\n")
         return _fake_completed("", returncode=1)
 
-    monkeypatch.setattr(process_utils.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "run_captured_subprocess", fake_run)
     v1, t1 = process_utils.probe_compiler_cached("/fake/gcc")
     v2, t2 = process_utils.probe_compiler_cached("/fake/gcc")
     assert (v1, t1) == ("gcc (Ubuntu) 13.2.0", "x86_64-linux-gnu")
@@ -45,14 +42,14 @@ def test_probe_compiler_cached_negative_ttl(monkeypatch: pytest.MonkeyPatch) -> 
     now = [100.0]
     calls = 0
 
-    def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(argv: list[str], **_kwargs: object) -> CapturedRun:
         nonlocal calls
         calls += 1
         if calls == 1:
             return _fake_completed("", returncode=1)
         return _fake_completed("clang version 18.1.0\nTarget: x86_64-pc-linux-gnu\n")
 
-    monkeypatch.setattr(process_utils.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "run_captured_subprocess", fake_run)
     monkeypatch.setattr(process_utils.time, "monotonic", lambda: now[0])
 
     # First call fails and is negative-cached for 5s.
@@ -77,12 +74,12 @@ def test_probe_rustc_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     process_utils.clear_probe_cache()
     calls = 0
 
-    def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(argv: list[str], **_kwargs: object) -> CapturedRun:
         nonlocal calls
         calls += 1
         return _fake_completed("rustc 1.82.0\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\n")
 
-    monkeypatch.setattr(process_utils.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "run_captured_subprocess", fake_run)
     assert process_utils.probe_rustc_cached("/fake/rustc") == (
         "rustc 1.82.0",
         "x86_64-unknown-linux-gnu",

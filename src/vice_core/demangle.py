@@ -11,17 +11,20 @@ from __future__ import annotations
 import ctypes
 import re
 import shutil
-import subprocess
 import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
 
-from vice_core.process_utils import creation_flags, find_llvm_tool
+from vice_core.process_utils import find_llvm_tool
+from vice_core.runner import run_captured_subprocess
 from vice_core.schema import AbiKind
 
 MAX_DEMANGLE_CACHE_ENTRIES: int = 16_384
+_DEMANGLE_TIMEOUT_MS: int = 5_000
+_MAX_DEMANGLE_OUTPUT_BYTES: int = 4 * 1024 * 1024
+_MAX_DEMANGLE_STDERR_BYTES: int = 256 * 1024
 _DBGHELP_LOCK = threading.Lock()
 _DBGHELP_FN: Any = None
 _DBGHELP_INIT = False
@@ -287,36 +290,37 @@ class Demangler:
         if self._llvm_undname is None:
             return None
         payload = ("\n".join(batch) + "\n").encode("utf-8")
-        try:
-            proc = subprocess.run(  # noqa: S603 - argv list, shell=False (AGENTS.md rule 3)
-                [self._llvm_undname],
-                input=payload,
-                capture_output=True,
-                timeout=5.0,
-                shell=False,
-                creationflags=creation_flags(),
-            )
-        except (OSError, subprocess.SubprocessError):
+        res = run_captured_subprocess(
+            [self._llvm_undname],
+            timeout_ms=_DEMANGLE_TIMEOUT_MS,
+            max_output_bytes=_MAX_DEMANGLE_OUTPUT_BYTES,
+            max_stderr_bytes=_MAX_DEMANGLE_STDERR_BYTES,
+            stdin_bytes=payload,
+        )
+        if res.not_found or res.timed_out or res.cancelled or res.stdout_truncated or res.error:
             return None
         # llvm-undname exits 1 if ANY symbol is invalid but still reports every symbol.
-        return _parse_undname_lines(proc.stdout.decode("utf-8", errors="replace"), batch)
+        return _parse_undname_lines(res.stdout_text, batch)
 
     def _exec_line_tool(self, argv: list[str], batch: list[str]) -> list[str] | None:
         payload = ("\n".join(batch) + "\n").encode("utf-8")
-        try:
-            proc = subprocess.run(  # noqa: S603 - argv list, shell=False (AGENTS.md rule 3)
-                argv,
-                input=payload,
-                capture_output=True,
-                timeout=5.0,
-                shell=False,
-                creationflags=creation_flags(),
-            )
-        except (OSError, subprocess.SubprocessError):
+        res = run_captured_subprocess(
+            argv,
+            timeout_ms=_DEMANGLE_TIMEOUT_MS,
+            max_output_bytes=_MAX_DEMANGLE_OUTPUT_BYTES,
+            max_stderr_bytes=_MAX_DEMANGLE_STDERR_BYTES,
+            stdin_bytes=payload,
+        )
+        if (
+            res.not_found
+            or res.timed_out
+            or res.cancelled
+            or res.stdout_truncated
+            or res.error
+            or res.exit_code != 0
+        ):
             return None
-        if proc.returncode != 0:
-            return None
-        lines = proc.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n").splitlines()
+        lines = res.stdout_text.splitlines()
         if len(lines) != len(batch):
             return None
         return [line.strip() or orig for line, orig in zip(lines, batch, strict=True)]
@@ -329,20 +333,23 @@ class Demangler:
         chunk_size = 64
         for idx in range(0, len(batch), chunk_size):
             chunk = batch[idx : idx + chunk_size]
-            try:
-                proc = subprocess.run(  # noqa: S603 - argv list, shell=False (AGENTS.md rule 3)
-                    [self._undname, *chunk],
-                    capture_output=True,
-                    timeout=5.0,
-                    shell=False,
-                    creationflags=creation_flags(),
-                )
-            except (OSError, subprocess.SubprocessError):
-                return None
-            if proc.returncode != 0:
+            res = run_captured_subprocess(
+                [self._undname, *chunk],
+                timeout_ms=_DEMANGLE_TIMEOUT_MS,
+                max_output_bytes=_MAX_DEMANGLE_OUTPUT_BYTES,
+                max_stderr_bytes=_MAX_DEMANGLE_STDERR_BYTES,
+            )
+            if (
+                res.not_found
+                or res.timed_out
+                or res.cancelled
+                or res.stdout_truncated
+                or res.error
+                or res.exit_code != 0
+            ):
                 return None
             parsed: list[str] = []
-            for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
+            for line in res.stdout_text.splitlines():
                 marker = "is :- "
                 if marker in line:
                     val = line.split(marker, 1)[1].strip()

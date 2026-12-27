@@ -492,8 +492,13 @@ def _load_trusted_index(
     if trusted_bytes is None:
         return None
     index = _build_index(trusted_bytes)
-    # Only cache under ``expected`` if the trust record did not change mid-read.
-    if st.st_size <= MAX_DB_CACHE_BYTES and store.trusted_digest(db_path) == expected:
+    actual_size = len(trusted_bytes)
+    # Only cache under ``expected`` if the file size and trust record stayed consistent mid-read.
+    if (
+        actual_size == st.st_size
+        and actual_size <= MAX_DB_CACHE_BYTES
+        and store.trusted_digest(db_path) == expected
+    ):
         global _DB_CACHE_BYTES
         with _DB_CACHE_LOCK:
             previous = _DB_CACHE.pop(key, None)
@@ -501,11 +506,11 @@ def _load_trusted_index(
                 _DB_CACHE_BYTES = max(0, _DB_CACHE_BYTES - previous.size)
             _DB_CACHE[key] = _CachedDb(
                 mtime_ns=st.st_mtime_ns,
-                size=st.st_size,
+                size=actual_size,
                 content_hash=expected,
                 entries_by_file=index,
             )
-            _DB_CACHE_BYTES += st.st_size
+            _DB_CACHE_BYTES += actual_size
             _evict_db_cache_locked()
     return index
 
