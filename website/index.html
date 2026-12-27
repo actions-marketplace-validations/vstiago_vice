@@ -409,6 +409,12 @@
       border-radius: var(--radius);
       overflow: hidden;
     }
+    .code-wrap + .code-wrap { margin-top: 12px; }
+    .code-note {
+      margin: 14px 0 8px;
+      font-size: 0.88rem;
+      color: var(--fg-muted);
+    }
     .code-wrap pre {
       margin: 0;
       padding: 20px 22px;
@@ -789,9 +795,12 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
         <div class="install-panel" data-install-panel="native">
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
-            <pre><code>git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
-# doc/tags is gitignored; generate local help tags once for :help vice:
-:helptags ~/.vim/pack/plugins/start/vice/doc</code></pre>
+            <pre><code>git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice</code></pre>
+          </div>
+          <p class="code-note"><code>doc/tags</code> is gitignored; run this Vim command once for <code>:help vice</code>:</p>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">Copy</button>
+            <pre><code>:helptags ~/.vim/pack/plugins/start/vice/doc</code></pre>
           </div>
         </div>
 
