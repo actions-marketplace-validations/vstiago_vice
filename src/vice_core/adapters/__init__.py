@@ -6,20 +6,22 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from vice_core.adapters.base import CompilerAdapter, CompilerDescriptor
-    from vice_core.adapters.c_cpp import ClangAdapter, GccAdapter
-    from vice_core.adapters.custom import CustomAdapter
-    from vice_core.adapters.go import GoAdapter
-    from vice_core.adapters.java import JavaAdapter
-    from vice_core.adapters.llvm_ir import LlvmIrAdapter
-    from vice_core.adapters.llvm_mca import LlvmMcaAdapter
-    from vice_core.adapters.msvc import MsvcAdapter
-    from vice_core.adapters.objdump import ObjdumpAdapter
-    from vice_core.adapters.python_ast import PythonAstAdapter
-    from vice_core.adapters.python_dis import PythonDisAdapter
-    from vice_core.adapters.rust import RustcAdapter
-    from vice_core.adapters.wasm import WasmAdapter
-    from vice_core.adapters.zig import ZigAdapter
+    from vice_core.adapters.base import CompilerAdapter as CompilerAdapter
+    from vice_core.adapters.base import CompilerDescriptor as CompilerDescriptor
+    from vice_core.adapters.c_cpp import ClangAdapter as ClangAdapter
+    from vice_core.adapters.c_cpp import GccAdapter as GccAdapter
+    from vice_core.adapters.custom import CustomAdapter as CustomAdapter
+    from vice_core.adapters.go import GoAdapter as GoAdapter
+    from vice_core.adapters.java import JavaAdapter as JavaAdapter
+    from vice_core.adapters.llvm_ir import LlvmIrAdapter as LlvmIrAdapter
+    from vice_core.adapters.llvm_mca import LlvmMcaAdapter as LlvmMcaAdapter
+    from vice_core.adapters.msvc import MsvcAdapter as MsvcAdapter
+    from vice_core.adapters.objdump import ObjdumpAdapter as ObjdumpAdapter
+    from vice_core.adapters.python_ast import PythonAstAdapter as PythonAstAdapter
+    from vice_core.adapters.python_dis import PythonDisAdapter as PythonDisAdapter
+    from vice_core.adapters.rust import RustcAdapter as RustcAdapter
+    from vice_core.adapters.wasm import WasmAdapter as WasmAdapter
+    from vice_core.adapters.zig import ZigAdapter as ZigAdapter
 
 _EXPORTS: dict[str, str] = {
     "ClangAdapter": "vice_core.adapters.c_cpp",
@@ -40,24 +42,7 @@ _EXPORTS: dict[str, str] = {
     "ZigAdapter": "vice_core.adapters.zig",
 }
 
-__all__ = [
-    "ClangAdapter",
-    "CompilerAdapter",
-    "CompilerDescriptor",
-    "CustomAdapter",
-    "GccAdapter",
-    "GoAdapter",
-    "JavaAdapter",
-    "LlvmIrAdapter",
-    "LlvmMcaAdapter",
-    "MsvcAdapter",
-    "ObjdumpAdapter",
-    "PythonAstAdapter",
-    "PythonDisAdapter",
-    "RustcAdapter",
-    "WasmAdapter",
-    "ZigAdapter",
-]
+__all__ = sorted(_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:

@@ -301,7 +301,10 @@ def _explain_sql(
 
     stmts = _split_sql_statements_with_lines(source_text)
     if not stmts:
-        return True, "; (empty SQL buffer)\n", "", None, False
+        empty_msg = "; (empty SQL buffer)\n"
+        if len(empty_msg.encode("utf-8")) > max_output_bytes:
+            return True, "", "", None, True
+        return True, empty_msg, "", None, False
 
     deadline = None if timeout_ms is None else time.monotonic() + max(timeout_ms, 1) / 1000.0
     abort: list[str] = []
@@ -318,11 +321,12 @@ def _explain_sql(
         conn = _sandboxed_connection(deadline, cancel_event, abort, phase=phase)
     except sqlite3.Error as exc:
         return False, "", f"<stdin>:1:1: error: {exc}", None, False
-    out_lines: list[str] = [
+    header_lines = (
         f"; SQLite {sqlite3.sqlite_version} VDBE bytecode (:memory:)",
         "; addr  opcode           p1    p2    p3    p4                      p5  comment",
-    ]
-    total_out_bytes = sum(len(ln.encode("utf-8")) + 1 for ln in out_lines)
+    )
+    out_lines: list[str] = []
+    total_out_bytes = 0
     truncated = False
     explained_any = False
 
@@ -337,6 +341,9 @@ def _explain_sql(
         return True
 
     try:
+        for hdr in header_lines:
+            if not _append_line(hdr):
+                break
         cur = conn.cursor()
         for start_line, stmt in stmts:
             if truncated:
@@ -416,7 +423,8 @@ def _explain_sql(
     finally:
         conn.close()
 
-    return True, "\n".join(out_lines) + "\n", "", None, truncated
+    output = ("\n".join(out_lines) + "\n") if out_lines else ""
+    return True, output, "", None, truncated
 
 
 class SqliteVdbeAdapter:

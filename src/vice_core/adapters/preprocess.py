@@ -6,6 +6,7 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
+from vice_core.adapters.base import CompilerDescriptor
 from vice_core.adapters.c_cpp import (
     ClangAdapter,
     GccAdapter,
@@ -50,6 +51,21 @@ class PreprocessAdapter(ClangAdapter):
         if shutil.which(gcc_exe) or Path(gcc_exe).is_file():
             return gcc_exe
         return exe
+
+    def detect(self) -> CompilerDescriptor:
+        exe = self._resolve_driver(self._default_lang)
+        available = bool(self._executable_override or shutil.which(exe) or Path(exe).is_file())
+        version, target = self._get_version_and_target(exe) if available else ("", "")
+        return CompilerDescriptor(
+            id=self._id,
+            name=self._name,
+            executable=exe,
+            languages=self.languages,
+            available=available,
+            version=version,
+            target=target,
+            source="builtin",
+        )
 
     def flag_policy(self) -> FlagPolicy:
         """Allowlist for flags from untrusted callers (see vice_core.flag_policy)."""
