@@ -18,6 +18,7 @@ from vice_core.config import (
     load_user_matrix_presets,
 )
 from vice_core.registry import CompilerRegistry
+from vice_core.runner import CapturedRun
 
 
 def _make_exe(path: Path) -> Path:
@@ -76,16 +77,14 @@ def test_discover_msvc_via_mocked_vswhere(tmp_path: Path, monkeypatch: pytest.Mo
     vswhere = tmp_path / "vswhere.exe"
     _make_exe(vswhere)
 
-    class _FakeProc:
-        returncode = 0
-        stdout = json.dumps([{"installationPath": str(vs_root)}])
+    payload = json.dumps([{"installationPath": str(vs_root)}]).encode("utf-8")
 
-    def fake_run(argv: list[str], **kwargs: Any) -> _FakeProc:
+    def fake_run(argv: list[str], **kwargs: Any) -> CapturedRun:
         assert argv[0] == str(vswhere)
-        assert kwargs.get("shell") is False
-        return _FakeProc()
+        assert kwargs.get("max_output_bytes", 0) > 0
+        return CapturedRun(exit_code=0, stdout_bytes=payload, stderr_bytes=b"")
 
-    monkeypatch.setattr(matrix.subprocess, "run", fake_run)
+    monkeypatch.setattr(matrix, "run_captured_subprocess", fake_run)
     found = matrix.discover_versioned_toolchains(
         path_env="",
         llvm_roots=[],
