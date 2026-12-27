@@ -156,7 +156,8 @@ def test_elisp_issue_387_invariants() -> None:
     ensure_body = text[ensure_start : text.index("(defun ", ensure_start + 1)]
     assert "vice--crash-backoff-max-seconds" in ensure_body
     assert "max 0.0" in ensure_body
-    assert "(- vice--backoff-until (float-time))" in ensure_body
+    assert "(- vice--backoff-until now)" in ensure_body
+    assert "(setq vice--backoff-until (+ now vice--crash-backoff-max-seconds))" in ensure_body
 
     # Synchronous send errors clean pending entry and invoke callback.
     rpc_start = text.index("(defun vice--rpc-request")
