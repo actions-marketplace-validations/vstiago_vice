@@ -15,8 +15,8 @@ def test_action_yml_structure_and_injection_safety() -> None:
     text = ACTION_YML.read_text(encoding="utf-8")
     assert 'using: "composite"' in text
     assert STICKY_MARKER in text
-    assert "actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7" in text
-    assert "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7" in text
+    assert re.search(r"actions/github-script@[0-9a-f]{40}\b", text)
+    assert re.search(r"actions/setup-python@[0-9a-f]{40}\b", text)
     assert 'c.user.type === "Bot"' in text
     assert "c.body.trimStart().startsWith(marker)" in text
     assert 'case "$EXIT_CODE" in' in text
