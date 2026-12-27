@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib
 import os
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -528,16 +527,18 @@ def test_preprocess_parser_reexport_and_runner_skips_unused_tempdir(
 def test_probe_tool_version_cached_reuses_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from vice_core import runner
+
     process_utils.clear_probe_cache()
     exe = tmp_path / "fake_tool"
     exe.write_text("", encoding="utf-8")
     calls: list[list[str]] = []
 
-    def _fake_run(argv: list[str], **_k: Any) -> subprocess.CompletedProcess[bytes]:
+    def _fake_run(argv: list[str], **_k: Any) -> runner.CapturedRun:
         calls.append(list(argv))
-        return subprocess.CompletedProcess(argv, 0, stdout=b"v1.2.3\nextra\n", stderr=b"")
+        return runner.CapturedRun(exit_code=0, stdout_bytes=b"v1.2.3\nextra\n", stderr_bytes=b"")
 
-    monkeypatch.setattr(subprocess, "run", _fake_run)
+    monkeypatch.setattr(runner, "run_captured_subprocess", _fake_run)
     assert process_utils.probe_tool_version_cached(str(exe), version_flag="-v") == "v1.2.3"
     assert process_utils.probe_tool_version_cached(str(exe), version_flag="-v") == "v1.2.3"
     assert len(calls) == 1

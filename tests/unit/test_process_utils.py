@@ -14,9 +14,7 @@ from vice_core.schema import CommandSpec
 
 
 def _fake_completed(stdout: str, returncode: int = 0) -> CapturedRun:
-    return CapturedRun(
-        exit_code=returncode, stdout_bytes=stdout.encode("utf-8"), stderr_bytes=b""
-    )
+    return CapturedRun(exit_code=returncode, stdout_bytes=stdout.encode("utf-8"), stderr_bytes=b"")
 
 
 def test_probe_compiler_cached_positive_and_dumpmachine(monkeypatch: pytest.MonkeyPatch) -> None:

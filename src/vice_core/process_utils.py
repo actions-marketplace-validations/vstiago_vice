@@ -111,17 +111,19 @@ def _run_probe_subprocess(
     argv: list[str],
     *,
     timeout: float,
-    max_output_bytes: int = _MAX_PROBE_OUTPUT_BYTES,
-    max_stderr_bytes: int = _MAX_PROBE_STDERR_BYTES,
+    max_output_bytes: int | None = None,
+    max_stderr_bytes: int | None = None,
 ) -> CapturedRun | None:
     """Execute a short-lived toolchain probe with capped output without import cycles."""
     from vice_core.runner import run_captured_subprocess
 
+    out_cap = _MAX_PROBE_OUTPUT_BYTES if max_output_bytes is None else max_output_bytes
+    err_cap = _MAX_PROBE_STDERR_BYTES if max_stderr_bytes is None else max_stderr_bytes
     res = run_captured_subprocess(
         argv,
         timeout_ms=max(1, int(timeout * 1000)),
-        max_output_bytes=max_output_bytes,
-        max_stderr_bytes=max_stderr_bytes,
+        max_output_bytes=out_cap,
+        max_stderr_bytes=err_cap,
     )
     if res.not_found or res.timed_out or res.cancelled or res.stdout_truncated or res.error:
         return None

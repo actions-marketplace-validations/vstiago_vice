@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -186,9 +187,7 @@ def test_exec_undname_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     assert dem._exec_undname(["?f@@YAXXZ"]) is None
     monkeypatch.setattr(dm, "run_captured_subprocess", lambda *_a, **_k: _proc("nothing\n"))
     assert dem._exec_undname(["?f@@YAXXZ"]) is None
-    monkeypatch.setattr(
-        dm, "run_captured_subprocess", lambda *_a, **_k: _proc("", 1, error="gone")
-    )
+    monkeypatch.setattr(dm, "run_captured_subprocess", lambda *_a, **_k: _proc("", 1, error="gone"))
     assert dem._exec_undname(["?f@@YAXXZ"]) is None
     # All MSVC tools failing -> identity.
     assert dem.demangle("?f@@YAXXZ") == "?f@@YAXXZ"
