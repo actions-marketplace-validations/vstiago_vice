@@ -139,7 +139,7 @@ Step through Clang LLVM (or `mlir-opt`) optimization passes with `]p`/`[p`, seei
 ![Interactive LLVM optimization pass explorer in vice](https://raw.githubusercontent.com/vstiago/vice/main/docs/assets/demo-passes.gif)
 
 ### Reusable GitHub Action & Sticky PR Codegen Report
-Gate pull requests with `.vice-ci.toml` and `vstiago/vice@v0.9.0` (`vice ci-check`) posting a bot-only sticky Markdown report:
+Gate pull requests with `.vice-ci.toml` and `vstiago/vice@v0.9.1` (`vice ci-check`) posting a bot-only sticky Markdown report:
 
 ![GitHub Action PR codegen diff report in vice](https://raw.githubusercontent.com/vstiago/vice/main/docs/assets/demo-action-comment.gif)
 
@@ -240,7 +240,7 @@ permissions:
 steps:
   - uses: actions/checkout@v7
     with: { fetch-depth: 0 }
-  - uses: vstiago/vice@v0.9.0
+  - uses: vstiago/vice@v0.9.1
     with:
       manifest: .vice-ci.toml
       comment: "true"
