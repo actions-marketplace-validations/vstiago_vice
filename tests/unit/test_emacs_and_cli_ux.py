@@ -147,6 +147,71 @@ def test_elisp_refresh_compilers_captures_interactive_before_lambda() -> None:
     assert fn_body.index("called-interactively-p") < fn_body.index("(lambda ")
 
 
+def test_elisp_issue_387_invariants() -> None:
+    text = VICE_EL.read_text(encoding="utf-8")
+    test_text = VICE_TEST_EL.read_text(encoding="utf-8")
+
+    # Backoff remaining time clamped against backward clock jumps.
+    ensure_start = text.index("(defun vice--ensure-process")
+    ensure_body = text[ensure_start : text.index("(defun ", ensure_start + 1)]
+    assert "vice--crash-backoff-max-seconds" in ensure_body
+    assert "max 0.0" in ensure_body
+    assert "(- vice--backoff-until now)" in ensure_body
+    assert "(setq vice--backoff-until (+ now vice--crash-backoff-max-seconds))" in ensure_body
+
+    # Synchronous send errors clean pending entry and invoke callback.
+    rpc_start = text.index("(defun vice--rpc-request")
+    rpc_body = text[rpc_start : text.index(";;;###autoload", rpc_start)]
+    assert "condition-case err" in rpc_body
+    send_idx = rpc_body.index("process-send-string")
+    assert rpc_body.rindex("condition-case err", 0, send_idx) < send_idx
+    assert "(remhash id vice--pending)" in rpc_body[send_idx:]
+
+    # Palette docstrings clarify overlays read vice-sync-face-1..16.
+    for var_name in ("vice-sync-colors", "vice-sync-light-colors"):
+        m = re.search(rf"\(defcustom {var_name}\b.*?:type", text, re.DOTALL)
+        assert m is not None
+        assert "vice-sync-face-1" in m.group(0)
+        assert "vice-sync-face-16" in m.group(0)
+
+    # One-time silent compiler refresh guard & session resets.
+    assert "(defvar vice--compilers-refreshed nil" in text
+    dispatch_start = text.index("(defun vice--dispatch-message")
+    dispatch_body = text[dispatch_start : text.index("(defun ", dispatch_start + 1)]
+    assert "vice--compilers-refreshed" in dispatch_body
+    assert "(process-live-p vice--process)" in dispatch_body
+    assert "(vice-refresh-compilers)" in dispatch_body
+
+    sentinel_start = text.index("(defun vice--process-sentinel")
+    sentinel_body = text[sentinel_start : text.index("(defun ", sentinel_start + 1)]
+    assert "(setq vice--compilers-refreshed nil)" in sentinel_body
+
+    stop_start = text.index("(defun vice-stop")
+    stop_body = text[stop_start:]
+    assert "(setq vice--compilers-refreshed nil)" in stop_body
+
+    # Check docstring first lines stay <= 80 chars in both Elisp files.
+    for path, src in ((VICE_EL, text), (VICE_TEST_EL, test_text)):
+        for match in re.finditer(
+            r'^\s*\((?:defun|defvar|defcustom|ert-deftest)\b[^\n]*\n(?:\s*[^\n"]*)*?\s*"([^"\n]+)',
+            src,
+            re.MULTILINE,
+        ):
+            first_doc = match.group(1)
+            assert len(first_doc) <= 80, (
+                f"{path.name}: docstring first line exceeds 80 chars ({len(first_doc)}): "
+                f"{first_doc!r}"
+            )
+
+    # New ERT tests exist in vice-test.el.
+    for ert_name in (
+        "vice-test-backoff-clamped-on-clock-jump",
+        "vice-test-rpc-send-error-cleans-pending",
+        "vice-test-auto-refresh-compilers-once",
+    ):
+        assert f"(ert-deftest {ert_name} " in test_text
+
+
 # ---------------------------------------------------------------------------
 # CLI UX consistency checks
 # ---------------------------------------------------------------------------

@@ -12,6 +12,8 @@ pip install vice-core
 
 If `vice.pythonPath` is unset, the extension tries `vice` on `PATH` and then platform-ordered `python3` / `python` interpreters (`python` first on Windows, `python3` first on POSIX), logging worker diagnostics to the **`vice`** Output channel.
 
+> **`vice.pythonPath` & Remote SSH / WSL**: `vice.pythonPath` uses `"scope": "application"` so untrusted repositories cannot redirect the worker executable through workspace settings. On Remote SSH or WSL, either put `vice` / `python3` on the remote host's `PATH` (recommended) or configure `vice.pythonPath` in your User/Application settings instead of `.vscode/settings.json`.
+
 ## Features
 
 - **Live Compiler Explorer (`Vice: Open Compiler Output`)**: Opens a read-only `vice://` side pane covering the full `LANGUAGE_ID_MAP` scope: C, C++, Objective-C/C++, CUDA, HIP, GLSL, HLSL, OpenCL, MLIR, Rust, Go, Zig, Swift, OCaml, Haskell (incl. literate), Nim, Odin, Python, Java, JavaScript, Lua, and SQL.

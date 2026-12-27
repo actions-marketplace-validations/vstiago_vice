@@ -78,7 +78,7 @@
           "type": "string",
           "scope": "application",
           "default": "",
-          "description": "Path to Python 3.11+ interpreter with vice-core installed (leave empty to auto-detect `vice` or `python3`)."
+          "description": "Path to Python 3.11+ interpreter with vice-core installed (leave empty to auto-detect `vice`, or `python` on Windows / `python3` on POSIX)."
         },
         "vice.defaultCompiler": {
           "type": "string",

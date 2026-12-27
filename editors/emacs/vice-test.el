@@ -281,6 +281,50 @@
     (should (equal vice--cached-compilers '("gcc" "extra-cc")))
     (should (member "extra-cc" seen))))
 
+(ert-deftest vice-test-backoff-clamped-on-clock-jump ()
+  "Remaining backoff delay is clamped to `vice--crash-backoff-max-seconds'."
+  (let ((vice--process nil)
+        (vice--backoff-until (+ (float-time) 3600.0)))
+    (let ((err (should-error (vice--ensure-process) :type 'error)))
+      (should (<= (- vice--backoff-until (float-time)) vice--crash-backoff-max-seconds))
+      (should (string-match-p
+               (regexp-quote (format "%.1fs" vice--crash-backoff-max-seconds))
+               (error-message-string err))))))
+
+(ert-deftest vice-test-rpc-send-error-cleans-pending ()
+  "Synchronous `process-send-string' errors remove the pending request entry."
+  (let ((vice--pending (make-hash-table :test 'eql))
+        (vice--next-id 1)
+        (captured-err nil))
+    (cl-letf (((symbol-function 'vice--ensure-process) (lambda () 'fake-proc))
+              ((symbol-function 'process-send-string)
+               (lambda (_proc _data) (signal 'error '("broken pipe")))))
+      (should (null (vice--rpc-request
+                     "ping"
+                     nil
+                     (lambda (_res err) (setq captured-err err))))))
+    (should (= (hash-table-count vice--pending) 0))
+    (should (string-match-p "broken pipe" (alist-get 'message captured-err)))))
+
+(ert-deftest vice-test-auto-refresh-compilers-once ()
+  "First live RPC response triggers one silent `vice-refresh-compilers' call."
+  (let ((vice--process 'live-proc)
+        (vice--pending (make-hash-table :test 'eql))
+        (vice--consecutive-crashes 0)
+        (vice--backoff-until 0.0)
+        (vice--compilers-refreshed nil)
+        (refresh-count 0))
+    (cl-letf (((symbol-function 'process-live-p) (lambda (_proc) t))
+              ((symbol-function 'delete-process) (lambda (_proc) nil))
+              ((symbol-function 'vice-refresh-compilers)
+               (lambda (&optional _cb) (setq refresh-count (1+ refresh-count)))))
+      (vice--dispatch-message '((id . 1) (result . ((ok . t)))))
+      (vice--dispatch-message '((id . 2) (result . ((ok . t)))))
+      (should (= refresh-count 1))
+      (should vice--compilers-refreshed)
+      (vice-stop)
+      (should-not vice--compilers-refreshed))))
+
 (provide 'vice-test)
 
 ;;; vice-test.el ends here

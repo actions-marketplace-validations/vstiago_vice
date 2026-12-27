@@ -58,7 +58,8 @@
     "#381d22" "#173036" "#292e1a" "#361c2e"
     "#1b3326" "#211f3b" "#382616" "#182b3a"
     "#2a2a2e" "#36201c" "#17332f" "#2e1e36")
-  "Sixteen-color dark-background palette for bidirectional sync lookup helpers."
+  "Sixteen-color dark palette for bidirectional sync lookup helpers.
+Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
   :type '(repeat string)
   :group 'vice)
 
@@ -67,7 +68,8 @@
     "#ffe8ec" "#e0f7fa" "#f9fbe7" "#fce4ec"
     "#e8f5e9" "#ede7f6" "#fff3e0" "#e1f5fe"
     "#eeeeee" "#fbe9e7" "#e0f2f1" "#f3e5f5")
-  "Sixteen-color light-background palette for bidirectional sync lookup helpers."
+  "Sixteen-color light palette for bidirectional sync lookup helpers.
+Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
   :type '(repeat string)
   :group 'vice)
 
@@ -250,6 +252,9 @@
 (defvar vice--cached-compilers nil
   "Compiler IDs dynamically fetched from `vice serve' via `list_compilers'.")
 
+(defvar vice--compilers-refreshed nil
+  "Non-nil after auto-refreshing compilers for the active worker session.")
+
 (defvar vice--rx-buffer ""
   "Incomplete trailing NDJSON chunk buffered from `vice--process'.")
 
@@ -400,13 +405,21 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
   "Dispatch a single parsed JSON-RPC 2.0 object MSG."
   (when (and (listp msg) (consp (car-safe msg)))
     (let* ((id (alist-get 'id msg))
-           (cb (and (integerp id) (gethash id vice--pending))))
+           (cb (and (integerp id) (gethash id vice--pending)))
+           (should-refresh nil))
       (when (integerp id)
         (setq vice--consecutive-crashes 0
-              vice--backoff-until 0.0))
+              vice--backoff-until 0.0)
+        (when (and (not vice--compilers-refreshed)
+                   vice--process
+                   (process-live-p vice--process))
+          (setq vice--compilers-refreshed t
+                should-refresh t)))
       (when cb
         (remhash id vice--pending)
-        (funcall cb (alist-get 'result msg) (alist-get 'error msg))))))
+        (funcall cb (alist-get 'result msg) (alist-get 'error msg)))
+      (when (and should-refresh vice--process (process-live-p vice--process))
+        (vice-refresh-compilers)))))
 
 (defun vice--process-filter (_proc chunk)
   "Process filter reading NDJSON lines from `vice serve'."
@@ -427,6 +440,7 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
   (when (and (eq proc vice--process) (not (process-live-p proc)))
     (let ((uptime (- (float-time) vice--process-start-time)))
       (setq vice--process nil)
+      (setq vice--compilers-refreshed nil)
       (setq vice--rx-buffer "")
       (vice--record-process-exit event uptime)
       (vice--fail-all-pending (format "vice serve exited: %s" (string-trim event))))))
@@ -434,7 +448,11 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
 (defun vice--ensure-process ()
   "Return live `vice serve' process, starting one if necessary."
   (unless (and vice--process (process-live-p vice--process))
-    (let ((remaining (- vice--backoff-until (float-time))))
+    (let* ((now (float-time))
+           (raw-remaining (- vice--backoff-until now))
+           (remaining (min vice--crash-backoff-max-seconds (max 0.0 raw-remaining))))
+      (when (> raw-remaining vice--crash-backoff-max-seconds)
+        (setq vice--backoff-until (+ now vice--crash-backoff-max-seconds)))
       (when (> remaining 0.0)
         (error "vice serve crashed repeatedly; backing off for %.1fs" remaining)))
     (setq vice--rx-buffer "")
@@ -471,8 +489,14 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
                         (params . ,params))))
         (setq vice--next-id (1+ vice--next-id))
         (puthash id callback vice--pending)
-        (process-send-string proc (concat (json-serialize payload) "\n"))
-        id))))
+        (condition-case err
+            (progn
+              (process-send-string proc (concat (json-serialize payload) "\n"))
+              id)
+          (error
+           (remhash id vice--pending)
+           (funcall callback nil `((code . -32000) (message . ,(error-message-string err))))
+           nil))))))
 
 ;;;###autoload
 (defun vice-refresh-compilers (&optional callback)
@@ -692,6 +716,7 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
   (setq vice--process-start-time 0.0)
   (setq vice--consecutive-crashes 0)
   (setq vice--backoff-until 0.0)
+  (setq vice--compilers-refreshed nil)
   (setq vice--rx-buffer "")
   (vice--fail-all-pending "vice serve stopped"))
 
