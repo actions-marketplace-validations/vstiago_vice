@@ -201,9 +201,11 @@ jobs:
         run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath vsix/*.vsix
 
   publish-openvsx:
-    name: Publish VS Code Extension to Open VSX
+    name: Publish VS Code Extension to Open VSX (trusted publishing)
     needs: build-vscode
-    # Opt-in: set repository variable OPENVSX_PUBLISH=true and secret OVSX_PAT.
+    # Opt-in until an Open VSX Trusted Publisher is registered for workflow
+    # ``release.yml`` (environment ``open-vsx``): set repository variable
+    # OPENVSX_PUBLISH=true to enable.
     if: vars.OPENVSX_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment:
@@ -211,6 +213,7 @@ jobs:
       url: https://open-vsx.org/extension/vstiago/vice-vscode
     permissions:
       contents: read
+      id-token: write # OIDC token for Open VSX trusted publishing
 
     steps:
       - name: Download VSIX artifact
@@ -225,14 +228,7 @@ jobs:
           node-version: "22"
 
       - name: Publish to Open VSX
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: |
-          if [ -z "$OVSX_PAT" ]; then
-            echo "::error::OVSX_PAT secret is required when OPENVSX_PUBLISH=true"
-            exit 1
-          fi
-          npx --yes ovsx@0.10.12 publish vsix/*.vsix
+        run: npx --yes ovsx@1.5.0 publish --trusted-publishing vsix/*.vsix
 
   github-release:
     name: Create GitHub Release
