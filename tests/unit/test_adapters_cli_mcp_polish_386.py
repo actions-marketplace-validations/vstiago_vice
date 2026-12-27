@@ -21,14 +21,19 @@ from vice_core.runner import CapturedRun
 from vice_core.schema import AsmLine, CompilationResult, CompileRequest, CompilerInfo
 
 
-def test_preprocess_detect_falls_back_to_gcc(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preprocess_detect_falls_back_to_gcc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """PreprocessAdapter.detect() must report available on GCC-only hosts."""
+    fake_gxx = tmp_path / "g++"
+    fake_gxx.write_text("", encoding="utf-8")
+    fake_gxx_str = str(fake_gxx)
 
     def fake_which(name: str) -> str | None:
         if name in ("clang++", "clang"):
             return None
-        if name == "g++":
-            return "/usr/bin/g++"
+        if name in ("g++", fake_gxx_str):
+            return fake_gxx_str
         return None
 
     monkeypatch.setattr("vice_core.adapters.preprocess.shutil.which", fake_which)
@@ -41,7 +46,7 @@ def test_preprocess_detect_falls_back_to_gcc(monkeypatch: pytest.MonkeyPatch) ->
 
     desc = PreprocessAdapter().detect()
     assert desc.available is True
-    assert desc.executable == "/usr/bin/g++"
+    assert desc.executable == fake_gxx_str
     assert desc.name == "C/C++ Preprocessor (-E)"
     assert "clang" not in desc.name.lower()
     assert "GCC" in desc.version
