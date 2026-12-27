@@ -17,6 +17,8 @@ Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DESIGN_DECISIONS.md]
    - Never invoke compilers with `shell=True`. Never apply POSIX `shlex.split(..., posix=True)` to Windows paths.
    - Never `exec()`/`eval()` user Python buffers (`compile()`/`ast.parse()` only with recursion/size guards); SQLite VDBE runs strictly on `:memory:` `EXPLAIN` (blocking `ATTACH`/`DETACH`/`PRAGMA`/`VACUUM`).
    - MCP tools (`src/vice_core/mcp_server.py`) MUST validate flags via `_validate_mcp_extra_args()` and reject dangerous output/plugin flags.
+   - Untrusted adapter & editor execution boundaries: mark unsafe adapters `safe_for_untrusted = False` (checked strictly with `is True`), keep VS Code `vice.pythonPath` at `"scope": "application"`, and keep Emacs `vice-command` marked `:risky t`.
+   - Public disclosure hygiene: keep issues, WBS entries, commits, code comments, `SECURITY.md`, `CHANGELOG.md`, and PR bodies strictly defensive/high-level (no exploit/bypass recipes or sensitive host paths).
 4. **Cross-platform parity (Windows + Linux, Vim 8.2+/9+ + Neovim 0.10+)**:
    - Handle ELF DWARF (v4/v5 `.file`/`.loc`), Windows COFF/CodeView (`.cv_file`/4-field `.cv_loc`, quoted MSVC labels, `.seh_*`), and Mach-O (`LBB*`).
    - Gate `-masm=intel` to x86/x86-64 targets only.
@@ -97,9 +99,10 @@ tests/
 ### Adding a New Compiler / Bytecode Adapter
 1. Add a pure parser under `src/vice_core/parsers/<name>.py` returning `ParsedAssembly` (sequential 1-based `asm_line`, `None` for unmapped lines, primary file at index `0`).
 2. Add the adapter under `src/vice_core/adapters/<name>.py` implementing `CompilerAdapter` (`id`, `name`, `languages`, `detect()`, `build_command()`, optional `execute()`, `parse_assembly()`, `parse_diagnostics()`, `compiler_info()`).
+   - Implement `flag_policy()` (default-deny for untrusted MCP), set `safe_for_untrusted = False` if the toolchain can execute user code or read build config, and forward `project_args` and `on_process_start` in custom `execute()` implementations.
 3. Register it (plus aliases and filetype/extension mappings if applicable) in `src/vice_core/registry.py`. Add it to `_AUXILIARY_ANALYSIS_IDS` if it is a secondary view (like `llvm-ir`, `llvm-mca`, `preprocess`) rather than the default `auto` compiler.
 4. Add offline golden fixture(s) under `tests/fixtures/` and unit tests under `tests/unit/`.
-5. Update tab completion in `plugin/vice.vim` (`s:comp_choices`) and filetype handling in `autoload/vice/core.vim` if needed.
+5. Sync all cross-client tables and verify them without mocks against `registry.py` / `flag_policy.py`: `plugin/vice.vim` (`s:comp_choices`), `editors/emacs/vice.el` (`vice--builtin-compilers`), `editors/vscode/src/protocol.ts` (`LANGUAGE_ID_MAP` / `EXTENSION_TO_FILETYPE`), `autoload/vice/core.vim` (`scratch_filetype`), and `src/vice_core/mcp_server.py` (per-adapter defaults).
 
 ### Adding a New Vim / Neovim Command
 1. Implement the logic in `autoload/vice/*.vim` so both Vim and Neovim share one implementation.
@@ -119,6 +122,10 @@ tests/
 - **Vim `matchaddpos()` batch limit**: Accepts at most 8 `[lnum, col, len]` items per call — chunk spans in batches of 8 (see `vice#compat#set_reg_highlights`).
 - **Clang `<stdin>` paths**: When compiling stdin (`-`), `llvm-objdump` / DWARF / preprocessor output may record `<cwd>/<stdin>`. Always normalize any path ending in `/<stdin>` or `\<stdin>` to `primary_file` (`file_id=0`).
 - **Package data**: Non-`.py` runtime files under `src/vice_core/` (like `data/opcodes.json`) MUST be listed in `[tool.setuptools.package-data]` in `pyproject.toml` and loaded via `importlib.resources`.
+- **LuaJIT `-bl` rejects preceding flags**: `luajit`'s `collectargs()` fails on `-E` before `-bl`. Isolate child env via `CommandSpec.unset_env` (stripped case-insensitively in `runner.py`) instead of `-E`.
+- **Windows `os.environ` case-folding**: Windows uppercases env var keys (`vice_foo` → `VICE_FOO`). Compare env var names case-insensitively in both production code and tests.
+- **Vim 8.2 virtual-text gating & Neovim sign namespaces**: `toggle_metrics`, `toggle_jumps`, and `toggle_inlined` intentionally warn and return `0` when `!vice#compat#has_virtual_text()` — gate headless assertions on `has_virtual_text()`. Keep Neovim remark signs in a dedicated namespace (`s:nvim_remarks_signs_ns`) separate from EOL virtual-text layers so re-renders never wipe signs.
+- **`doc/vice.txt` → `website/docs.html` rendering**: Keep at least 2 spaces before `*tag*` on command lines (`tw=78`) so `scripts/build_vimdoc_html.py` emits searchable `.cmd-entry` cards. After editing `doc/vice.txt`, regenerate `website/docs.html` and verify `:helptags doc`.
 
 ---
 
@@ -147,4 +154,5 @@ pytest -v
 - Use one feature branch per Epic/Task (e.g., `feat/9.1-ci-codegen-diff`), with small, focused commits per sub-issue.
 - Reference GitHub issues (`Closes #N`) in PR descriptions and confirm all local checks pass before pushing.
 - When merging stacked PRs sequentially via `gh pr merge <num> --merge`, omit `--delete-branch` so GitHub's `delete_branch_on_merge` atomically retargets the next child PR to `main`; confirm `baseRefName == "main"` before merging the next PR.
+- Wait for post-merge CI on `main` (live toolchains, Windows, macOS, Vim 8.2, Neovim, Emacs) to pass before creating/pushing a release tag (`vX.Y.Z`).
 - Legacy 2021 `+python3` prototype code is preserved at git tag `v0.0-legacy`.
