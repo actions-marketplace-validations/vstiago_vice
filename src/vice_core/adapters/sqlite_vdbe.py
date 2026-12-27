@@ -340,11 +340,10 @@ def _explain_sql(
         total_out_bytes += cost
         return True
 
-    for hdr in header_lines:
-        if not _append_line(hdr):
-            break
-
     try:
+        for hdr in header_lines:
+            if not _append_line(hdr):
+                break
         cur = conn.cursor()
         for start_line, stmt in stmts:
             if truncated:
