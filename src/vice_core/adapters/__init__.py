@@ -40,24 +40,7 @@ _EXPORTS: dict[str, str] = {
     "ZigAdapter": "vice_core.adapters.zig",
 }
 
-__all__ = [
-    "ClangAdapter",
-    "CompilerAdapter",
-    "CompilerDescriptor",
-    "CustomAdapter",
-    "GccAdapter",
-    "GoAdapter",
-    "JavaAdapter",
-    "LlvmIrAdapter",
-    "LlvmMcaAdapter",
-    "MsvcAdapter",
-    "ObjdumpAdapter",
-    "PythonAstAdapter",
-    "PythonDisAdapter",
-    "RustcAdapter",
-    "WasmAdapter",
-    "ZigAdapter",
-]
+__all__ = sorted(_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
