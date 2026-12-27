@@ -6,13 +6,13 @@ import json
 import os
 import subprocess
 import sys
-import time
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from vice_core import _fs, compile_db, config, demangle, matrix, process_utils, rpc, runner
+from vice_core import _fs, _md, compile_db, config, demangle, matrix, process_utils, rpc, runner
 from vice_core.codegen_diff import CodegenMetrics
 from vice_core.matrix import (
     MatrixEntryResult,
@@ -97,12 +97,7 @@ def test_rpc_reuses_config_max_project_config_bytes(
             "params": {"path": str(tmp_path)},
         }
     ).encode("utf-8")
-    assert server.handle_line(req, out) is True
-
-    # Wait for background discover_untrusted thread to reply.
-    deadline = time.monotonic() + 5.0
-    while not out.getvalue() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert server.serve(BytesIO(req + b"\n"), out) == 0
     reply = json.loads(out.getvalue().decode("utf-8"))
     assert reply["result"]["untrusted"] == []
     assert seen_limits[cfg.resolve()] == config.MAX_PROJECT_CONFIG_BYTES
@@ -113,33 +108,36 @@ def test_compile_db_cache_validates_actual_byte_length(
 ) -> None:
     """_load_trusted_index skips caching on size mismatch and accounts len(trusted_bytes)."""
     compile_db.clear_compile_db_cache()
-    db_path = tmp_path / "compile_commands.json"
-    payload = json.dumps(
-        [{"directory": str(tmp_path), "file": "a.c", "arguments": ["cc", "-c", "a.c"]}]
-    ).encode("utf-8")
-    db_path.write_bytes(payload)
+    try:
+        db_path = tmp_path / "compile_commands.json"
+        payload = json.dumps(
+            [{"directory": str(tmp_path), "file": "a.c", "arguments": ["cc", "-c", "a.c"]}]
+        ).encode("utf-8")
+        db_path.write_bytes(payload)
 
-    store = config.WorkspaceTrustStore(tmp_path / "trust.json")
-    store.trust(db_path)
+        store = config.WorkspaceTrustStore(tmp_path / "trust.json")
+        store.trust(db_path)
 
-    # Simulate a mid-read file size change: returned bytes are shorter than stat().st_size.
-    shorter = b"[]"
-    assert len(shorter) != len(payload)
-    monkeypatch.setattr(store, "read_trusted_bytes", lambda _p, max_bytes=0: shorter)
+        # Simulate a mid-read file size change: returned bytes are shorter than stat().st_size.
+        shorter = b"[]"
+        assert len(shorter) != len(payload)
+        monkeypatch.setattr(store, "read_trusted_bytes", lambda _p, max_bytes=0: shorter)
 
-    idx = compile_db._load_trusted_index(db_path, store)
-    assert idx is not None
-    assert compile_db._DB_CACHE == {}
-    assert compile_db._DB_CACHE_BYTES == 0
+        idx = compile_db._load_trusted_index(db_path, store)
+        assert idx is not None
+        assert compile_db._DB_CACHE == {}
+        assert compile_db._DB_CACHE_BYTES == 0
 
-    # Normal read: cache byte total matches len(trusted_bytes).
-    monkeypatch.undo()
-    compile_db.clear_compile_db_cache()
-    idx_ok = compile_db._load_trusted_index(db_path, store)
-    assert idx_ok is not None
-    key = config.canonical_key(db_path)
-    assert len(payload) == compile_db._DB_CACHE[key].size
-    assert len(payload) == compile_db._DB_CACHE_BYTES
+        # Normal read: cache byte total matches len(trusted_bytes).
+        monkeypatch.undo()
+        compile_db.clear_compile_db_cache()
+        idx_ok = compile_db._load_trusted_index(db_path, store)
+        assert idx_ok is not None
+        key = config.canonical_key(db_path)
+        assert len(payload) == compile_db._DB_CACHE[key].size
+        assert len(payload) == compile_db._DB_CACHE_BYTES
+    finally:
+        compile_db.clear_compile_db_cache()
 
 
 def test_runner_kills_child_when_on_process_start_raises() -> None:
@@ -165,6 +163,7 @@ def test_runner_kills_child_when_on_process_start_raises() -> None:
             assert pipe.closed is True
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX shell wrapper script")
 def test_helper_probes_enforce_bounded_capture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -179,10 +178,6 @@ def test_helper_probes_enforce_bounded_capture(
     )
 
     def write_wrapper(name: str) -> Path:
-        if sys.platform == "win32":
-            wrapper = tmp_path / f"{name}.cmd"
-            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{noisy}" %*\r\n', "utf-8")
-            return wrapper
         wrapper = tmp_path / name
         wrapper.write_text(
             f'#!/bin/sh\nexec "{sys.executable}" "{noisy}" "$@"\n',
@@ -191,37 +186,117 @@ def test_helper_probes_enforce_bounded_capture(
         wrapper.chmod(0o755)
         return wrapper
 
-    # process_utils probe cap
+    real_run = runner.run_captured_subprocess
+    observed: list[runner.CapturedRun] = []
+
+    def spy_run(*args: Any, **kwargs: Any) -> runner.CapturedRun:
+        res = real_run(*args, **kwargs)
+        observed.append(res)
+        return res
+
+    monkeypatch.setattr(runner, "run_captured_subprocess", spy_run)
+    monkeypatch.setattr(demangle, "run_captured_subprocess", spy_run)
+    monkeypatch.setattr(matrix, "run_captured_subprocess", spy_run)
+
     process_utils.clear_probe_cache()
-    monkeypatch.setattr(process_utils, "_MAX_PROBE_OUTPUT_BYTES", 1024)
-    fake_cc = write_wrapper("fake_cc")
-    assert process_utils.probe_compiler_cached(str(fake_cc)) == ("", "")
-    assert process_utils.probe_rustc_cached(str(fake_cc)) == ("", "")
-    assert process_utils.probe_tool_version_cached(str(fake_cc)) == ""
+    try:
+        # process_utils probe cap (3 distinct calls: compiler, rustc, tool version).
+        monkeypatch.setattr(process_utils, "_MAX_PROBE_OUTPUT_BYTES", 1024)
+        fake_cc = write_wrapper("fake_cc")
+        assert process_utils.probe_compiler_cached(str(fake_cc)) == ("", "")
+        assert process_utils.probe_rustc_cached(str(fake_cc)) == ("", "")
+        assert process_utils.probe_tool_version_cached(str(fake_cc)) == ""
 
-    # demangle probe cap
-    monkeypatch.setattr(demangle, "_MAX_DEMANGLE_OUTPUT_BYTES", 1024)
-    dem = demangle.Demangler(
-        llvm_cxxfilt=str(fake_cc),
-        llvm_undname=str(fake_cc),
-        undname=str(fake_cc),
-        auto_discover=False,
-    )
-    assert dem._exec_llvm_undname(["?f@@YAXXZ"]) is None
-    assert dem._exec_line_tool([str(fake_cc)], ["_Z1fv"]) is None
-    assert dem._exec_undname(["?f@@YAXXZ"]) is None
-
-    # matrix vswhere probe cap
-    monkeypatch.setattr(matrix, "_MAX_VSWHERE_BYTES", 1024)
-    fake_vswhere = write_wrapper("vswhere")
-    assert (
-        matrix._discover_msvc_via_vswhere(
-            fake_vswhere,
-            probe_fn=lambda _exe: ("", ""),
-            seen=set(),
+        # demangle probe cap (3 distinct calls: llvm-undname, line tool, undname).
+        monkeypatch.setattr(demangle, "_MAX_DEMANGLE_OUTPUT_BYTES", 1024)
+        dem = demangle.Demangler(
+            llvm_cxxfilt=str(fake_cc),
+            llvm_undname=str(fake_cc),
+            undname=str(fake_cc),
+            auto_discover=False,
         )
-        == []
-    )
+        assert dem._exec_llvm_undname(["?f@@YAXXZ"]) is None
+        assert dem._exec_line_tool([str(fake_cc)], ["_Z1fv"]) is None
+        assert dem._exec_undname(["?f@@YAXXZ"]) is None
+
+        # matrix vswhere probe cap (1 call).
+        monkeypatch.setattr(matrix, "_MAX_VSWHERE_BYTES", 1024)
+        fake_vswhere = write_wrapper("vswhere")
+        assert (
+            matrix._discover_msvc_via_vswhere(
+                fake_vswhere,
+                probe_fn=lambda _exe: ("", ""),
+                seen=set(),
+            )
+            == []
+        )
+
+        assert len(observed) == 7
+        for res in observed:
+            assert res.stdout_truncated is True
+            assert res.not_found is False
+            assert res.error == ""
+    finally:
+        process_utils.clear_probe_cache()
+
+
+def test_helper_probes_fail_closed_on_truncated_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every helper probe caller must reject stdout_truncated=True even with valid prefixes."""
+    dummy_exe = tmp_path / "dummy_tool"
+    dummy_exe.write_text("", encoding="utf-8")
+
+    def _truncated_run(
+        argv: list[str], *, stdin_bytes: bytes | None = None, **_kwargs: Any
+    ) -> runner.CapturedRun:
+        if "-all" in argv:
+            payload = json.dumps([{"installationPath": str(tmp_path)}]).encode("utf-8")
+        elif stdin_bytes is not None:
+            payload = b"void f(void)\n" if b"?f@@YAXXZ" in stdin_bytes else b"f()\n"
+        elif "?f@@YAXXZ" in argv:
+            payload = b'Undecoration of :- "?f@@YAXXZ"\nis :- "void f(void)"\n'
+        else:
+            payload = (
+                b"clang version 18.1.0\nTarget: x86_64-pc-linux-gnu\nhost: x86_64-pc-linux-gnu\n"
+            )
+        return runner.CapturedRun(
+            exit_code=0,
+            stdout_bytes=payload,
+            stderr_bytes=b"",
+            stdout_truncated=True,
+        )
+
+    monkeypatch.setattr(runner, "run_captured_subprocess", _truncated_run)
+    monkeypatch.setattr(demangle, "run_captured_subprocess", _truncated_run)
+    monkeypatch.setattr(matrix, "run_captured_subprocess", _truncated_run)
+
+    process_utils.clear_probe_cache()
+    try:
+        assert process_utils.probe_compiler_cached(str(dummy_exe)) == ("", "")
+        assert process_utils.probe_rustc_cached(str(dummy_exe)) == ("", "")
+        assert process_utils.probe_tool_version_cached(str(dummy_exe)) == ""
+
+        dem = demangle.Demangler(
+            llvm_cxxfilt=str(dummy_exe),
+            llvm_undname=str(dummy_exe),
+            undname=str(dummy_exe),
+            auto_discover=False,
+        )
+        assert dem._exec_llvm_undname(["?f@@YAXXZ"]) is None
+        assert dem._exec_line_tool([str(dummy_exe)], ["_Z1fv"]) is None
+        assert dem._exec_undname(["?f@@YAXXZ"]) is None
+
+        assert (
+            matrix._discover_msvc_via_vswhere(
+                dummy_exe,
+                probe_fn=lambda _exe: ("", ""),
+                seen=set(),
+            )
+            == []
+        )
+    finally:
+        process_utils.clear_probe_cache()
 
 
 def test_profile_and_matrix_markdown_escape_special_characters() -> None:
@@ -308,3 +383,17 @@ def test_profile_and_matrix_markdown_escape_special_characters() -> None:
         assert unescaped_mat == 9
     mat_txt = format_matrix_text(mat_rep)
     assert "``" not in mat_txt
+
+
+def test_md_code_control_chars_and_pipe_backslash_parity() -> None:
+    """md_code strips non-tab control chars and preserves backslash parity before pipes."""
+    assert _md.md_code(r"a\|b", escape_pipes=True) == r"`a\|b`"
+    assert _md.md_code(r"a\\|b", escape_pipes=True) == r"`a\\\|b`"
+    assert _md.md_code("a|b", escape_pipes=True) == r"`a\|b`"
+    assert _md.md_code("a|b", escape_pipes=False) == "`a|b`"
+
+    dirty = "hi\x1b[31m\x00\r\n\x7f\x85\u2028\u2029\tok"
+    escaped = _md.md_code(dirty, escape_pipes=True)
+    for bad in ("\x1b", "\x00", "\r", "\n", "\x7f", "\x85", "\u2028", "\u2029"):
+        assert bad not in escaped
+    assert "\tok`" in escaped
