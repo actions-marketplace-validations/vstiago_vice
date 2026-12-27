@@ -33,6 +33,7 @@ def test_preprocess_detect_falls_back_to_gcc(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr("vice_core.adapters.preprocess.shutil.which", fake_which)
     monkeypatch.setattr("vice_core.adapters.c_cpp.shutil.which", fake_which)
+    monkeypatch.setattr("vice_core.adapters.c_cpp.find_llvm_tool", lambda _n: None)
     monkeypatch.setattr(
         "vice_core.adapters.c_cpp._probe_compiler",
         lambda exe: ("g++ (GCC) 14.1.0", "x86_64-linux-gnu"),
@@ -41,6 +42,8 @@ def test_preprocess_detect_falls_back_to_gcc(monkeypatch: pytest.MonkeyPatch) ->
     desc = PreprocessAdapter().detect()
     assert desc.available is True
     assert desc.executable == "/usr/bin/g++"
+    assert desc.name == "C/C++ Preprocessor (-E)"
+    assert "clang" not in desc.name.lower()
     assert "GCC" in desc.version
 
     # When neither Clang nor GCC is present, detect() reports available=False.
@@ -55,6 +58,10 @@ def test_sqlite_vdbe_respects_max_output_bytes_including_headers() -> None:
     sql = (
         "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT);\nSELECT id, name FROM t WHERE id = 1;\n"
     )
+    ok_full, full_out, err_full, abort_full, trunc_full = _explain_sql(sql)
+    assert ok_full is True and err_full == "" and abort_full is None and trunc_full is False
+    full_len = len(full_out.encode("utf-8"))
+
     for limit in (0, 10, 50, 100, 150, 220, 400):
         ok, out, err, abort, truncated = _explain_sql(sql, max_output_bytes=limit)
         assert ok is True
@@ -62,7 +69,7 @@ def test_sqlite_vdbe_respects_max_output_bytes_including_headers() -> None:
         assert abort is None
         encoded_len = len(out.encode("utf-8"))
         assert encoded_len <= limit, f"limit={limit} emitted {encoded_len} bytes"
-        assert truncated is True
+        assert truncated == (encoded_len < full_len)
 
     # Empty SQL buffer also honors tiny max_output_bytes.
     ok_empty, out_empty, _err_empty, _abort_empty, trunc_empty = _explain_sql(
@@ -157,6 +164,7 @@ def test_select_default_matrix_compilers_stays_lazy(
     selected = matrix.select_default_matrix_compilers(reg, filetype="python")
     assert selected == ["auto"]
     assert loaded_ids == []
+    assert reg._adapters == {}
 
 
 def test_mcp_auto_resolves_msvc_default_flags_without_flag_policy_mocks(
@@ -257,6 +265,13 @@ def test_cli_list_compilers_sanitizes_errors_and_trust_help_documents_json_shape
     assert "\x85" not in txt_out
     assert "bad_ep line: boom   \tok" in txt_out
     assert "cfg oops next" in txt_out
+    assert (
+        cli._sanitize_terminal_text("ImportError: No module named 'foo'")
+        == "ImportError: No module named 'foo'"
+    )
+    assert " " in cli._sanitize_terminal_text("a\u2028b")
+    assert "\u2028" not in cli._sanitize_terminal_text("a\u2028b")
+    assert "\u2029" not in cli._sanitize_terminal_text("a\u2029b")
 
     rc_json = cli._cmd_list_compilers(argparse.Namespace(format="json", pretty=False))
     assert rc_json == 0
