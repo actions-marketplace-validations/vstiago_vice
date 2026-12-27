@@ -191,17 +191,27 @@ def test_elisp_issue_387_invariants() -> None:
     assert "(setq vice--compilers-refreshed nil)" in stop_body
 
     # Check docstring first lines stay <= 80 chars in both Elisp files.
+    def_re = re.compile(r"^\((?:defun|defvar(?:-local)?|defcustom|ert-deftest)\s+")
+    doc_re = re.compile(r'^[ \t]+"((?:[^"\\]|\\.)*)')
     for path, src in ((VICE_EL, text), (VICE_TEST_EL, test_text)):
-        for match in re.finditer(
-            r'^\s*\((?:defun|defvar|defcustom|ert-deftest)\b[^\n]*\n(?:\s*[^\n"]*)*?\s*"([^"\n]+)',
-            src,
-            re.MULTILINE,
-        ):
-            first_doc = match.group(1)
-            assert len(first_doc) <= 80, (
-                f"{path.name}: docstring first line exceeds 80 chars ({len(first_doc)}): "
-                f"{first_doc!r}"
-            )
+        lines = src.splitlines()
+        checked = 0
+        for idx, line in enumerate(lines):
+            if not def_re.match(line):
+                continue
+            for candidate in lines[idx + 1 :]:
+                m = doc_re.match(candidate)
+                if m is not None:
+                    first_doc = m.group(1).replace(r"\"", '"')
+                    assert len(first_doc) <= 80, (
+                        f"{path.name}: docstring first line exceeds 80 chars ({len(first_doc)}): "
+                        f"{first_doc!r}"
+                    )
+                    checked += 1
+                    break
+                if candidate.startswith("(") or candidate == "":
+                    break
+        assert checked > 0, f"{path.name}: expected at least one Elisp docstring"
 
     # New ERT tests exist in vice-test.el.
     for ert_name in (
