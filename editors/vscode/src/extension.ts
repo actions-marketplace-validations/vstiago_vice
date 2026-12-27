@@ -264,14 +264,14 @@ function applyCachedDiff(sourceUri: vscode.Uri): void {
 function reapplyVisibleDecorations(): void {
   for (const [srcKey, panes] of panesBySourceUri) {
     const uri = vscode.Uri.parse(srcKey);
-    refreshRemarks(uri);
-    void refreshSourceHeat(uri, false);
     for (const pane of panes) {
       applyPaneHighlights(pane);
     }
     if (panes.length === 2) {
       applyCachedDiff(uri);
     }
+    refreshRemarks(uri);
+    void refreshSourceHeat(uri, false);
   }
 }
 
