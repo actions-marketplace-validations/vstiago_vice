@@ -2308,6 +2308,20 @@ function! s:set_discover(payload) abort
   call s:wait('s:poll_got.done == 1', 2000)
 endfunction
 
+function! s:poll_messages(needle, timeout_ms) abort
+  let l:waited = 0
+  let l:msgs = ''
+  while l:waited < a:timeout_ms
+    let l:msgs = execute('messages')
+    if stridx(l:msgs, a:needle) >= 0
+      return l:msgs
+    endif
+    sleep 20m
+    let l:waited += 20
+  endwhile
+  return execute('messages')
+endfunction
+
 " 1a. :ViceTrust fallback (-32601) finds out/build/<preset>/compile_commands.json.
 execute 'edit ' . fnameescape($VICE_TEST_SRC)
 ViceTrust
@@ -2328,22 +2342,19 @@ execute 'edit ' . fnameescape($VICE_TEST_SRC)
 ViceTrust
 let s:st3 = s:poll_trust_count(3)
 let s:res.trusted_multi = substitute(s:st3.path, '\\', '/', 'g')
-sleep 50m
-let s:res.messages_multi = execute('messages')
+let s:res.messages_multi = s:poll_messages('1 of 2', 3000)
 
 " 1d. RPC discover_untrusted returning all-trusted sends NO trust request.
 call s:set_discover({'result': {'untrusted': [], 'candidates': [s:first_u]}})
 ViceTrust
-sleep 150m
+let s:res.messages_all_trusted = s:poll_messages('already trusted', 3000)
 let s:res.count_after_all_trusted = s:get_trust_state().count
-let s:res.messages_all_trusted = execute('messages')
 
 " 1e. Non--32601 RPC error does NOT fall back to s:find_trust_candidate or send trust.
 call s:set_discover({'error': {'code': -32603, 'message': 'discover boom'}})
 ViceTrust
-sleep 150m
+let s:res.messages_discover_err = s:poll_messages('discover boom', 3000)
 let s:res.count_after_discover_err = s:get_trust_state().count
-let s:res.messages_discover_err = execute('messages')
 
 " 2. on_compile_response stale filtering, RPC errors, and cancelled latest request.
 execute 'edit ' . fnameescape($VICE_TEST_SRC)

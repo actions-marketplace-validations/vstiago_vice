@@ -258,3 +258,20 @@ def test_zero_type_ignore_comments_in_src() -> None:
             if pattern.search(line):
                 hits.append(f"{path.relative_to(src_root)}:{lineno}: {line.strip()}")
     assert hits == [], f"Unexpected type: ignore in src/: {hits}"
+
+
+def test_builtin_adapter_specs_languages_match_instances(tmp_path: Path) -> None:
+    """Every lazy built-in spec's declared languages must match its instantiated adapter."""
+    from vice_core.registry import _BUILTIN_ADAPTER_SPECS
+
+    reg = CompilerRegistry(user_config_path=tmp_path / "missing.toml", load_plugins=False)
+    for spec in _BUILTIN_ADAPTER_SPECS:
+        adapter = reg.get(spec.id)
+        assert adapter is not None, f"Failed to instantiate built-in adapter {spec.id!r}"
+        assert spec.languages == adapter.languages, (
+            f"Language drift for {spec.id!r}: spec={spec.languages!r} "
+            f"vs adapter={adapter.languages!r}"
+        )
+        assert len(spec.languages) == len(set(spec.languages)), (
+            f"Duplicate languages declared for {spec.id!r}: {spec.languages!r}"
+        )
