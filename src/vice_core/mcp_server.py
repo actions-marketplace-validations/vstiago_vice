@@ -1125,6 +1125,19 @@ class McpServer:
         )
         return self._tool_response(res.to_dict(), is_error=not res.ok)
 
+    def _resolve_default_compiler_id(
+        self,
+        compiler_id: str,
+        *,
+        filetype: str | None,
+        source_path: str | None,
+    ) -> str:
+        if compiler_id.strip().lower() == "auto":
+            resolved = self._registry.resolve("auto", filetype=filetype, source_path=source_path)
+            if resolved is not None:
+                return resolved.id
+        return compiler_id
+
     def _tool_compare_compilers(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         source_text = arguments.get("source_text")
         if not isinstance(source_text, str):
@@ -1136,18 +1149,33 @@ class McpServer:
         left_compiler = str(left_raw) if left_raw is not None else "auto"
         right_raw = arguments.get("right_compiler")
         right_compiler = str(right_raw) if right_raw is not None else "auto"
+        left_is_auto = left_compiler.strip().lower() == "auto"
+        right_is_auto = right_compiler.strip().lower() == "auto"
+        resolved_auto: str | None = None
+        if (left_is_auto and arguments.get("left_args") is None) or (
+            right_is_auto and arguments.get("right_args") is None
+        ):
+            resolved_auto = self._resolve_default_compiler_id(
+                "auto", filetype=ft, source_path=src_path
+            )
         left_args = (
             _as_str_tuple(arguments["left_args"])
             if arguments.get("left_args") is not None
             else _default_compare_args(
-                left_compiler, inferred_lang, side="left", registry=self._registry
+                resolved_auto if left_is_auto and resolved_auto else left_compiler,
+                inferred_lang,
+                side="left",
+                registry=self._registry,
             )
         )
         right_args = (
             _as_str_tuple(arguments["right_args"])
             if arguments.get("right_args") is not None
             else _default_compare_args(
-                right_compiler, inferred_lang, side="right", registry=self._registry
+                resolved_auto if right_is_auto and resolved_auto else right_compiler,
+                inferred_lang,
+                side="right",
+                registry=self._registry,
             )
         )
         syntax = _as_syntax(arguments.get("syntax"))
@@ -1255,10 +1283,15 @@ class McpServer:
         compiler_id = (
             str(arguments["compiler_id"]) if arguments.get("compiler_id") is not None else "auto"
         )
+        default_cid = (
+            self._resolve_default_compiler_id(compiler_id, filetype=ft, source_path=src_path)
+            if arguments.get("extra_args") is None
+            else compiler_id
+        )
         base_args = (
             _as_str_tuple(arguments["extra_args"])
             if arguments.get("extra_args") is not None
-            else _default_perf_args(compiler_id, inferred_lang, registry=self._registry)
+            else _default_perf_args(default_cid, inferred_lang, registry=self._registry)
         )
         mcpu = _as_safe_mcpu(arguments.get("mcpu"))
         pattern = _as_safe_remarks_pattern(arguments.get("remarks_pattern"))
@@ -1288,7 +1321,9 @@ class McpServer:
         mca_available = False
         mca_report_preview: list[str] = []
         mca_metrics = None
-        if comp_res.ok and _supports_llvm_mca(compiler_id, inferred_lang, registry=self._registry):
+        if comp_res.ok and _supports_llvm_mca(
+            comp_res.compiler.id or default_cid, inferred_lang, registry=self._registry
+        ):
             perf_mca_args: tuple[str, ...] = (*base_args, f"-mcpu={mcpu}") if mcpu else base_args
             mca_res = compile_source(
                 CompileRequest(
