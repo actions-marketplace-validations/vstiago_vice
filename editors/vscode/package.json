@@ -4,6 +4,11 @@
   "description": "Live assembly, LLVM IR, CUDA PTX/SASS, MLIR, and bytecode inspector powered by vice-core (NDJSON JSON-RPC 2.0).",
   "version": "0.9.1",
   "publisher": "vstiago",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#1a1b26",
+    "theme": "dark"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,6 +21,16 @@
     "Programming Languages",
     "Visualization",
     "Debuggers"
+  ],
+  "keywords": [
+    "compiler-explorer",
+    "assembly",
+    "disassembly",
+    "llvm",
+    "cuda",
+    "mlir",
+    "bytecode",
+    "vice"
   ],
   "activationEvents": [
     "onCommand:vice.open",

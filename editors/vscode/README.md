@@ -2,6 +2,8 @@
 
 A thin, zero-runtime-dependency VS Code client for [`vice`](https://github.com/vstiago/vice) that talks directly to `vice serve` over binary NDJSON JSON-RPC 2.0 (no LSP overhead).
 
+![vice live side-by-side disassembly, 16-color sync, source cost heatmap, optimization remarks, and offline opcode hover in VS Code](https://raw.githubusercontent.com/vstiago/vice/main/docs/assets/vscode-live-sync.png)
+
 ## Prerequisites
 
 Install `vice-core` (Python 3.11+, zero runtime dependencies):
@@ -25,6 +27,10 @@ If `vice.pythonPath` is unset, the extension tries `vice` on `PATH` and then pla
 - **Source Cost Heatmap (`Vice: Toggle Source Cost Heatmap`)**: Fetches per-source-line costs via `source_cost` (`vice.showSourceHeat`) and renders gutter/overview-ruler heat plus `[N insns · Bc · Kc]` after-line badges.
 - **Optimization Remarks (`Vice: Toggle Remarks`)**: Collects structured Clang/GCC/rustc optimization remarks (`vice.remarks` / `vice.remarksDefault`) and renders them as italic after-line decorations (missed > passed > analysis, `(+N)` for more) with the full list on hover.
 - **Diagnostics, Output Channel & Workspace Trust**: Maps compiler errors/warnings to VS Code Problems, logs worker stderr/lifecycle events to the `vice` Output channel, and exposes `Vice: Trust Project Config`. `vice.pythonPath` is restricted to user/application scope and is ignored in workspace settings and untrusted workspaces.
+
+### Side-by-Side Compiler & Flag Comparison
+
+![vice side-by-side compiler flag comparison with semantic diff markers in VS Code](https://raw.githubusercontent.com/vstiago/vice/main/docs/assets/vscode-compare.png)
 
 ## Installation
 
