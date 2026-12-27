@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -144,6 +145,18 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     return 1
 
 
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+
+
+def _sanitize_terminal_text(value: str) -> str:
+    """Strip ANSI escape sequences and replace non-tab control chars for safe text output."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", value)
+    return _CONTROL_CHAR_RE.sub(" ", cleaned)
+
+
 def _cmd_list_compilers(args: argparse.Namespace) -> int:
     from vice_core.demangle import get_default_demangler
 
@@ -177,11 +190,13 @@ def _cmd_list_compilers(args: argparse.Namespace) -> int:
     if plugin_errors:
         sys.stdout.write("Plugin errors:\n")
         for err in plugin_errors:
-            sys.stdout.write(f"  - {err.entry_point}: {err.error}\n")
+            ep = _sanitize_terminal_text(err.entry_point)
+            detail = _sanitize_terminal_text(err.error)
+            sys.stdout.write(f"  - {ep}: {detail}\n")
     if config_errors:
         sys.stdout.write("Config errors:\n")
         for msg in config_errors:
-            sys.stdout.write(f"  - {msg}\n")
+            sys.stdout.write(f"  - {_sanitize_terminal_text(msg)}\n")
     return 0
 
 
@@ -823,7 +838,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--pretty", action="store_true")
     p_list.set_defaults(handler=_cmd_list_compilers)
 
-    p_trust = sub.add_parser("trust", help="Manage trusted workspace .vice.toml / compile_commands")
+    p_trust = sub.add_parser(
+        "trust",
+        help="Manage trusted workspace .vice.toml / compile_commands",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "JSON output shapes (--format json):\n"
+            "  --list            Flat object mapping canonical path -> SHA-256 hex digest\n"
+            '                    ({"<path>": "<sha256>", ...}).\n'
+            "  <path> / --revoke\n"
+            '                    Status envelope {"ok": bool, "action": "trust"|"revoke", ...}\n'
+            '                    (or {"ok": false, "error": "..."} on failure).'
+        ),
+    )
     p_trust.add_argument("path", nargs="?", help="Path to .vice.toml or compile_commands.json")
     p_trust.add_argument("--revoke", action="store_true", help="Revoke trust for path")
     p_trust.add_argument("--list", action="store_true", help="List trusted files")
