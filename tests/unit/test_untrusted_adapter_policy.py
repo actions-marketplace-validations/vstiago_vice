@@ -378,31 +378,6 @@ def test_nim_skips_configs_bounds_reads_and_forwards_callback(
     assert res.total_bytes == len(payload)
     assert len(res.stdout.encode("utf-8")) <= len(payload) + 4
 
-    # Symlinked cache output must be ignored.
-    secret = tmp_path / "secret.s"
-    secret.write_text("SECRET_CONTENT\n", encoding="utf-8")
-
-    def _fake_symlink(
-        spec: CommandSpec,
-        source_text: str,
-        *,
-        timeout_ms: int,
-        max_output_bytes: int,
-        cancel_event: object = None,
-        on_process_start: object = None,
-    ) -> RunResult:
-        cache_arg = next(a for a in spec.argv if a.startswith("--nimcache:"))
-        cache_dir = Path(cache_arg.split(":", 1)[1])
-        try:
-            os.symlink(secret, cache_dir / "@ma.nim.c.s")
-        except OSError:
-            pytest.skip("symlinks unavailable on this platform")
-        return RunResult(exit_code=0, stdout="", stderr="", raw_bytes=0)
-
-    monkeypatch.setattr(no_mod, "run_command_spec", _fake_symlink)
-    res_sym = nim.execute(req, spec)
-    assert res_sym.stdout == ""
-
     # Cancelled/timed_out results must not read cached output files.
     for state in ({"cancelled": True}, {"timed_out": True}):
 
@@ -424,6 +399,40 @@ def test_nim_skips_configs_bounds_reads_and_forwards_callback(
         monkeypatch.setattr(no_mod, "run_command_spec", _fake_aborted)
         res_aborted = nim.execute(req, spec)
         assert res_aborted.stdout == ""
+
+
+def test_nim_ignores_symlinked_cache_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Symlinked Nim cache output must be ignored (skips cleanly if symlinks unavailable)."""
+    secret = tmp_path / "secret.s"
+    secret.write_text("SECRET_CONTENT\n", encoding="utf-8")
+    nim = NimAdapter(executable_override="/usr/bin/nim")
+    req = CompileRequest(source_text="proc f() = discard\n", source_path="a.nim")
+    spec = nim.build_command(req)
+
+    def _fake_symlink(
+        spec: CommandSpec,
+        source_text: str,
+        *,
+        timeout_ms: int,
+        max_output_bytes: int,
+        cancel_event: object = None,
+        on_process_start: object = None,
+    ) -> RunResult:
+        _ = (source_text, timeout_ms, max_output_bytes, cancel_event, on_process_start)
+        cache_arg = next(a for a in spec.argv if a.startswith("--nimcache:"))
+        cache_dir = Path(cache_arg.split(":", 1)[1])
+        try:
+            os.symlink(secret, cache_dir / "@ma.nim.c.s")
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+        return RunResult(exit_code=0, stdout="", stderr="", raw_bytes=0)
+
+    monkeypatch.setattr(no_mod, "run_command_spec", _fake_symlink)
+    res_sym = nim.execute(req, spec)
+    assert res_sym.stdout == ""
 
 
 @pytest.mark.parametrize("compiler_id", ["nim", "haskell", "haskell-core"])
