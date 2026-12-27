@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from vice_core._md import md_code
 from vice_core.adapters.c_cpp import is_x86_target
 from vice_core.adapters.llvm_mca import split_mca_args
 from vice_core.codegen_diff import (
@@ -782,10 +783,11 @@ def format_matrix_markdown(report: MatrixReport) -> str:
             if idx == report.best_index
             else (" (worst)" if idx == report.worst_index else "")
         )
+        label_md = md_code(entry.label, escape_pipes=True)
         if entry.ok and entry.metrics is not None:
             m = entry.metrics
             row = [
-                f"`{entry.label}`{tag}",
+                f"{label_md}{tag}",
                 str(m.instruction_count),
                 str(m.branch_count),
                 str(m.call_count),
@@ -800,9 +802,9 @@ def format_matrix_markdown(report: MatrixReport) -> str:
                 )
             row.extend([str(entry.compile_ms), "ok"])
         else:
-            row = [f"`{entry.label}`", "-", "-", "-", "-", "-"]
+            row = [label_md, "-", "-", "-", "-", "-"]
             if has_mca:
                 row.append("-")
-            row.extend([str(entry.compile_ms), entry.error or "error"])
+            row.extend([str(entry.compile_ms), md_code(entry.error or "error", escape_pipes=True)])
         lines.append(f"| {' | '.join(row)} |")
     return "\n".join(lines)

@@ -22,6 +22,7 @@ from vice_core._fs import (
     confine_regular_file,
     read_regular_file_nofollow_strict,
 )
+from vice_core._md import md_code
 from vice_core.parsers.debug_lines import DebugLineTable, normalize_debug_path
 from vice_core.parsers.llvm_mca import HeatLevel
 from vice_core.parsers.profile import ParsedProfile, ProfileFormat, parse_profile_text
@@ -317,15 +318,19 @@ def format_profile_text(report: ProfileReport) -> str:
 def format_profile_markdown(report: ProfileReport) -> str:
     """Format a profile report as a Markdown table."""
     if not report.ok:
-        return f"**Profile error:** {report.error or 'unknown error'}\n"
+        return f"**Profile error:** {md_code(report.error or 'unknown error')}\n"
     lines = [
         "| Symbol | Location | Samples | Pct | Cum % | Heat |",
         "|---|---|---:|---:|---:|---|",
     ]
     for h in report.hotspots:
-        loc = f"`{os.path.basename(h.file)}:{h.line}`" if h.file and h.line else "-"
+        loc = (
+            md_code(f"{os.path.basename(h.file)}:{h.line}", escape_pipes=True)
+            if h.file and h.line
+            else "-"
+        )
         lines.append(
-            f"| `{h.symbol}` | {loc} | {h.samples:.1f} | {h.pct:.1f}% "
+            f"| {md_code(h.symbol, escape_pipes=True)} | {loc} | {h.samples:.1f} | {h.pct:.1f}% "
             f"| {h.cumulative_pct:.1f}% | {h.heat} |"
         )
     return "\n".join(lines) + "\n"
