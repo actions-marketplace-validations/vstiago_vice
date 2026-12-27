@@ -45,5 +45,5 @@ npm test
 
 `.github/workflows/release.yml` packages the `.vsix` on every `v*.*.*` tag after verifying its `package.json` version matches `vice-core` (`__version__`) and attaches it to the GitHub Release. Registry uploads are opt-in:
 
-- Set repository variable `VSCODE_PUBLISH=true` and environment secret `VSCE_PAT` (environment `vscode-marketplace`) to publish to the VS Code Marketplace.
+- Configure a Visual Studio Marketplace Trusted Publishing policy for workflow `release.yml` (environment `vscode-marketplace`) and set repository variable `VSCODE_PUBLISH=true` to publish to the VS Code Marketplace via OIDC (no PAT required).
 - Set repository variable `OPENVSX_PUBLISH=true` and environment secret `OVSX_PAT` (environment `open-vsx`) to publish to Open VSX.
