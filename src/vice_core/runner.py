@@ -241,7 +241,15 @@ def _supervise(
     on_process_start: Callable[[subprocess.Popen[bytes]], None] | None,
 ) -> CapturedRun:
     if on_process_start is not None:
-        on_process_start(proc)
+        try:
+            on_process_start(proc)
+        except BaseException:
+            tree.kill()
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    with contextlib.suppress(OSError):
+                        pipe.close()
+            raise
 
     stdout_cap = _Capture(max_output_bytes)
     stderr_capture = _Capture(stderr_cap)
