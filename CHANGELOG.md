@@ -7,6 +7,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.9.1] - 2026-12-27
+
+### Added & Changed
+- **Release & Marketplace Publishing (#393)**:
+  - Switched `.github/workflows/release.yml` VS Code Marketplace publishing from `VSCE_PAT` to OIDC Trusted Publishing (`@vscode/vsce@4.1.1 publish --oidc` with `id-token: write`).
+  - Bundled root `LICENSE` into the packaged `.vsix` archive.
+
+### Fixed
+- **Core, Runner & Subprocess Hardening (#389)**:
+  - Hardened `_PROCESS_LOCKS` refcounting, centralized config byte caps, verified read byte lengths before caching `compile_commands.json`, terminated child process trees if `on_process_start` raises, closed pipes unconditionally when `tree.kill()` raises, bounded helper probe captures (`process_utils`, `demangle`, `matrix`), and tightened Markdown escaping and control-character sanitization.
+- **Adapters, Matrix, CLI & MCP (#390)**:
+  - Fixed `PreprocessAdapter.detect()` GCC fallback, accounted header and empty-buffer bytes within SQLite VDBE `max_output_bytes` inside `try/finally`, switched matrix `-masm` syntax selection to last-flag-wins while keeping default selection lazy, resolved `auto` before picking MCP compare/perf defaults, and sanitized `vice list-compilers` error text.
+- **VS Code & Emacs Polish (#391)**:
+  - Reordered `reapplyVisibleDecorations` and documented `vice.pythonPath` application scope in VS Code.
+  - Clamped Emacs `vice--backoff-until` across clock rollbacks, guarded process send errors, and prevented duplicate post-callback compiler refreshes.
+- **Test Determinism & Docs (#384, #392, #393)**:
+  - Improved editor `:messages` polling determinism, isolated cross-platform Windows LLVM/GCC detection tests, split the Vim `:helptags` command into its own code block on the website, and updated `AGENTS.md`.
+
+---
+
 ## [0.9.0] - 2026-12-26 — M17 Release
 
 ### Security Hardening
