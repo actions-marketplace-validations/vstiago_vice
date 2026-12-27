@@ -497,5 +497,7 @@ class TestWorkflowPinning:
         assert "@vscode/vsce@4 " not in release_text
         assert "--oidc" in release_text
         assert "VSCE_PAT" not in release_text
-        assert "ovsx@0.10.12" in release_text
-        assert "ovsx@0.10 " not in release_text
+        assert "ovsx@1.5.0" in release_text
+        assert "ovsx@1 " not in release_text
+        assert "--trusted-publishing" in release_text
+        assert "OVSX_PAT" not in release_text
