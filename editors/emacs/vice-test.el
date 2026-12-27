@@ -286,8 +286,9 @@
   (let ((vice--process nil)
         (vice--backoff-until (+ (float-time) 3600.0)))
     (let ((err (should-error (vice--ensure-process) :type 'error)))
+      (should (<= (- vice--backoff-until (float-time)) vice--crash-backoff-max-seconds))
       (should (string-match-p
-               (format "%.1fs" vice--crash-backoff-max-seconds)
+               (regexp-quote (format "%.1fs" vice--crash-backoff-max-seconds))
                (error-message-string err))))))
 
 (ert-deftest vice-test-rpc-send-error-cleans-pending ()
@@ -309,6 +310,8 @@
   "First live RPC response triggers one silent `vice-refresh-compilers' call."
   (let ((vice--process 'live-proc)
         (vice--pending (make-hash-table :test 'eql))
+        (vice--consecutive-crashes 0)
+        (vice--backoff-until 0.0)
         (vice--compilers-refreshed nil)
         (refresh-count 0))
     (cl-letf (((symbol-function 'process-live-p) (lambda (_proc) t))

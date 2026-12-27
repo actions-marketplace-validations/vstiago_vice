@@ -418,7 +418,7 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
       (when cb
         (remhash id vice--pending)
         (funcall cb (alist-get 'result msg) (alist-get 'error msg)))
-      (when should-refresh
+      (when (and should-refresh vice--process (process-live-p vice--process))
         (vice-refresh-compilers)))))
 
 (defun vice--process-filter (_proc chunk)
@@ -448,8 +448,11 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
 (defun vice--ensure-process ()
   "Return live `vice serve' process, starting one if necessary."
   (unless (and vice--process (process-live-p vice--process))
-    (let ((remaining (min vice--crash-backoff-max-seconds
-                          (max 0.0 (- vice--backoff-until (float-time))))))
+    (let* ((now (float-time))
+           (raw-remaining (- vice--backoff-until now))
+           (remaining (min vice--crash-backoff-max-seconds (max 0.0 raw-remaining))))
+      (when (> raw-remaining vice--crash-backoff-max-seconds)
+        (setq vice--backoff-until (+ now vice--crash-backoff-max-seconds)))
       (when (> remaining 0.0)
         (error "vice serve crashed repeatedly; backing off for %.1fs" remaining)))
     (setq vice--rx-buffer "")
