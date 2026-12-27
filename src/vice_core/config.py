@@ -31,6 +31,7 @@ from vice_core._fs import is_symlink_path as is_symlink_path
 from vice_core._fs import read_regular_file_nofollow as read_regular_file_nofollow
 from vice_core.schema import VALID_INPUT_MODES, VALID_OUTPUT_MODES, InputMode, OutputMode
 
+MAX_PROJECT_CONFIG_BYTES: int = 8 * 1024 * 1024
 MAX_TRUST_FILE_BYTES: int = 256 * 1024 * 1024
 
 ParserPreset = Literal["gas", "llvm-ir", "passthrough"]
@@ -149,11 +150,13 @@ def _process_lock_for(lock_path: Path) -> Iterator[None]:
         entry.refs += 1
         _PROCESS_LOCKS.move_to_end(key)
         lock = entry.lock
-    lock.acquire()
+    acquired = False
     try:
+        acquired = lock.acquire()
         yield
     finally:
-        lock.release()
+        if acquired:
+            lock.release()
         with _PROCESS_LOCKS_GUARD:
             cur = _PROCESS_LOCKS.get(key)
             if cur is entry:
@@ -271,7 +274,7 @@ class WorkspaceTrustStore:
                     tmp_path.unlink()
 
     def read_trusted_bytes(
-        self, config_file: Path, *, max_bytes: int = 8 * 1024 * 1024
+        self, config_file: Path, *, max_bytes: int = MAX_PROJECT_CONFIG_BYTES
     ) -> bytes | None:
         """Read ``config_file`` once and return its exact bytes ONLY if its SHA-256 is trusted.
 
