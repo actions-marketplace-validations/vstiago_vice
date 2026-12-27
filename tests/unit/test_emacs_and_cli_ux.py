@@ -70,6 +70,142 @@ def _scan_elisp_parens(source: str) -> tuple[int, bool]:
     return depth, not in_string
 
 
+_ELISP_DOCSTRING_SLOTS: dict[str, int] = {
+    "defun": 3,
+    "defvar": 3,
+    "defvar-local": 3,
+    "defconst": 3,
+    "defcustom": 3,
+    "defface": 3,
+    "defgroup": 3,
+    "ert-deftest": 3,
+    "define-derived-mode": 4,
+}
+_ELISP_NEEDS_BODY_AFTER_DOC: frozenset[str] = frozenset({"defun", "ert-deftest"})
+_ELISP_DELIMITERS = " \t\n\r\f()[]\";'`,"
+
+
+def _skip_elisp_ws_and_comments(src: str, i: int) -> int:
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch in " \t\n\r\f":
+            i += 1
+        elif ch == ";":
+            nl = src.find("\n", i)
+            i = n if nl == -1 else nl + 1
+        else:
+            break
+    return i
+
+
+def _read_elisp_datum(src: str, i: int) -> tuple[str, str, int]:
+    """Read one Elisp datum at offset ``i``, returning ``(kind, value, next_offset)``."""
+    n = len(src)
+    i = _skip_elisp_ws_and_comments(src, i)
+    if i >= n:
+        return "eof", "", i
+    ch = src[i]
+    if ch in ("'", "`"):
+        _, _, next_i = _read_elisp_datum(src, i + 1)
+        return "other", "", next_i
+    if ch == ",":
+        step = 2 if i + 1 < n and src[i + 1] == "@" else 1
+        _, _, next_i = _read_elisp_datum(src, i + step)
+        return "other", "", next_i
+    if ch == "#" and i + 1 < n and src[i + 1] == "'":
+        _, _, next_i = _read_elisp_datum(src, i + 2)
+        return "other", "", next_i
+    if ch == '"':
+        i += 1
+        chars: list[str] = []
+        while i < n:
+            c = src[i]
+            if c == "\\":
+                if i + 1 < n:
+                    nxt = src[i + 1]
+                    if nxt == "\n":
+                        pass
+                    elif nxt == "n":
+                        chars.append("\n")
+                    elif nxt == "t":
+                        chars.append("\t")
+                    else:
+                        chars.append(nxt)
+                    i += 2
+                    continue
+                i += 1
+                break
+            if c == '"':
+                i += 1
+                break
+            chars.append(c)
+            i += 1
+        return "string", "".join(chars), i
+    if ch in "([":
+        close = ")" if ch == "(" else "]"
+        i += 1
+        while i < n:
+            i = _skip_elisp_ws_and_comments(src, i)
+            if i >= n:
+                break
+            if src[i] == close:
+                return "other", "", i + 1
+            _, _, i = _read_elisp_datum(src, i)
+        return "other", "", i
+    if ch == "?":
+        if i + 1 < n and src[i + 1] == "\\":
+            i += 3
+        else:
+            i += 2
+        while i < n and src[i] not in _ELISP_DELIMITERS:
+            i += 1
+        return "other", "", i
+    start = i
+    while i < n and src[i] not in _ELISP_DELIMITERS:
+        if src[i] == "\\" and i + 1 < n:
+            i += 2
+        else:
+            i += 1
+    if i == start:
+        i += 1
+    return "symbol", src[start:i], i
+
+
+def _extract_elisp_docstrings(source: str) -> list[tuple[str, str]]:
+    """Extract ``(name, docstring)`` pairs from top-level Elisp definition forms."""
+    results: list[tuple[str, str]] = []
+    n = len(source)
+    i = 0
+    while True:
+        i = _skip_elisp_ws_and_comments(source, i)
+        if i >= n:
+            break
+        if source[i] != "(":
+            _, _, i = _read_elisp_datum(source, i)
+            continue
+        i += 1
+        elems: list[tuple[str, str]] = []
+        while i < n:
+            i = _skip_elisp_ws_and_comments(source, i)
+            if i >= n:
+                break
+            if source[i] == ")":
+                i += 1
+                break
+            kind, val, i = _read_elisp_datum(source, i)
+            elems.append((kind, val))
+        if len(elems) >= 2 and elems[0][0] == "symbol":
+            form = elems[0][1]
+            slot = _ELISP_DOCSTRING_SLOTS.get(form)
+            if slot is not None and len(elems) > slot and elems[slot][0] == "string":
+                if form in _ELISP_NEEDS_BODY_AFTER_DOC and len(elems) <= slot + 1:
+                    continue
+                name = elems[1][1] if elems[1][0] == "symbol" else form
+                results.append((name, elems[slot][1]))
+    return results
+
+
 # ---------------------------------------------------------------------------
 # Emacs client static checks (emacs binary may be absent locally)
 # ---------------------------------------------------------------------------
@@ -191,27 +327,17 @@ def test_elisp_issue_387_invariants() -> None:
     assert "(setq vice--compilers-refreshed nil)" in stop_body
 
     # Check docstring first lines stay <= 80 chars in both Elisp files.
-    def_re = re.compile(r"^\((?:defun|defvar(?:-local)?|defcustom|ert-deftest)\s+")
-    doc_re = re.compile(r'^[ \t]+"((?:[^"\\]|\\.)*)')
     for path, src in ((VICE_EL, text), (VICE_TEST_EL, test_text)):
-        lines = src.splitlines()
-        checked = 0
-        for idx, line in enumerate(lines):
-            if not def_re.match(line):
-                continue
-            for candidate in lines[idx + 1 :]:
-                m = doc_re.match(candidate)
-                if m is not None:
-                    first_doc = m.group(1).replace(r"\"", '"')
-                    assert len(first_doc) <= 80, (
-                        f"{path.name}: docstring first line exceeds 80 chars ({len(first_doc)}): "
-                        f"{first_doc!r}"
-                    )
-                    checked += 1
-                    break
-                if candidate.startswith("(") or candidate == "":
-                    break
-        assert checked > 0, f"{path.name}: expected at least one Elisp docstring"
+        docstrings = _extract_elisp_docstrings(src)
+        assert docstrings, f"{path.name}: expected at least one Elisp docstring"
+        for name, doc in docstrings:
+            first_doc = doc.splitlines()[0] if doc else ""
+            assert len(first_doc) <= 80, (
+                f"{path.name}: {name} docstring first line exceeds 80 chars "
+                f"({len(first_doc)}): {first_doc!r}"
+            )
+    vice_doc_names = {name for name, _ in _extract_elisp_docstrings(text)}
+    assert {"vice-sync-colors", "vice-sync-light-colors", "vice-syntax"} <= vice_doc_names
 
     # New ERT tests exist in vice-test.el.
     for ert_name in (
@@ -220,6 +346,38 @@ def test_elisp_issue_387_invariants() -> None:
         "vice-test-auto-refresh-compilers-once",
     ):
         assert f"(ert-deftest {ert_name} " in test_text
+
+
+def test_extract_elisp_docstrings_handles_edge_cases() -> None:
+    sample = r"""
+    ;; Leading comment with "ignored" string
+    (defcustom sample-colors
+      '("#111111"
+        "#222222")
+      "Actual palette docstring.
+    Second line."
+      :type '(repeat string))
+
+    (defcustom sample-escaped "x"
+      "Supports \"quotes\" and \\\\ backslashes.")
+
+    (defun sample-undocumented ()
+      "only-return-value")
+
+    (defun sample-undocumented-body ()
+      (let ((x "body-string"))
+        x))
+
+    (define-derived-mode sample-mode special-mode "Lighter"
+      "Mode docstring."
+      (setq buffer-read-only t))
+    """
+    extracted = dict(_extract_elisp_docstrings(sample))
+    assert extracted == {
+        "sample-colors": "Actual palette docstring.\n    Second line.",
+        "sample-escaped": r'Supports "quotes" and \\ backslashes.',
+        "sample-mode": "Mode docstring.",
+    }
 
 
 # ---------------------------------------------------------------------------
