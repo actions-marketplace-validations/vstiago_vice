@@ -452,11 +452,13 @@ class CompilerRegistry:
                 probed[adapter.id] = cached
             return cached, adapter
 
+        matched_any_lang = False
         for aid, langs in entries:
             if aid in _AUXILIARY_ANALYSIS_IDS:
                 continue
             if langs and target_lang not in langs:
                 continue
+            matched_any_lang = True
             ok, adapter = _is_available(aid)
             if ok and adapter is not None:
                 return adapter
@@ -465,11 +467,17 @@ class CompilerRegistry:
         for aid, langs in entries:
             if langs and target_lang not in langs:
                 continue
+            matched_any_lang = True
             ok, adapter = _is_available(aid)
             if ok and adapter is not None:
                 return adapter
 
-        # Fallback: first available compiler regardless of language tag.
+        # Do not silently feed e.g. JavaScript, Rust, or Go code into an unrelated C++
+        # compiler when the language's own toolchain is missing from PATH.
+        if matched_any_lang or filetype or source_path:
+            return None
+
+        # Fallback: first available compiler when language is completely unspecified.
         for aid, _ in entries:
             ok, adapter = _is_available(aid)
             if ok and adapter is not None:
@@ -875,11 +883,25 @@ def compile_source(
 
     adapter = reg.resolve(compiler_id, filetype=req.filetype, source_path=req.source_path)
     if adapter is None:
+        if compiler_id == "auto":
+            target_lang = infer_source_language(filetype=req.filetype, source_path=req.source_path)
+            candidates = [
+                aid
+                for aid, langs in reg._iter_entries()
+                if (not langs or target_lang in langs) and aid not in _AUXILIARY_ANALYSIS_IDS
+            ]
+            checked = ", ".join(candidates) if candidates else "none"
+            err_msg = (
+                f"No available compiler for language {target_lang!r} "
+                f"(checked: {checked}). Install the toolchain on PATH or select a compiler explicitly."
+            )
+        else:
+            err_msg = f"Compiler not found or unavailable: {compiler_id!r}"
         return CompilationResult.failure(
             compiler=CompilerInfo(id=compiler_id, executable=""),
             error_kind="compiler_not_found",
             exit_code=127,
-            raw_stderr=f"Compiler not found or unavailable: {compiler_id!r}",
+            raw_stderr=err_msg,
             diagnostics=tuple(untrusted_notices),
             request_id=req.request_id,
             buffer_tick=req.buffer_tick,

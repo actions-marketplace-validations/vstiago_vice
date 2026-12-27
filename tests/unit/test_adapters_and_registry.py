@@ -220,6 +220,30 @@ def test_auto_resolve_filters_languages_before_probing() -> None:
     assert probe_calls == []
 
 
+def test_auto_resolve_does_not_fallback_across_languages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When Node.js is unavailable, .js files must report compiler_not_found instead of running Clang."""
+    monkeypatch.setattr("vice_core.adapters.node_v8.shutil.which", lambda _name: None)
+    reg = CompilerRegistry(user_config_path=tmp_path / "missing.toml")
+    assert reg.resolve("auto", filetype="javascript", source_path="demo.js") is None
+
+    res = compile_source(
+        CompileRequest(
+            source_text="function add(a, b) { return a + b; }\n",
+            compiler_id="auto",
+            filetype="javascript",
+            source_path="demo.js",
+        ),
+        registry=reg,
+        trust_store=WorkspaceTrustStore(tmp_path / "trust.json"),
+    )
+    assert res.ok is False
+    assert res.error_kind == "compiler_not_found"
+    assert "javascript" in res.raw_stderr
+    assert "node-v8" in res.raw_stderr
+
+
 def test_malformed_configs_are_isolated_gracefully(tmp_path: Path) -> None:
     bad_compilers = tmp_path / "compilers.toml"
     bad_compilers.write_text("this is not valid = [ toml\n", encoding="utf-8")

@@ -16,6 +16,18 @@ If `vice.pythonPath` is unset, the extension tries `vice` on `PATH` and then pla
 
 > **`vice.pythonPath` & Remote SSH / WSL**: `vice.pythonPath` uses `"scope": "application"` so untrusted repositories cannot redirect the worker executable through workspace settings. On Remote SSH or WSL, either put `vice` / `python3` on the remote host's `PATH` (recommended) or configure `vice.pythonPath` in your User/Application settings instead of `.vscode/settings.json`.
 
+## Quick Start
+
+1. **Open any supported source file** (`.c`, `.cpp`, `.rs`, `.go`, `.zig`, `.py`, `.java`, `.js`, `.sql`, `.cu`, `.mlir`, etc.).
+2. **Open the Command Palette** (`Ctrl+Shift+P` / `Cmd+Shift+P`) and run **`Vice: Open Compiler Output`**.
+3. A read-only `vice://` pane opens beside your source file and recompiles automatically as you type (400 ms debounce):
+   - **Move the cursor** in either pane to highlight matching lines in both directions.
+   - **Hover any opcode** (e.g. `imul`, `lea`, `vaddps`) for offline ISA documentation (326 opcodes across 9 ISAs).
+   - **Click any register or SSA value** (e.g. `eax`, `r8d`, `%0`) to highlight all occurrences.
+   - Run **`Vice: Set Compiler Flags`** (e.g. `-O3 -march=native`) or **`Vice: Compare Two Compilers / Flags`** (e.g. `-O0 vs -O3` or `clang -O2 vs gcc -O2`) from the Command Palette.
+   - Toggle overlays with **`Vice: Toggle Instruction Count CodeLens`**, **`Vice: Toggle Source Cost Heatmap`**, and **`Vice: Toggle Remarks`**.
+   - Check **Output → `vice`** (`Ctrl+Shift+U`) if the worker or compiler fails to start.
+
 ## Features
 
 - **Live Compiler Explorer (`Vice: Open Compiler Output`)**: Opens a read-only `vice://` side pane covering the full `LANGUAGE_ID_MAP` scope: C, C++, Objective-C/C++, CUDA, HIP, GLSL, HLSL, OpenCL, MLIR, Rust, Go, Zig, Swift, OCaml, Haskell (incl. literate), Nim, Odin, Python, Java, JavaScript, Lua, and SQL.
