@@ -244,11 +244,13 @@ def _supervise(
         try:
             on_process_start(proc)
         except BaseException:
-            tree.kill()
-            for pipe in (proc.stdin, proc.stdout, proc.stderr):
-                if pipe is not None:
-                    with contextlib.suppress(OSError):
-                        pipe.close()
+            try:
+                tree.kill()
+            finally:
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        with contextlib.suppress(OSError):
+                            pipe.close()
             raise
 
     stdout_cap = _Capture(max_output_bytes)
