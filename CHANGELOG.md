@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.9.2] - 2026-12-27
+
+### Added & Changed
+- **VS Code Marketplace Presentation & Docs (#395)**:
+  - Added 256×256 PNG extension icon (`editors/vscode/images/icon.png`), dark TokyoNight `galleryBanner`, and Marketplace search `keywords` to `editors/vscode/package.json`.
+  - Added VS Code live-sync and side-by-side compare showcase screenshots (`docs/assets/vscode-live-sync.png`, `docs/assets/vscode-compare.png`) and a **Quick Start** guide to `editors/vscode/README.md`.
+
+### Fixed
+- **Language-Safe Auto Compiler Resolution (#395)**:
+  - Prevented `CompilerRegistry.resolve("auto")` from silently falling back to an unrelated language compiler (such as Clang C++ on a JavaScript file) when the language's own toolchain is missing from `PATH`.
+  - Improved `compiler_not_found` diagnostics to name the inferred language and checked adapter(s).
+
+---
+
 ## [0.9.1] - 2026-12-27
 
 ### Added & Changed
