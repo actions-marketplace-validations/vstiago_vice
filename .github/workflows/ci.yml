@@ -49,15 +49,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
         experimental: [false]
-        exclude:
-          # Reduce macOS arm64 runner queue contention; Linux/Windows cover full version range.
-          - os: macos-latest
-            python-version: "3.11"
-          - os: macos-latest
-            python-version: "3.13"
         include:
           # Newest CPython: reported, but allowed to fail until officially supported.
           - os: ubuntu-latest
@@ -82,8 +76,7 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
 
       # Live tests run here too whenever the runner image ships the tool (e.g.
-      # LLVM on windows-latest, Apple clang on macos-latest); the
-      # live-toolchains job below makes them mandatory.
+      # LLVM on windows-latest); the live-toolchains job below makes them mandatory.
       - name: Unit tests (pytest)
         run: pytest -v tests/unit
 
@@ -101,10 +94,6 @@ jobs:
             pytest-args: "--cov=vice_core --cov-report=term --cov-fail-under=88"
           - os: windows-latest
             require: "cl,clang,clang++,llvm-objdump"
-            pytest-args: ""
-          - os: macos-latest
-            # Apple clang (Mach-O, arm64).
-            require: "clang,clang++"
             pytest-args: ""
 
     steps:
@@ -169,7 +158,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         cell:
           - { editor: vim, version: v8.2.5171 }
           - { editor: vim, version: v9.0.2189 }
@@ -177,16 +166,6 @@ jobs:
           - { editor: nvim, version: v0.10.4 }
           - { editor: nvim, version: stable }
           - { editor: nvim, version: nightly }
-        exclude:
-          # Reduce macOS arm64 runner queue contention; Linux/Windows cover full editor matrix.
-          - os: macos-latest
-            cell: { editor: vim, version: v8.2.5171 }
-          - os: macos-latest
-            cell: { editor: vim, version: v9.0.2189 }
-          - os: macos-latest
-            cell: { editor: nvim, version: v0.10.4 }
-          - os: macos-latest
-            cell: { editor: nvim, version: nightly }
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -225,6 +204,69 @@ jobs:
           VICE_TEST_EDITOR: ${{ matrix.cell.editor }}
           VICE_TEST_EDITOR_EXE: ${{ steps.editor.outputs.executable }}
         run: pytest -v -rs tests/editor
+
+  macos:
+    # Consolidate all macOS checks into a single VM to avoid macOS runner queue
+    # starvation (GitHub caps concurrent macOS jobs at 5 per account).
+    name: macOS (Python 3.12, Apple clang, Vim & Neovim)
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dev dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Toolchain versions
+        shell: bash
+        run: |
+          for t in clang clang++; do
+            command -v "$t" >/dev/null 2>&1 && echo "$t: $("$t" --version 2>&1 | head -n 1)"
+          done
+          true
+
+      - name: Unit + live Apple clang tests
+        env:
+          VICE_REQUIRE_TOOLS: "clang,clang++"
+        run: pytest -v -rs tests/unit
+
+      - name: Set up nvim stable
+        id: nvim
+        uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1
+        with:
+          neovim: true
+          version: stable
+
+      - name: Run headless Neovim integration tests
+        env:
+          VICE_TEST_EDITOR: nvim
+          VICE_TEST_EDITOR_EXE: ${{ steps.nvim.outputs.executable }}
+        run: |
+          "${{ steps.nvim.outputs.executable }}" --version | head -n 3
+          pytest -v -rs tests/editor
+
+      - name: Set up vim stable
+        id: vim
+        uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1
+        with:
+          neovim: false
+          version: stable
+
+      - name: Run headless Vim integration tests
+        env:
+          VICE_TEST_EDITOR: vim
+          VICE_TEST_EDITOR_EXE: ${{ steps.vim.outputs.executable }}
+        run: |
+          "${{ steps.vim.outputs.executable }}" --version | head -n 3
+          pytest -v -rs tests/editor
 
   package-build:
     name: Build & Verify Wheel/Sdist (${{ matrix.os }})
