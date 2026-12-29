@@ -149,15 +149,17 @@ def test_elided_lines_real_fixtures_c_cpp_rust_python() -> None:
     assert c_report.elided_lines == ()
     assert c_report.to_dict()["elided_lines"] == []
 
-    # C++ fixture (-O2 ELF): compute folds return statements on lines 9 and 11 into cmovg;
-    # brace line 10 and lines outside function bounds are excluded.
+    # C++ fixture (-O2 ELF): lines 9 and 11 are folded/if-converted into branchless
+    # `cmovg` (attributed to line 8), not deleted; brace line 10 and lines outside
+    # function bounds remain excluded.
     cpp_src = (FIXTURES / "sources" / "math_cpp.cpp").read_text(encoding="utf-8")
     cpp_asm = (FIXTURES / "linux_elf_x86_64" / "math_cpp_dwarf4_O2.s").read_text(encoding="utf-8")
     cpp_parsed = parse_gas_assembly(cpp_asm, source_path="math_cpp.cpp")
     cpp_report = aggregate_asm_lines(cpp_parsed.lines, files=cpp_parsed.files, source_text=cpp_src)
     assert cpp_report.elided_lines == (9, 11)
 
-    # C++ MSVC COFF/CodeView fixture: quoted MSVC labels split square (1 line) and compute.
+    # C++ MSVC COFF/CodeView fixture: quoted MSVC labels split square (1 line) and compute
+    # (lines 9 and 11 are likewise folded into `cmovg` on line 8).
     msvc_asm = (FIXTURES / "windows_msvc_clang" / "math_cpp_O2.s").read_text(encoding="utf-8")
     msvc_parsed = parse_gas_assembly(msvc_asm, source_path="math_cpp.cpp")
     msvc_report = aggregate_asm_lines(
@@ -187,7 +189,9 @@ def test_elided_lines_real_fixtures_c_cpp_rust_python() -> None:
     # Rust fixture: single mapped primary line produces no elided lines.
     rs_asm = (FIXTURES / "rust" / "math_rs_O2.s").read_text(encoding="utf-8")
     rs_parsed = parse_gas_assembly(rs_asm, source_path="math.rs")
-    rs_src = "pub fn square(x: i32) -> i32 {\n    x * x\n    let dead = 99;\n}\n"
+    rs_src = (
+        "pub fn square(x: i32) -> i32 {\n    let _ = x * x;\n    let dead = 99;\n    x * x\n}\n"
+    )
     rs_report = aggregate_asm_lines(rs_parsed.lines, files=rs_parsed.files, source_text=rs_src)
     assert rs_report.elided_lines == ()
 
@@ -469,3 +473,199 @@ def test_elided_lines_bounds_inlining_defaults_and_generic() -> None:
         )
         == ()
     )
+
+
+def test_elided_lines_round1_cpp_rust_python_edges() -> None:
+    # C++ attributes, constexpr/consteval/constinit, spaced ptr/ref, scoped case labels, typed params.
+    cpp_src = "\n".join(
+        [
+            "int f(",  # 1 mapped
+            "    int a,",  # 2 typed param
+            "    const int & b,",  # 3 typed ref param
+            ") {",  # 4 brace
+            "    [[maybe_unused]] int x;",  # 5 attr + uninit decl
+            "    [[nodiscard]] int helper(int v);",  # 6 attr + forward decl
+            "    [[fallthrough]];",  # 7 attr + semicolon
+            "    [[maybe_unused]] static constexpr int N = 16;",  # 8 attr + constexpr decl
+            "    constexpr int K = 32;",  # 9 constexpr decl
+            "    consteval int ce(int v);",  # 10 consteval decl
+            "    constinit int ci = 0;",  # 11 constinit decl
+            "    int * p;",  # 12 spaced ptr uninit decl
+            "    const char * name;",  # 13 spaced const ptr uninit decl
+            "    int & r;",  # 14 spaced ref uninit decl
+            "    void * ptr_helper(int v);",  # 15 spaced ptr forward decl
+            "    case ns::Kind::A:",  # 16 scoped case label
+            '    const wchar_t* w = LR"d(',  # 17 mapped (valid L raw-string prefix)
+            "        raw body",  # 18 inside raw string
+            '    )d";',  # 19 closing raw string + ;
+            '    auto fake = fooLR"(x)";',  # 20 ELIDED (not a raw string prefix)
+            "    [[maybe_unused]] int dead_attr = a * 2;",  # 21 ELIDED
+            "    a * a;",  # 22 ELIDED (binary mul, not ptr decl)
+            "    int dead = a * 2;",  # 23 ELIDED
+            "    return a + 1;",  # 24 mapped
+            "}",  # 25
+        ]
+    )
+    cpp_asm = (
+        AsmLine(1, "f:", "label"),
+        AsmLine(2, "  nop", "instruction", 0, 1),
+        AsmLine(3, "  nop", "instruction", 0, 17),
+        AsmLine(4, "  ret", "instruction", 0, 24),
+    )
+    assert classify_elided_lines(cpp_asm, cpp_src, primary_file="demo.cpp") == (20, 21, 22, 23)
+
+    # Rust raw string inside attribute (no depth leak), multi-line fn + where clause.
+    rust_src = "\n".join(
+        [
+            '#[doc = r#"\\"["#]',  # 1 mapped (must NOT leak rust_attr_depth)
+            "pub fn g<T>(",  # 2 multi-line fn start
+            "    x: T,",  # 3 param
+            "    y: i32,",  # 4 param
+            ") -> i32",  # 5 return type
+            "where",  # 6 where keyword
+            "    T: Copy + Ord,",  # 7 where predicate
+            "{",  # 8 opens body
+            "    let dead = 42;",  # 9 ELIDED
+            "    y",  # 10 mapped
+            "}",  # 11
+        ]
+    )
+    rust_asm = (
+        AsmLine(1, "g:", "label"),
+        AsmLine(2, "  nop", "instruction", 0, 1),
+        AsmLine(3, "  ret", "instruction", 0, 10),
+    )
+    assert classify_elided_lines(rust_asm, rust_src, primary_file="lib.rs") == (9,)
+
+    # Python multi-line def signature + return generic + compound control-flow statements.
+    py_src = "\n".join(
+        [
+            "def h(",  # 1 mapped
+            "    self,",  # 2 unannotated param
+            "    x,",  # 3 unannotated param
+            "    *args,",  # 4 varargs param
+            "    y: int = 0,",  # 5 defaulted annotated param
+            "    items: list[",  # 6 nested generic param
+            "        int,",  # 7 nested generic inner
+            "    ],",  # 8 nested generic close
+            ") -> tuple[",  # 9 multi-line return generic
+            "    int,",  # 10 return generic inner
+            "    str,",  # 11 return generic inner
+            "]:",  # 12 closes signature
+            "    dead = 1",  # 13 ELIDED
+            "    else: return 1",  # 14 ELIDED (must NOT match bare annotation)
+            "    try: foo()",  # 15 ELIDED
+            "    finally: bar()",  # 16 ELIDED
+            "    return (y, '')",  # 17 mapped
+        ]
+    )
+    py_asm = (
+        AsmLine(1, "h:", "label", 0, 1),
+        AsmLine(2, "  RESUME 0", "instruction", 0, 1),
+        AsmLine(3, "  RETURN_VALUE", "instruction", 0, 17),
+    )
+    assert classify_elided_lines(py_asm, py_src, primary_file="m.py") == (13, 14, 15, 16)
+
+
+def test_elided_lines_local_labels_and_language_ids() -> None:
+    # PTX/AMDGPU/GAS/Mach-O local labels do NOT split a function; List:/BBHelper: DO split.
+    asm = (
+        AsmLine(1, "kernel:", "label"),
+        AsmLine(2, "  mov r0, r1", "instruction", 0, 1),
+        AsmLine(3, "BB0_1:", "label"),
+        AsmLine(4, "$L__BB0_2:", "label"),
+        AsmLine(5, "LC0:", "label"),
+        AsmLine(6, "LCPI0_1:", "label"),
+        AsmLine(7, "LPI0_1:", "label"),
+        AsmLine(8, "Lset0:", "label"),
+        AsmLine(9, "L0_0_set_3:", "label"),
+        AsmLine(10, "  ret", "instruction", 0, 3),
+        AsmLine(11, "List:", "label"),
+        AsmLine(12, "  ret", "instruction", 0, 5),
+        AsmLine(13, "BBHelper:", "label"),
+        AsmLine(14, "  ret", "instruction", 0, 7),
+    )
+    src = "\n".join(
+        [
+            "int kernel() {",  # 1 mapped
+            "    int dead_in_kernel = 1;",  # 2 ELIDED
+            "    return 0;",  # 3 mapped
+            "}",  # 4 outside bounds (List starts at 5)
+            "int List() {",  # 5 mapped
+            "    int between_list_bb = 2;",  # 6 outside bounds (List and BBHelper are 1-line each)
+            "    return 0;",  # 7 mapped
+        ]
+    )
+    assert classify_elided_lines(asm, src, primary_file="<stdin>", language="cuda-cpp") == (2,)
+
+    # Newly added VS Code raw IDs and Emacs modes map to the right language families.
+    py_cases = ("python-ts-mode",)
+    rs_cases = ("rust-ts-mode", "rustic-mode")
+    c_cases = (
+        "objective-c",
+        "objective-cpp",
+        "cuda-cpp",
+        "cuda-ptx",
+        "cuda-sass",
+        "nvcc",
+        "hipcc",
+        "objc-mode",
+        "cuda-mode",
+    )
+    simple_asm = (
+        AsmLine(1, "f:", "label"),
+        AsmLine(2, "  nop", "instruction", 0, 1),
+        AsmLine(3, "  ret", "instruction", 0, 4),
+    )
+    for lang in py_cases:
+        assert classify_elided_lines(
+            simple_asm,
+            "def f():\n    x: int\n    dead = 1\n    return 0\n",
+            language=lang,
+        ) == (3,)
+    for lang in rs_cases:
+        assert classify_elided_lines(
+            simple_asm,
+            "fn f() {\n    let x: i32;\n    let dead = 1;\n    0\n}\n",
+            language=lang,
+        ) == (3,)
+    for lang in c_cases:
+        assert classify_elided_lines(
+            simple_asm,
+            "int f() {\n    constexpr int N = 4;\n    int dead = 1;\n    return 0;\n}\n",
+            language=lang,
+        ) == (3,)
+
+
+def test_elided_lines_linear_scaling_regressions() -> None:
+    import time
+
+    from vice_core.source_cost import _scan_python_line, _ScanState
+
+    # 1. Previously O(n^2) Python line with 20k repeated triple-quote pairs.
+    tricky = "a" + '""""""' * 20_000
+    t0 = time.monotonic()
+    _scan_python_line(tricky, _ScanState())
+    assert time.monotonic() - t0 < 2.0
+
+    # 2. Previously O(L * B) bounds scan with 5,000 functions x 20,000 source lines.
+    asm_lines: list[AsmLine] = []
+    src_lines: list[str] = []
+    for i in range(5_000):
+        base = i * 4 + 1
+        asm_lines.append(AsmLine(i * 3 + 1, f"f{i}:", "label"))
+        asm_lines.append(AsmLine(i * 3 + 2, "  nop", "instruction", 0, base))
+        asm_lines.append(AsmLine(i * 3 + 3, "  ret", "instruction", 0, base + 2))
+        src_lines.extend(
+            [
+                f"int f{i}() {{",
+                "    int dead = 1;",
+                "    return 0;",
+                "}",
+            ]
+        )
+    t1 = time.monotonic()
+    got = classify_elided_lines(asm_lines, "\n".join(src_lines), primary_file="big.c")
+    assert time.monotonic() - t1 < 5.0
+    assert len(got) == 5_000
+    assert got[0] == 2 and got[-1] == 5_000 * 4 - 2

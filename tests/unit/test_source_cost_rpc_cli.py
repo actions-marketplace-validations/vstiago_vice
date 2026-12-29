@@ -247,6 +247,75 @@ def test_rpc_source_cost_elided_lines_and_validation(tmp_path: Path) -> None:
     )
     assert bad_utf8["error"]["code"] == -32602
 
+    # Lone UTF-16 surrogate in raw JSON must return ERR_INVALID_PARAMS, not crash.
+    raw_surrogate = (
+        b'{"jsonrpc":"2.0","id":18,"method":"source_cost",'
+        b'"params":{"pane_id":"p_elided","source_text":"\\ud800"}}\n'
+    )
+    out_surr = io.BytesIO()
+    srv.handle_line(raw_surrogate, out_surr)
+    assert json.loads(out_surr.getvalue().decode("utf-8"))["error"]["code"] == -32602
+
+    # Overlong language string is rejected with ERR_INVALID_PARAMS.
+    bad_lang_len = _rpc(
+        srv,
+        {
+            "jsonrpc": "2.0",
+            "id": 19,
+            "method": "source_cost",
+            "params": {"pane_id": "p_elided", "source_text": src, "language": "c" * 65},
+        },
+    )
+    assert bad_lang_len["error"]["code"] == -32602
+
+    # Cached <stdin>/<anon>/path\<stdin> panes fall back to cached.compiler.id when language is omitted.
+    for idx, (fname, comp_id, body, expected) in enumerate(
+        [
+            (
+                "<stdin>",
+                "python-dis",
+                "def f():\n    x: int\n    dead = 1\n    return 0\n",
+                [3],
+            ),
+            (
+                "<anon>",
+                "rustc",
+                "fn f() {\n    let x: i32;\n    let dead = 1;\n    0\n}\n",
+                [3],
+            ),
+            (
+                "build/<stdin>",
+                "clang",
+                "int f() {\n    constexpr int N = 4;\n    int dead = 1;\n    return 0;\n}\n",
+                [3],
+            ),
+        ]
+    ):
+        pid = f"stdin_{idx}"
+        srv._cache_pane_result(
+            pid,
+            CompilationResult(
+                ok=True,
+                compiler=CompilerInfo(id=comp_id, executable=comp_id),
+                files=(fname,),
+                lines=(
+                    AsmLine(1, "f:", "label"),
+                    AsmLine(2, "  nop", "instruction", 0, 1),
+                    AsmLine(3, "  ret", "instruction", 0, 4),
+                ),
+            ),
+        )
+        resp = _rpc(
+            srv,
+            {
+                "jsonrpc": "2.0",
+                "id": 20 + idx,
+                "method": "source_cost",
+                "params": {"pane_id": pid, "source_text": body},
+            },
+        )
+        assert resp["result"]["elided_lines"] == expected
+
 
 @pytest.mark.parametrize("fmt", ["text", "json", "markdown"])
 def test_cli_cost_formats_and_mca(
