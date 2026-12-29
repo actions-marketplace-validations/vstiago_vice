@@ -855,7 +855,11 @@ class RpcServer:
     def _handle_pane_symbols(
         self, out: BinaryIO, req_id: int | str | None, params: Mapping[str, Any]
     ) -> bool:
-        from vice_core.symbols import extract_pane_symbols, extract_pane_symbols_from_result
+        from vice_core.symbols import (
+            MAX_SYMBOL_LINES,
+            extract_pane_symbols,
+            extract_pane_symbols_from_result,
+        )
 
         compiler_id_raw = params.get("compiler_id")
         if compiler_id_raw is not None and not isinstance(compiler_id_raw, str):
@@ -893,11 +897,12 @@ class RpcServer:
             )
             return True
 
-        if all(isinstance(item, str) for item in raw_lines):
-            symbols = extract_pane_symbols(raw_lines, compiler_id=compiler_id)
-        elif all(isinstance(item, Mapping) for item in raw_lines):
+        bounded_lines = raw_lines[:MAX_SYMBOL_LINES]
+        if all(isinstance(item, str) for item in bounded_lines):
+            symbols = extract_pane_symbols(bounded_lines, compiler_id=compiler_id)
+        elif all(isinstance(item, Mapping) for item in bounded_lines):
             try:
-                parsed_lines = tuple(AsmLine.from_dict(item) for item in raw_lines)
+                parsed_lines = tuple(AsmLine.from_dict(item) for item in bounded_lines)
             except ValueError as exc:
                 self._send_error(out, req_id, ERR_INVALID_PARAMS, str(exc))
                 return True
@@ -917,7 +922,7 @@ class RpcServer:
     def _handle_rewrite_opt_level(
         self, out: BinaryIO, req_id: int | str | None, params: Mapping[str, Any]
     ) -> bool:
-        from vice_core.opt_level import rewrite_opt_level
+        from vice_core.opt_level import rewrite_opt_level, supports_opt_level
 
         compiler_id = params.get("compiler_id")
         if not isinstance(compiler_id, str) or not compiler_id.strip():
@@ -958,7 +963,12 @@ class RpcServer:
         self._send_result(
             out,
             req_id,
-            {"ok": True, "args": new_args, "changed": new_args != raw_args},
+            {
+                "ok": True,
+                "args": new_args,
+                "changed": new_args != raw_args,
+                "supported": supports_opt_level(compiler_id),
+            },
         )
         return True
 
