@@ -1,8 +1,9 @@
 """Pure function-span and local-label extractor for assembly/IR/bytecode panes.
 
 Extracts normalized function boundaries (1-based ``asm_start`` / ``asm_end``,
-primary-file ``source_line``, instruction count, and encoded byte count) plus
-intra-function label definitions and reference lines across all built-in
+primary-file ``source_line`` with ``source_line_kind``, instruction count,
+encoded byte count, and per-function scoped ``labels``) plus non-colliding
+top-level ``labels`` (annotated with ``func_index``) across all built-in
 adapters without spawning subprocesses.
 
 Zero runtime dependencies (Python stdlib only).
@@ -14,11 +15,13 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 from vice_core.cfg import _FUNC_LABEL_RE, _LABEL_REF_RE, _LOCAL_LABEL_RE, _PRED_GUARD_RE
 from vice_core.schema import AsmLine, CompilationResult, LineKind
 from vice_core.source_cost import _infer_encoded_bytes
+
+SourceLineKind = Literal["header", "first_insn"]
 
 MAX_SYMBOL_LINES = 200_000
 MAX_FUNCTIONS = 4_096
@@ -41,7 +44,8 @@ _MASM_ENDP_RE = re.compile(r'^\s*"?(?P<name>[^ \t";#]+)"?\s+ENDP\b')
 _MSVC_LOCAL_LABEL_RE = re.compile(
     r"^\s*(?P<label>\$LN[A-Za-z0-9_$.-]+@[A-Za-z0-9_.$@]+):\s*(?:;.*)?$"
 )
-_MSVC_LABEL_REF_RE = re.compile(r"\$LN[A-Za-z0-9_$.-]+@[A-Za-z0-9_.$@]+")
+# Linear-time lookbehind + single character class (filter `"@"` in Python).
+_MSVC_LABEL_REF_RE = re.compile(r"(?<![A-Za-z0-9_$.-])\$LN[A-Za-z0-9_$.@]+")
 _MASM_RAW_BYTES_RE = re.compile(
     r"^\s*[0-9a-fA-F]{5}\t(?P<hex>[0-9a-fA-F]{2}(?: [0-9a-fA-F]{2})*)\t"
 )
@@ -80,22 +84,22 @@ _MLIR_FUNC_RE = re.compile(
 _MLIR_BB_DEF_RE = re.compile(r"^\s*\^(?P<label>[A-Za-z0-9_.$]+)(?:\([^)]*\))?:\s*$")
 _MLIR_BB_REF_RE = re.compile(r"\^(?P<label>[A-Za-z0-9_.$]+)")
 
-# Python bytecode headers, offsets, and jump refs.
-_PY_DIS_HDR_RE = re.compile(r"^Disassembly of <code object (?P<name>[^ >]+)")
+# Python bytecode headers (supports `<module>`, `<lambda>`, comprehensions, `<locals>`), offsets, refs.
+_PY_IDENT_SEG = r"(?:[A-Za-z_][A-Za-z0-9_]*|<[A-Za-z_][A-Za-z0-9_]*>)"
+_PY_DIS_HDR_RE = re.compile(r"^Disassembly of <code object (?P<name>(?:<[^>]+>|[^ >]+))")
 _PY_LABEL_HDR_RE = re.compile(
-    r"^(?P<name><module>|[A-Za-z_][A-Za-z0-9_.<>]*):(?:\s*;\s*@line\s+(?P<line>\d+))?\s*$"
+    rf"^(?P<name>{_PY_IDENT_SEG}(?:\.{_PY_IDENT_SEG})*):(?:\s*;\s*@line\s+(?P<line>\d+))?\s*$"
 )
 _PY_OFF_RE = re.compile(
     r"^\s*(?:(?:\d+(?::\d+)?|-)\s*\|\s*)?(?P<mark>>>)?\s*(?P<off>\d+)\s+[A-Z][A-Z0-9_]*"
 )
 _PY_TO_REF_RE = re.compile(r"\(to\s+(?P<off>\d+)\)")
 
-# JVM javap method headers, bytecode offsets, and branch refs.
+# JVM javap method headers, bytecode offsets, and branch refs (non-overlapping for linear time).
 _JAVAP_RAW_METHOD_RE = re.compile(
-    r"^\s*(?:(?:public|protected|private|static|final|synchronized|native|abstract|strictfp|default)\s+)*"
-    r"(?:[\w.$<>\[\]]+\s+)+(?P<name>[A-Za-z_$<][A-Za-z0-9_$<>]*\([^)]*\));\s*$"
+    r"^\s*(?:[\w.$<>\[\]]+\s+)+(?P<name>[A-Za-z_$<][A-Za-z0-9_$<>]*\([^()]*\));\s*$"
 )
-_JAVAP_NORM_METHOD_RE = re.compile(r"^(?P<name>.+\([^)]*\)):\s*$")
+_JAVAP_NORM_METHOD_RE = re.compile(r"^(?P<name>[^()]+\([^()]*\)):\s*$")
 _JAVAP_OFF_RE = re.compile(r"^\s*(?P<off>\d+):\s+(?P<rest>[a-z][a-z0-9_]*.*)$")
 _JAVAP_BRANCH_REF_RE = re.compile(
     r"^\s*\d+:\s+(?:goto(?:_w)?|if[a-z_]*|jsr(?:_w)?)\s+(?P<off>\d+)\b"
@@ -119,12 +123,18 @@ _V8_END_RE = re.compile(r"^(?:Constant pool|Handler Table|Source Position Table|
 # SASS raw instruction prefix (`/*0000*/   S2R R0, ...`).
 _SASS_INSN_RE = re.compile(r"^\s*/\*[0-9a-fA-F]+\*/\s+\S")
 
-# Raw source-line directive hints (used only when AsmLine metadata is absent).
-_GAS_LOC_RE = re.compile(r"^\s*\.(?:loc\s+\d+|cv_loc\s+\d+\s+\d+)\s+(?P<line>\d+)\b")
+# Raw file-table & source-line directive hints (used only when AsmLine metadata is absent).
+_GAS_FILE_RE = re.compile(
+    r'^\s*\.(?:file|cv_file)\s+(?P<fid>\d+)\s+"(?P<p1>[^"]*)"(?:\s+"(?P<p2>[^"]*)")?'
+)
+_SPIRV_STRING_RE = re.compile(r'^\s*(?P<fid>%[A-Za-z0-9_.]+)\s*=\s*OpString\s+"(?P<path>[^"]*)"')
+_MASM_FILE_RE = re.compile(r"^\s*;\s*File\s+(?P<path>.+?)\s*$")
+_GAS_LOC_RE = re.compile(r"^\s*\.(?:loc|cv_loc\s+\d+)\s+(?P<fid>\d+)\s+(?P<line>\d+)\b")
 _MASM_LINE_RE = re.compile(r"^\s*;\s*Line\s+(?P<line>\d+)\b")
-_SASS_LINE_RE = re.compile(r'^\s*//##\s*File\s+"[^"]*",\s*line\s+(?P<line>\d+)\b')
-_SPIRV_LINE_RE = re.compile(r"^\s*OpLine\s+%\S+\s+(?P<line>\d+)\b")
-_GO_LINE_RE = re.compile(r"^\s*0x[0-9a-fA-F]+\s+\d+\s+\([^:)]+:(?P<line>\d+)\)")
+_SASS_LINE_RE = re.compile(r'^\s*//##\s*File\s+"(?P<path>[^"]*)",\s*line\s+(?P<line>\d+)\b')
+_SPIRV_LINE_RE = re.compile(r"^\s*OpLine\s+(?P<fid>%\S+)\s+(?P<line>\d+)\b")
+_SPIRV_NOLINE_RE = re.compile(r"^\s*OpNoLine\b")
+_GO_LINE_RE = re.compile(r"^\s*0x[0-9a-fA-F]+\s+\d+\s+\((?P<path>[^:)]+):(?P<line>\d+)\)")
 _RAW_SECTION_RE = re.compile(r'^\s*\.section\s+"?(?P<sec>[^\s",]+)')
 _RAW_DATA_LINE_RE = re.compile(
     r"^\s*(?:include\b|INCLUDELIB\b|PUBLIC\b|END\b|module\s*\{|Disassembly of section|"
@@ -136,6 +146,24 @@ _RAW_DATA_LINE_RE = re.compile(
 
 
 @dataclass(frozen=True)
+class LabelSymbol:
+    """Label definition and intra-function reference line numbers (1-based)."""
+
+    def_line: int
+    ref_lines: tuple[int, ...] = ()
+    func_index: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "def_line": self.def_line,
+            "ref_lines": list(self.ref_lines),
+        }
+        if self.func_index is not None:
+            payload["func_index"] = self.func_index
+        return payload
+
+
+@dataclass(frozen=True)
 class FunctionSymbol:
     """Single function/method/kernel span inside a pane buffer."""
 
@@ -143,8 +171,14 @@ class FunctionSymbol:
     asm_start: int
     asm_end: int
     source_line: int | None = None
+    source_line_kind: SourceLineKind | None = None
     insn_count: int = 0
     byte_count: int = 0
+    labels: Mapping[str, LabelSymbol] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.labels, MappingProxyType):
+            object.__setattr__(self, "labels", MappingProxyType(dict(self.labels)))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -152,28 +186,21 @@ class FunctionSymbol:
             "asm_start": self.asm_start,
             "asm_end": self.asm_end,
             "source_line": self.source_line,
+            "source_line_kind": self.source_line_kind,
             "insn_count": self.insn_count,
             "byte_count": self.byte_count,
-        }
-
-
-@dataclass(frozen=True)
-class LabelSymbol:
-    """Intra-function label definition and reference line numbers (1-based)."""
-
-    def_line: int
-    ref_lines: tuple[int, ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "def_line": self.def_line,
-            "ref_lines": list(self.ref_lines),
+            "labels": {name: info.to_dict() for name, info in self.labels.items()},
         }
 
 
 @dataclass(frozen=True)
 class PaneSymbols:
-    """Extracted function spans and local labels for a single pane."""
+    """Extracted function spans (with scoped labels) and non-colliding top-level labels.
+
+    Each entry in ``functions`` carries its complete intra-function ``labels``
+    map. Top-level ``labels`` includes only labels whose names are unique across
+    all functions in the pane, annotated with ``func_index``.
+    """
 
     ok: bool = True
     functions: tuple[FunctionSymbol, ...] = ()
@@ -201,21 +228,143 @@ class _Row:
 
 
 @dataclass
+class _RawFileTracker:
+    """Tracks primary file IDs/paths in raw (unparsed) assembly/IR listings."""
+
+    primary_file_path: str | None = None
+    primary_file_ids: set[str] = field(default_factory=set)
+    untracked_loc_fids: set[str] = field(default_factory=set)
+    masm_primary_path: str | None = None
+    masm_in_primary: bool = True
+    sass_primary_path: str | None = None
+    go_primary_path: str | None = None
+    current_hint: int | None = None
+
+    @staticmethod
+    def _norm_path(p1: str, p2: str | None = None, *, casefold: bool = False) -> str:
+        if not p2 or p1 in ("", "."):
+            joined = p2 if p2 else p1
+        else:
+            head = p1.replace("\\", "/").rstrip("/")
+            joined = f"{head}/{p2}"
+        norm = re.sub(r"/+", "/", joined.replace("\\", "/")).removeprefix("./")
+        return norm.lower() if casefold else norm
+
+    def register_file_directive(self, fid: str, p1: str, p2: str | None = None) -> None:
+        norm = self._norm_path(p1, p2)
+        if self.primary_file_path is None:
+            self.primary_file_path = norm
+            self.primary_file_ids.add(fid)
+        elif norm == self.primary_file_path:
+            self.primary_file_ids.add(fid)
+
+    def handle_line(self, text: str) -> bool:
+        """Update file/line hint state. Returns True if ``text`` is a pure location directive."""
+        m_gf = _GAS_FILE_RE.match(text)
+        if m_gf is not None:
+            self.register_file_directive(m_gf.group("fid"), m_gf.group("p1"), m_gf.group("p2"))
+            return False
+
+        m_spv_str = _SPIRV_STRING_RE.match(text)
+        if m_spv_str is not None:
+            self.register_file_directive(m_spv_str.group("fid"), m_spv_str.group("path"))
+            return False
+
+        m_mf = _MASM_FILE_RE.match(text)
+        if m_mf is not None:
+            norm = self._norm_path(m_mf.group("path"), casefold=True)
+            if self.masm_primary_path is None:
+                self.masm_primary_path = norm
+                self.masm_in_primary = True
+            else:
+                self.masm_in_primary = norm == self.masm_primary_path
+                if not self.masm_in_primary:
+                    self.current_hint = None
+            return True
+
+        m_gl = _GAS_LOC_RE.match(text)
+        if m_gl is not None:
+            fid = m_gl.group("fid")
+            line = int(m_gl.group("line"))
+            if line < 1:
+                self.current_hint = None
+            elif self.primary_file_ids:
+                self.current_hint = line if fid in self.primary_file_ids else None
+            else:
+                self.untracked_loc_fids.add(fid)
+                self.current_hint = line if len(self.untracked_loc_fids) == 1 else None
+            return True
+
+        m_ml = _MASM_LINE_RE.match(text)
+        if m_ml is not None:
+            line = int(m_ml.group("line"))
+            self.current_hint = line if (self.masm_in_primary and line >= 1) else None
+            return True
+
+        m_sl = _SASS_LINE_RE.match(text)
+        if m_sl is not None:
+            norm = self._norm_path(m_sl.group("path"))
+            line = int(m_sl.group("line"))
+            if self.sass_primary_path is None:
+                self.sass_primary_path = norm
+            self.current_hint = line if (norm == self.sass_primary_path and line >= 1) else None
+            return True
+
+        m_spvl = _SPIRV_LINE_RE.match(text)
+        if m_spvl is not None:
+            fid = m_spvl.group("fid")
+            line = int(m_spvl.group("line"))
+            if line < 1:
+                self.current_hint = None
+            elif self.primary_file_ids:
+                self.current_hint = line if fid in self.primary_file_ids else None
+            else:
+                self.untracked_loc_fids.add(fid)
+                self.current_hint = line if len(self.untracked_loc_fids) == 1 else None
+            return True
+
+        if _SPIRV_NOLINE_RE.match(text):
+            self.current_hint = None
+            return True
+
+        # Plan 9 Go rows carry `(file:line)` on the same line as the instruction.
+        m_go = _GO_LINE_RE.match(text)
+        if m_go is not None:
+            norm = self._norm_path(m_go.group("path"))
+            line = int(m_go.group("line"))
+            if self.go_primary_path is None:
+                self.go_primary_path = norm
+            self.current_hint = line if (norm == self.go_primary_path and line >= 1) else None
+            return False
+
+        return False
+
+
+@dataclass
 class _OpenFunc:
     name: str
     asm_start: int
     last_line: int
-    source_line: int | None = None
+    header_source_line: int | None = None
+    min_body_source_line: int | None = None
     insn_count: int = 0
     byte_count: int = 0
     flavor: str = "generic"
+    saw_brace: bool = False
     brace_depth: int = 0
+    has_parens: bool = False
     paren_depth: int = 0
     label_defs: dict[str, int] = field(default_factory=dict)
     label_refs: dict[str, list[int]] = field(default_factory=dict)
     label_ref_sets: dict[str, set[int]] = field(default_factory=dict)
     offset_lines: dict[str, int] = field(default_factory=dict)
     jump_target_offsets: set[str] = field(default_factory=set)
+
+    def record_body_source_line(self, line: int | None) -> None:
+        if line is None or line < 1:
+            return
+        if self.min_body_source_line is None or line < self.min_body_source_line:
+            self.min_body_source_line = line
 
     def add_def(self, label: str, line_no: int) -> None:
         if label not in self.label_defs and len(self.label_defs) < MAX_LABELS:
@@ -229,6 +378,10 @@ class _OpenFunc:
             return
         seen.add(line_no)
         self.label_refs.setdefault(label, []).append(line_no)
+
+    def add_jump_target_offset(self, off: str) -> None:
+        if off not in self.jump_target_offsets and len(self.jump_target_offsets) < MAX_LABELS:
+            self.jump_target_offsets.add(off)
 
 
 def _strip_quotes(name: str) -> str:
@@ -287,9 +440,7 @@ def _is_raw_instruction(text: str, flavor: str) -> bool:
         return False
     if _RAW_DATA_LINE_RE.match(stripped):
         return False
-    if flavor == "generic" and stripped.startswith("."):
-        return False
-    if flavor == "ptx" and stripped.startswith("."):
+    if flavor in ("generic", "ptx") and stripped.startswith("."):
         return False
     if flavor == "masm" and (
         stripped.endswith(("SEGMENT", "ENDS", "ENDP", "PROC"))
@@ -301,7 +452,6 @@ def _is_raw_instruction(text: str, flavor: str) -> bool:
     if flavor == "go" and ("FUNCDATA" in stripped or "PCDATA" in stripped):
         return False
     if flavor == "go" and stripped.startswith("0x") and "\t" not in stripped:
-        # Raw hex dump tail line in Go objdump.
         return False
     if flavor == "wat" and (stripped.startswith("(param") or stripped.startswith("(result")):
         return False
@@ -311,15 +461,6 @@ def _is_raw_instruction(text: str, flavor: str) -> bool:
             ("Bytecode length:", "Parameter count", "Register count", "Frame size")
         )
     )
-
-
-def _raw_line_hint(text: str) -> int | None:
-    for pat in (_GAS_LOC_RE, _MASM_LINE_RE, _SASS_LINE_RE, _SPIRV_LINE_RE):
-        m = pat.match(text)
-        if m is not None:
-            val = int(m.group("line"))
-            return val if val >= 1 else None
-    return None
 
 
 def _detect_local_label(text: str, flavor: str, *, in_func: bool) -> str | None:
@@ -362,7 +503,6 @@ def _match_function_start(
     if not stripped:
         return None
 
-    # Skip pure comments/directives on raw input (except PTX `.entry`/`.func` & LuaJIT `; -- BYTECODE`).
     is_label_kind = row.kind == "label"
     if row.kind in ("comment", "directive", "data"):
         return None
@@ -422,9 +562,10 @@ def _match_function_start(
     if m_proc is not None:
         return _strip_quotes(m_proc.group("name")), "masm", None
 
-    m_jraw = _JAVAP_RAW_METHOD_RE.match(text)
-    if m_jraw is not None:
-        return m_jraw.group("name").strip(), "javap", None
+    if ";" in stripped:
+        m_jraw = _JAVAP_RAW_METHOD_RE.match(text)
+        if m_jraw is not None:
+            return m_jraw.group("name").strip(), "javap", None
 
     # 2. Adapter-specific normalized label headers.
     if compiler_hint in ("python-dis", "python", "py", "dis"):
@@ -436,9 +577,10 @@ def _match_function_start(
     if compiler_hint in ("java", "javac", "javap", "jvm"):
         if stripped.startswith(("public class ", "class ", "final class ", "interface ", "enum ")):
             return None
-        m_jn = _JAVAP_NORM_METHOD_RE.match(stripped)
-        if m_jn is not None:
-            return m_jn.group("name").strip(), "javap", None
+        if stripped.endswith("):"):
+            m_jn = _JAVAP_NORM_METHOD_RE.match(stripped)
+            if m_jn is not None:
+                return m_jn.group("name").strip(), "javap", None
 
     if compiler_hint in ("haskell-core", "ghc-core", "haskell-simpl"):
         if _GHC_CORE_SIG_RE.match(stripped):
@@ -529,7 +671,12 @@ def _match_function_start(
 
 
 def _infer_label_flavor(compiler_hint: str, name: str) -> str:
-    if compiler_hint in ("python-dis", "python", "py", "dis") or name == "<module>":
+    if (
+        compiler_hint in ("python-dis", "python", "py", "dis")
+        or name == "<module>"
+        or (name.startswith("<") and name.endswith(">"))
+        or ".<locals>." in name
+    ):
         return "python"
     if compiler_hint in ("java", "javac", "javap", "jvm"):
         return "javap"
@@ -565,25 +712,20 @@ def _collect_refs_and_offsets(cur: _OpenFunc, row: _Row, text: str) -> None:
             for tok in _SPIRV_ID_RE.findall(m_br.group("ops")):
                 cur.add_ref(tok, row.line_no)
         return
-
-    # Python bytecode offset definitions & `(to N)` jumps (works even when flavor is generic).
-    if cur.flavor in ("python", "generic"):
+    if cur.flavor == "python":
         m_py_off = _PY_OFF_RE.match(text)
         if m_py_off is not None:
             off = m_py_off.group("off")
             if off not in cur.offset_lines and len(cur.offset_lines) < MAX_LABELS:
                 cur.offset_lines[off] = row.line_no
             if m_py_off.group("mark") == ">>":
-                cur.jump_target_offsets.add(off)
+                cur.add_jump_target_offset(off)
         m_to = _PY_TO_REF_RE.search(text)
         if m_to is not None:
             off = m_to.group("off")
-            cur.jump_target_offsets.add(off)
+            cur.add_jump_target_offset(off)
             cur.add_ref(off, row.line_no)
-        if cur.flavor == "python":
-            return
-
-    # JVM bytecode offset definitions & branch targets.
+        return
     if cur.flavor == "javap":
         m_joff = _JAVAP_OFF_RE.match(text)
         if m_joff is not None:
@@ -593,7 +735,7 @@ def _collect_refs_and_offsets(cur: _OpenFunc, row: _Row, text: str) -> None:
         m_jbr = _JAVAP_BRANCH_REF_RE.match(text)
         if m_jbr is not None:
             off = m_jbr.group("off")
-            cur.jump_target_offsets.add(off)
+            cur.add_jump_target_offset(off)
             cur.add_ref(off, row.line_no)
         return
 
@@ -606,36 +748,68 @@ def _collect_refs_and_offsets(cur: _OpenFunc, row: _Row, text: str) -> None:
     for tok in _LABEL_REF_RE.findall(body):
         cur.add_ref(tok, row.line_no)
     for tok in _MSVC_LABEL_REF_RE.findall(body):
-        cur.add_ref(tok, row.line_no)
+        if "@" in tok:
+            cur.add_ref(tok, row.line_no)
 
 
 def _finalize_func(
     cur: _OpenFunc,
     functions: list[FunctionSymbol],
     out_labels: dict[str, LabelSymbol],
+    colliding_labels: set[str],
 ) -> None:
+    # Materialize jump-target offsets for Python / JVM bytecode.
+    for off in cur.jump_target_offsets:
+        def_ln = cur.offset_lines.get(off)
+        if def_ln is not None:
+            cur.add_def(off, def_ln)
+
+    fn_labels: dict[str, LabelSymbol] = {}
+    for label, def_line in cur.label_defs.items():
+        if len(fn_labels) >= MAX_LABELS:
+            break
+        refs = tuple(sorted(cur.label_refs.get(label, ())))
+        fn_labels[label] = LabelSymbol(def_line=def_line, ref_lines=refs)
+
+    func_index = len(functions)
+    if cur.header_source_line is not None:
+        src_line: int | None = cur.header_source_line
+        src_kind: SourceLineKind | None = "header"
+    elif cur.min_body_source_line is not None:
+        src_line = cur.min_body_source_line
+        src_kind = "first_insn"
+    else:
+        src_line = None
+        src_kind = None
+
     if len(functions) < MAX_FUNCTIONS:
         functions.append(
             FunctionSymbol(
                 name=cur.name,
                 asm_start=cur.asm_start,
                 asm_end=max(cur.asm_start, cur.last_line),
-                source_line=cur.source_line,
+                source_line=src_line,
+                source_line_kind=src_kind,
                 insn_count=cur.insn_count,
                 byte_count=cur.byte_count,
+                labels=fn_labels,
             )
         )
-    # Materialize jump-target offsets for Python / JVM bytecode.
-    for off in cur.jump_target_offsets:
-        def_ln = cur.offset_lines.get(off)
-        if def_ln is not None:
-            cur.add_def(off, def_ln)
-    # Emit only defined labels in this scope (avoids dangling operand matches or cross-scope mixing).
-    for label, def_line in cur.label_defs.items():
-        if label in out_labels or len(out_labels) >= MAX_LABELS:
+
+    # Top-level labels retain ONLY names unique across all functions in the pane.
+    for label, sym in fn_labels.items():
+        if label in colliding_labels:
             continue
-        refs = tuple(sorted(cur.label_refs.get(label, ())))
-        out_labels[label] = LabelSymbol(def_line=def_line, ref_lines=refs)
+        if label in out_labels:
+            del out_labels[label]
+            if len(colliding_labels) < MAX_LABELS * 2:
+                colliding_labels.add(label)
+        elif len(out_labels) < MAX_LABELS:
+            out_labels[label] = LabelSymbol(
+                def_line=sym.def_line,
+                ref_lines=sym.ref_lines,
+                func_index=func_index,
+            )
 
 
 def _extract_rows(
@@ -646,9 +820,10 @@ def _extract_rows(
     compiler_hint = (compiler_id or "").strip().lower()
     functions: list[FunctionSymbol] = []
     out_labels: dict[str, LabelSymbol] = {}
+    colliding_labels: set[str] = set()
     cur: _OpenFunc | None = None
     in_debug_section = False
-    raw_src_hint: int | None = None
+    raw_files = _RawFileTracker()
 
     for row in rows[:MAX_SYMBOL_LINES]:
         text = row.text[:MAX_LINE_SCAN_CHARS]
@@ -658,7 +833,7 @@ def _extract_rows(
             if stripped == ".amdgpu_metadata":
                 in_debug_section = True
                 if cur is not None:
-                    _finalize_func(cur, functions, out_labels)
+                    _finalize_func(cur, functions, out_labels, colliding_labels)
                     cur = None
                 continue
             if stripped == ".end_amdgpu_metadata":
@@ -672,71 +847,74 @@ def _extract_rows(
                     or "__debug" in sec
                 )
                 if in_debug_section and cur is not None:
-                    _finalize_func(cur, functions, out_labels)
+                    _finalize_func(cur, functions, out_labels, colliding_labels)
                     cur = None
                 continue
             if stripped in (".text", ".code"):
                 in_debug_section = False
                 continue
-            hint = _raw_line_hint(text)
-            if hint is not None:
-                raw_src_hint = hint
+            if raw_files.handle_line(text):
                 continue
-            m_go_ln = _GO_LINE_RE.match(text)
-            if m_go_ln is not None:
-                val = int(m_go_ln.group("line"))
-                if val >= 1:
-                    raw_src_hint = val
 
         # Explicit end delimiters for structured IR / bytecode formats.
         if cur is not None:
             if cur.flavor == "masm" and _MASM_ENDP_RE.match(text):
                 cur.last_line = row.line_no
-                _finalize_func(cur, functions, out_labels)
+                _finalize_func(cur, functions, out_labels, colliding_labels)
                 cur = None
                 continue
             if cur.flavor == "spirv" and _SPIRV_END_RE.match(text):
                 cur.last_line = row.line_no
                 if row.kind == "instruction":
                     cur.insn_count += 1
-                _finalize_func(cur, functions, out_labels)
+                _finalize_func(cur, functions, out_labels, colliding_labels)
                 cur = None
                 continue
             if cur.flavor == "v8" and _V8_END_RE.match(stripped):
-                _finalize_func(cur, functions, out_labels)
+                _finalize_func(cur, functions, out_labels, colliding_labels)
                 cur = None
                 continue
             if cur.flavor == "llvm" and stripped == "}":
                 cur.last_line = row.line_no
-                _finalize_func(cur, functions, out_labels)
+                _finalize_func(cur, functions, out_labels, colliding_labels)
                 cur = None
                 continue
             if cur.flavor == "ptx" and text.startswith("}"):
                 cur.last_line = row.line_no
-                _finalize_func(cur, functions, out_labels)
+                _finalize_func(cur, functions, out_labels, colliding_labels)
                 cur = None
                 continue
             if cur.flavor == "mlir":
-                clean = _strip_inline_comment(text)
-                cur.brace_depth += clean.count("{") - clean.count("}")
-                cur.last_line = row.line_no
-                if row.kind == "instruction" or (
-                    row.kind is None and _is_raw_instruction(text, "mlir")
-                ):
-                    cur.insn_count += 1
-                if cur.brace_depth <= 0:
-                    _finalize_func(cur, functions, out_labels)
+                # Body-less forward declarations (`func.func private @ext(i32)`) end before next decl or `}`.
+                if not cur.saw_brace and _MLIR_FUNC_RE.match(text):
+                    _finalize_func(cur, functions, out_labels, colliding_labels)
+                    cur = None
+                elif not cur.saw_brace and stripped == "}":
+                    _finalize_func(cur, functions, out_labels, colliding_labels)
                     cur = None
                     continue
-                bb_label = _detect_local_label(text, "mlir", in_func=True)
-                if bb_label is not None:
-                    cur.add_def(bb_label, row.line_no)
                 else:
-                    _collect_refs_and_offsets(cur, row, text)
-                if cur.source_line is None:
-                    cur.source_line = _primary_source_line(row, raw_src_hint)
-                continue
-            if cur.flavor == "wat" and ("(" in text or ")" in text):
+                    clean = _strip_inline_comment(text)
+                    if "{" in clean:
+                        cur.saw_brace = True
+                    cur.brace_depth += clean.count("{") - clean.count("}")
+                    cur.last_line = row.line_no
+                    if row.kind == "instruction" or (
+                        row.kind is None and _is_raw_instruction(text, "mlir")
+                    ):
+                        cur.insn_count += 1
+                    if cur.saw_brace and cur.brace_depth <= 0:
+                        _finalize_func(cur, functions, out_labels, colliding_labels)
+                        cur = None
+                        continue
+                    bb_label = _detect_local_label(text, "mlir", in_func=True)
+                    if bb_label is not None:
+                        cur.add_def(bb_label, row.line_no)
+                    else:
+                        _collect_refs_and_offsets(cur, row, text)
+                    cur.record_body_source_line(_primary_source_line(row, raw_files.current_hint))
+                    continue
+            elif cur.flavor == "wat" and cur.has_parens and ("(" in text or ")" in text):
                 clean = _strip_inline_comment(text)
                 cur.paren_depth += clean.count("(") - clean.count(")")
                 cur.last_line = row.line_no
@@ -745,7 +923,7 @@ def _extract_rows(
                 ):
                     cur.insn_count += 1
                 if cur.paren_depth <= 0:
-                    _finalize_func(cur, functions, out_labels)
+                    _finalize_func(cur, functions, out_labels, colliding_labels)
                     cur = None
                 continue
 
@@ -766,37 +944,43 @@ def _extract_rows(
             cur_func=cur,
         )
         if fn_start is not None:
-            # In normalized SPIR-V, `%main:` precedes `  %main = OpFunction ...`.
             name, flavor, hdr_src = fn_start
             if cur is not None and not (
                 flavor == "spirv" and cur.flavor == "spirv" and cur.name == name
             ):
-                _finalize_func(cur, functions, out_labels)
+                _finalize_func(cur, functions, out_labels, colliding_labels)
             if cur is None or cur.name != name or cur.flavor != flavor:
                 if row.kind is None:
-                    raw_src_hint = None
-                src_line = hdr_src if hdr_src is not None and hdr_src >= 1 else None
-                if src_line is None:
-                    src_line = _primary_source_line(row, raw_src_hint)
+                    raw_files.current_hint = None
+                header_line = hdr_src if hdr_src is not None and hdr_src >= 1 else None
+                if header_line is None and row.kind is not None:
+                    header_line = _primary_source_line(row, None)
                 clean = _strip_inline_comment(text)
+                saw_brace = "{" in clean
+                brace_depth = clean.count("{") - clean.count("}") if flavor == "mlir" else 0
+                has_parens = flavor == "wat" and ("(" in clean or ")" in clean)
+                paren_depth = clean.count("(") - clean.count(")") if has_parens else 0
                 cur = _OpenFunc(
                     name=name,
                     asm_start=row.line_no,
                     last_line=row.line_no,
-                    source_line=src_line,
+                    header_source_line=header_line,
                     flavor=flavor,
-                    brace_depth=max(1, clean.count("{") - clean.count("}"))
-                    if flavor == "mlir"
-                    else 0,
-                    paren_depth=max(1, clean.count("(") - clean.count(")"))
-                    if flavor == "wat"
-                    else 0,
+                    saw_brace=saw_brace,
+                    brace_depth=brace_depth,
+                    has_parens=has_parens,
+                    paren_depth=paren_depth,
                 )
+                # Close single-line MLIR (`func.func @f() { return }`) or WAT (`(func $f (nop))`).
+                if (flavor == "mlir" and saw_brace and brace_depth <= 0) or (
+                    flavor == "wat" and has_parens and paren_depth <= 0
+                ):
+                    _finalize_func(cur, functions, out_labels, colliding_labels)
+                    cur = None
             continue
 
         # Inside an active function: update end line, instruction/byte counts, source line, refs.
         if cur is not None and stripped:
-            # Standalone closing brace in generic raw input isn't an instruction.
             is_insn = (
                 row.kind == "instruction"
                 if row.kind is not None
@@ -806,8 +990,7 @@ def _extract_rows(
                 cur.insn_count += 1
                 cur.byte_count += _infer_raw_bytes(text)
                 cur.last_line = row.line_no
-                if cur.source_line is None:
-                    cur.source_line = _primary_source_line(row, raw_src_hint)
+                cur.record_body_source_line(_primary_source_line(row, raw_files.current_hint))
                 _collect_refs_and_offsets(cur, row, text)
             elif row.kind == "data" or (
                 row.kind is None and not stripped.startswith((".", "#", ";", "//"))
@@ -815,7 +998,7 @@ def _extract_rows(
                 cur.last_line = row.line_no
 
     if cur is not None:
-        _finalize_func(cur, functions, out_labels)
+        _finalize_func(cur, functions, out_labels, colliding_labels)
 
     return PaneSymbols(ok=True, functions=tuple(functions), labels=out_labels)
 
