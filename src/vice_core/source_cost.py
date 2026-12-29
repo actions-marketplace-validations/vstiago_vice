@@ -21,26 +21,29 @@ _OBJDUMP_WORD_RE = re.compile(r"^\s*[0-9a-fA-F]+:\s+(?P<word>[0-9a-fA-F]{8})\s+\
 MAX_ELIDED_SOURCE_BYTES: int = 2 * 1024 * 1024
 
 # Local basic-block / internal labels that do NOT start a new top-level function.
+# Aligned with gas.py, ptx.py, and amdgpu.py without matching user symbols like `List:`.
 # Linear-time (distinct prefix alternatives, flat character classes).
 _LOCAL_BLOCK_LABEL_RE = re.compile(
     r"^\s*(?:"
     r"\.[A-Za-z0-9_.$@-]*"
     r"|\$(?:L|LN|BB)[A-Za-z0-9_.$@-]*"
-    r"|L(?:BB|tmp|func_|JTI|CPI|_\.)[A-Za-z0-9_.$@-]*"
-    r"|l(?:BB|tmp|func_|JTI|CPI|_\.)[A-Za-z0-9_.$@-]*"
+    r"|BB\d[A-Za-z0-9_.$@-]*"
+    r"|[Ll](?:BB|tmp|func_|JTI|CPI|set|_\.|C\d|PI\d|\d)[A-Za-z0-9_.$@-]*"
     r"|\^[A-Za-z0-9_.$@-]*"
     r"|\d+"
     r")\s*:"
 )
 
-_CXX_ATTR_ONLY_RE = re.compile(r"^\[\[[^\]]*\]\]$")
 _BRACE_HEADER_RE = re.compile(
     r"^(?:\}\s*)?(?:else|do|try|finally|unsafe|async(?:\s+move)?|loop)\s*\{?$"
     r"|^(?:\}\s*)?catch\s*(?:\([^)]*\))?\s*\{?$"
 )
-_C_LABEL_RE = re.compile(r"^(?:case\b[^:]*|default|[A-Za-z_][A-Za-z0-9_]*)\s*:$")
+_C_LABEL_RE = re.compile(r"^(?:case\b[^;]*|default|[A-Za-z_][A-Za-z0-9_]*):$")
 _C_DECL_PREFIX_RE = re.compile(
     r"^(?:typedef|using|namespace|extern|friend|static_assert|_Static_assert)\b"
+)
+_C_CONSTEXPR_DECL_RE = re.compile(
+    r"^(?:(?:static|inline|extern)\s+)*(?:constexpr|consteval|constinit)\b"
 )
 _C_TEMPLATE_RE = re.compile(r"^template\s*<")
 _C_AGGREGATE_KW_RE = re.compile(r"^(?:struct|class|enum(?:\s+(?:class|struct))?|union)\b")
@@ -91,6 +94,7 @@ _C_DECL_START_KEYWORDS: frozenset[str] = frozenset(
         "virtual",
         "constexpr",
         "consteval",
+        "constinit",
         "explicit",
         "friend",
         "extern",
@@ -102,6 +106,12 @@ _C_DECL_START_KEYWORDS: frozenset[str] = frozenset(
     }
 )
 
+_RUST_FN_START_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?"
+    r"(?:(?:default|const|async|unsafe)\s+)*"
+    r"(?:extern\s+(?:\"[^\"]*\"\s+)?)?"
+    r"fn\b"
+)
 _RUST_DECL_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?"
     r"(?:(?:default|const|async|unsafe)\s+)*"
@@ -112,19 +122,35 @@ _RUST_EXTERN_CRATE_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?extern\s+crate\b"
 _RUST_WHERE_RE = re.compile(r"^where\b")
 _RUST_UNINIT_LET_RE = re.compile(r"^let\s+(?:mut\s+)?[^=;]+;$")
 
+_PY_DEF_START_RE = re.compile(r"^(?:async\s+)?def\b")
 _PY_DECL_RE = re.compile(r"^(?:(?:async\s+)?def|class|import|from|global|nonlocal)\b")
 _PY_TYPE_ALIAS_RE = re.compile(r"^type\s+[A-Za-z_][A-Za-z0-9_]*\b")
 _PY_STRUCT_HDR_RE = re.compile(r"^(?:else|try|finally)\s*:$")
 _PY_TYPE_CHECKING_RE = re.compile(r"^if\s+(?:typing\.)?TYPE_CHECKING\s*:$")
 _PY_MULTI_SIG_END_RE = re.compile(r"^\)\s*->\s*[^:]+:$")
-_PY_BARE_ANNOT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\s*:\s*[^=]+,?$")
+_PY_BARE_ANNOT_RE = re.compile(r"^(?P<lhs>[A-Za-z_][A-Za-z0-9_.]*)\s*:\s*[^=]+,?$")
+_PY_CTRL_LHS: frozenset[str] = frozenset(
+    {"else", "try", "finally", "except", "elif", "if", "for", "while", "with", "match", "case"}
+)
 
 _PUNCT_ONLY_CHARS = frozenset("{}[]();,: \t")
 
 _PYTHON_LANGUAGES: frozenset[str] = frozenset(
-    {"python", "py", "python3", "pyi", "pyw", "python-dis", "python-ast", "python-mode"}
+    {
+        "python",
+        "py",
+        "python3",
+        "pyi",
+        "pyw",
+        "python-dis",
+        "python-ast",
+        "python-mode",
+        "python-ts-mode",
+    }
 )
-_RUST_LANGUAGES: frozenset[str] = frozenset({"rust", "rs", "rustc", "rust-mode", "rustic"})
+_RUST_LANGUAGES: frozenset[str] = frozenset(
+    {"rust", "rs", "rustc", "rust-mode", "rust-ts-mode", "rustic", "rustic-mode"}
+)
 _C_FAMILY_LANGUAGES: frozenset[str] = frozenset(
     {
         "c",
@@ -138,10 +164,17 @@ _C_FAMILY_LANGUAGES: frozenset[str] = frozenset(
         "hxx",
         "objc",
         "objcpp",
+        "objective-c",
+        "objective-cpp",
         "cuda",
+        "cuda-cpp",
+        "cuda-ptx",
+        "cuda-sass",
         "cu",
         "cuh",
         "hip",
+        "hipcc",
+        "nvcc",
         "amdgpu",
         "opencl",
         "cl",
@@ -151,6 +184,8 @@ _C_FAMILY_LANGUAGES: frozenset[str] = frozenset(
         "c++-mode",
         "c-ts-mode",
         "c++-ts-mode",
+        "objc-mode",
+        "cuda-mode",
         "clang",
         "clang++",
         "gcc",
@@ -224,7 +259,17 @@ class SourceLineCost:
 
 @dataclass(frozen=True)
 class SourceCostReport:
-    """Per-source-line cost summary for one compilation."""
+    """Per-source-line cost summary for one compilation.
+
+    ``elided_lines`` lists sorted 1-based primary-file lines strictly inside
+    compiled function bounds that have no directly attributed instructions (they
+    may be elided/dead or folded/if-converted/hoisted onto an adjacent line, such
+    as branchless ``cmovg``/``csel`` lowering). Editor UIs should apply soft
+    dimming with truthful copy (e.g., *"no directly attributed code — possibly
+    folded or elided"*). The ``source_cost`` RPC rejects ``source_text`` larger
+    than :data:`MAX_ELIDED_SOURCE_BYTES` UTF-8 bytes with ``-32602`` so clients
+    can pre-check or retry without ``source_text``.
+    """
 
     ok: bool
     lines: tuple[SourceLineCost, ...] = ()
@@ -336,7 +381,7 @@ def _is_top_level_label(text: str) -> bool:
 def _collect_function_bounds(
     asm_lines: Sequence[AsmLine],
 ) -> tuple[list[tuple[int, int]], set[int]]:
-    """Return ``(bounds, mapped_primary_lines)`` grouped by top-level label blocks."""
+    """Return merged ``(bounds, mapped_primary_lines)`` grouped by top-level label blocks."""
     bounds: list[tuple[int, int]] = []
     all_mapped: set[int] = set()
     block_lo: int | None = None
@@ -370,11 +415,18 @@ def _collect_function_bounds(
                 block_hi = sline
 
     _flush()
+    if len(bounds) > 1:
+        bounds.sort()
+        merged: list[tuple[int, int]] = [bounds[0]]
+        for lo, hi in bounds[1:]:
+            prev_lo, prev_hi = merged[-1]
+            if lo <= prev_hi:
+                if hi > prev_hi:
+                    merged[-1] = (prev_lo, hi)
+            else:
+                merged.append((lo, hi))
+        bounds = merged
     return bounds, all_mapped
-
-
-def _is_inside_any_bound(lineno: int, bounds: Sequence[tuple[int, int]]) -> bool:
-    return any(lo < lineno < hi for lo, hi in bounds)
 
 
 class _ScanState:
@@ -383,9 +435,12 @@ class _ScanState:
         "in_cpp_directive",
         "in_line_comment",
         "in_string",
+        "py_sig_depth",
         "py_triple_quote",
         "raw_end",
         "rust_attr_depth",
+        "rust_sig_awaiting_body",
+        "rust_sig_paren_depth",
     )
 
     def __init__(self) -> None:
@@ -395,27 +450,59 @@ class _ScanState:
         self.in_string = False
         self.raw_end: str | None = None
         self.rust_attr_depth = 0
+        self.rust_sig_paren_depth = 0
+        self.rust_sig_awaiting_body = False
         self.py_triple_quote: str | None = None
+        self.py_sig_depth = 0
 
 
-def _quote_aware_bracket_delta(code: str) -> int:
+def _scan_code_delims(
+    code: str,
+    opens: str,
+    closes: str,
+    targets: str = "",
+    *,
+    family: str = "generic",
+) -> tuple[int, bool]:
+    """Compute delimiter depth delta and whether any target char appeared outside strings."""
     delta = 0
+    saw_target = False
     i = 0
     n = len(code)
-    in_str = False
+    in_str: str | None = None
     while i < n:
         ch = code[i]
-        if in_str:
+        if in_str is not None:
             if ch == "\\":
                 i += 2
                 continue
-            if ch == '"':
-                in_str = False
+            if len(in_str) == 3:
+                if code.startswith(in_str, i):
+                    in_str = None
+                    i += 3
+                    continue
+            elif ch == in_str:
+                in_str = None
             i += 1
             continue
-        if ch == '"':
-            in_str = True
-        elif ch == "'" and i + 2 < n:
+        if family == "python" and (code.startswith('"""', i) or code.startswith("'''", i)):
+            in_str = code[i : i + 3]
+            i += 3
+            continue
+        if family != "python":
+            raw_match = _try_match_raw_string(code, i, family)
+            if raw_match is not None:
+                content_start, end_marker = raw_match
+                end_pos = code.find(end_marker, content_start)
+                if end_pos == -1:
+                    break
+                i = end_pos + len(end_marker)
+                continue
+        if ch == '"' or (family == "python" and ch == "'"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == "'" and family != "python" and i + 2 < n:
             if code[i + 1] != "\\" and code[i + 2] == "'":
                 i += 3
                 continue
@@ -424,15 +511,18 @@ def _quote_aware_bracket_delta(code: str) -> int:
                 if end != -1:
                     i = end + 1
                     continue
-        elif ch == "[":
+        if ch in opens:
             delta += 1
-        elif ch == "]":
+        elif ch in closes:
             delta -= 1
+        if targets and ch in targets:
+            saw_target = True
         i += 1
-    return delta
+    return delta, saw_target
 
 
 def _has_odd_trailing_backslashes(text: str) -> bool:
+    text = text.rstrip()
     count = 0
     idx = len(text) - 1
     while idx >= 0 and text[idx] == "\\":
@@ -446,8 +536,15 @@ def _try_match_raw_string(line: str, i: int, family: str) -> tuple[int, str] | N
     n = len(line)
     if family == "c_family" and line[i] == "R" and i + 2 < n and line[i + 1] == '"':
         if i > 0 and (line[i - 1].isalnum() or line[i - 1] == "_"):
-            prev_prefix = line[max(0, i - 2) : i]
-            if prev_prefix != "u8" and line[i - 1] not in ("L", "u", "U"):
+            is_u8 = (
+                i >= 2
+                and line[i - 2 : i] == "u8"
+                and (i == 2 or not (line[i - 3].isalnum() or line[i - 3] == "_"))
+            )
+            is_single = line[i - 1] in ("L", "u", "U") and (
+                i == 1 or not (line[i - 2].isalnum() or line[i - 2] == "_")
+            )
+            if not (is_u8 or is_single):
                 return None
         paren = line.find("(", i + 2, min(n, i + 19))
         if paren == -1:
@@ -599,14 +696,29 @@ def _scan_c_like_line(line: str, family: str, state: _ScanState) -> str:
         state.in_string = False
 
     if state.rust_attr_depth > 0:
-        state.rust_attr_depth = max(0, state.rust_attr_depth + _quote_aware_bracket_delta(code))
+        bdelta, _ = _scan_code_delims(code, "[", "]", family=family)
+        state.rust_attr_depth = max(0, state.rust_attr_depth + bdelta)
         return ""
 
     stripped = code.strip()
     if family == "rust" and stripped.startswith(("#[", "#![")):
-        delta = _quote_aware_bracket_delta(code)
-        if delta > 0:
-            state.rust_attr_depth = delta
+        bdelta, _ = _scan_code_delims(code, "[", "]", family=family)
+        if bdelta > 0:
+            state.rust_attr_depth = bdelta
+        return ""
+    if family == "rust" and (state.rust_sig_paren_depth > 0 or state.rust_sig_awaiting_body):
+        pdelta, saw_end = _scan_code_delims(code, "(", ")", "{;", family=family)
+        state.rust_sig_paren_depth = max(0, state.rust_sig_paren_depth + pdelta)
+        if state.rust_sig_paren_depth == 0 and saw_end:
+            state.rust_sig_awaiting_body = False
+        return ""
+    if family == "rust" and _RUST_FN_START_RE.match(stripped):
+        pdelta, saw_end = _scan_code_delims(code, "(", ")", "{;", family=family)
+        if pdelta > 0:
+            state.rust_sig_paren_depth = pdelta
+            state.rust_sig_awaiting_body = True
+        elif not saw_end:
+            state.rust_sig_awaiting_body = True
         return ""
     if family == "c_family" and stripped.startswith("#"):
         if line.rstrip().endswith("\\"):
@@ -632,6 +744,8 @@ def _scan_python_line(line: str, state: _ScanState) -> str:
     out: list[str] = []
     i = 0
     n = len(line)
+    # O(1) incremental prefix tracker: "" (ws only), single [rRuU] char, or "!" (disqualified).
+    prefix_state = ""
 
     if state.py_triple_quote is not None:
         end_pos = _find_py_triple_end(line, 0, state.py_triple_quote)
@@ -646,8 +760,7 @@ def _scan_python_line(line: str, state: _ScanState) -> str:
             break
         if line.startswith('"""', i) or line.startswith("'''", i):
             q = line[i : i + 3]
-            before = "".join(out).strip()
-            is_standalone = before in ("", "r", "R", "u", "U")
+            is_standalone = prefix_state in ("", "r", "R", "u", "U")
             end_pos = _find_py_triple_end(line, i + 3, q)
             if end_pos == -1:
                 state.py_triple_quote = q
@@ -658,8 +771,10 @@ def _scan_python_line(line: str, state: _ScanState) -> str:
                 break
             if is_standalone:
                 out.clear()
+                prefix_state = ""
             else:
                 out.append(line[i : end_pos + 3])
+                prefix_state = "!"
             i = end_pos + 3
             continue
         if ch in ('"', "'"):
@@ -674,10 +789,30 @@ def _scan_python_line(line: str, state: _ScanState) -> str:
                     break
                 i += 1
             out.append(line[start:i])
+            prefix_state = "!"
             continue
         out.append(ch)
+        if ch.isspace():
+            if prefix_state in ("r", "R", "u", "U"):
+                prefix_state = "!"
+        elif prefix_state == "" and ch in ("r", "R", "u", "U"):
+            prefix_state = ch
+        else:
+            prefix_state = "!"
         i += 1
-    return "".join(out)
+
+    code = "".join(out)
+    if state.py_sig_depth > 0:
+        sdelta, _ = _scan_code_delims(code, "([{", ")]}", family="python")
+        state.py_sig_depth = max(0, state.py_sig_depth + sdelta)
+        return ""
+    stripped = code.strip()
+    if _PY_DEF_START_RE.match(stripped):
+        sdelta, _ = _scan_code_delims(code, "([{", ")]}", family="python")
+        if sdelta > 0:
+            state.py_sig_depth = sdelta
+        return ""
+    return code
 
 
 def _first_ident(token: str) -> str:
@@ -690,23 +825,76 @@ def _first_ident(token: str) -> str:
     return "".join(out)
 
 
+def _strip_leading_cxx_attrs(stripped: str) -> str:
+    """Strip one or more balanced leading C++ ``[[...]]`` attribute groups."""
+    idx = 0
+    n = len(stripped)
+    while idx + 1 < n and stripped[idx] == "[" and stripped[idx + 1] == "[":
+        j = idx + 2
+        depth = 2
+        in_str = False
+        while j < n and depth > 0:
+            ch = stripped[j]
+            if in_str:
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == '"':
+                    in_str = False
+                j += 1
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+            j += 1
+        if depth != 0:
+            break
+        while j < n and stripped[j].isspace():
+            j += 1
+        idx = j
+    return stripped[idx:]
+
+
+def _tokenize_c_decl_body(body: str) -> tuple[list[str], str] | None:
+    """Validate simple C/C++ declaration characters/colons and return ``(tokens, first_ident)``."""
+    if not body or not all(ch in _C_UNINIT_DECL_CHARS for ch in body):
+        return None
+    if body.count("<") != body.count(">") or " < " in body or " > " in body:
+        return None
+    if body.replace("::", "").find(":") != -1:
+        return None
+    tokens = body.split()
+    if len(tokens) < 2 or tokens[0].endswith(",") or "," in tokens:
+        return None
+    first = _first_ident(tokens[0])
+    if not first or first[0].isdigit():
+        return None
+    return tokens, first
+
+
 def _is_c_uninit_decl(stripped: str) -> bool:
     if not stripped.endswith(";"):
         return False
-    body = stripped[:-1].strip()
-    if not body or not all(ch in _C_UNINIT_DECL_CHARS for ch in body):
+    parsed = _tokenize_c_decl_body(stripped[:-1].strip())
+    if parsed is None:
         return False
-    if body.count("<") != body.count(">") or " < " in body or " > " in body:
+    tokens, first = parsed
+    if first in _C_STMT_KEYWORDS:
         return False
-    if body.replace("::", "").find(":") != -1:
+    return first in _C_DECL_START_KEYWORDS or not any(tok in ("*", "&", "&&") for tok in tokens)
+
+
+def _is_c_param_line(stripped: str) -> bool:
+    if not stripped.endswith(","):
         return False
-    tokens = body.split()
-    if len(tokens) < 2 or tokens[0].endswith(","):
+    parsed = _tokenize_c_decl_body(stripped[:-1].strip())
+    if parsed is None:
         return False
-    if any(tok in ("*", "&", "&&", ",") for tok in tokens):
-        return False
-    first = _first_ident(tokens[0])
-    return bool(first) and not first[0].isdigit() and first not in _C_STMT_KEYWORDS
+    _tokens, first = parsed
+    return first in _C_DECL_START_KEYWORDS
 
 
 def _is_c_forward_decl(stripped: str) -> bool:
@@ -715,16 +903,18 @@ def _is_c_forward_decl(stripped: str) -> bool:
     paren = stripped.find("(")
     if paren <= 0:
         return False
-    prefix = stripped[:paren].strip()
-    if not all(ch in _C_UNINIT_DECL_CHARS for ch in prefix):
+    parsed = _tokenize_c_decl_body(stripped[:paren].strip())
+    if parsed is None:
         return False
-    if prefix.replace("::", "").find(":") != -1:
-        return False
-    tokens = prefix.split()
-    if len(tokens) < 2 or any(tok in ("*", "&", "&&", ",") for tok in tokens):
-        return False
-    first = _first_ident(tokens[0])
+    _tokens, first = parsed
     return first in _C_DECL_START_KEYWORDS
+
+
+def _is_py_bare_annotation(stripped: str) -> bool:
+    m = _PY_BARE_ANNOT_RE.match(stripped)
+    if m is None:
+        return False
+    return m.group("lhs") not in _PY_CTRL_LHS
 
 
 def _is_excluded_code(stripped: str, family: str) -> bool:
@@ -744,7 +934,7 @@ def _is_excluded_code(stripped: str, family: str) -> bool:
             or _PY_STRUCT_HDR_RE.match(stripped)
             or _PY_TYPE_CHECKING_RE.match(stripped)
             or _PY_MULTI_SIG_END_RE.match(stripped)
-            or _PY_BARE_ANNOT_RE.match(stripped)
+            or _is_py_bare_annotation(stripped)
         )
 
     if _BRACE_HEADER_RE.match(stripped):
@@ -753,20 +943,25 @@ def _is_excluded_code(stripped: str, family: str) -> bool:
     if family == "c_family":
         if stripped.startswith("#"):
             return True
-        if _CXX_ATTR_ONLY_RE.match(stripped):
+        core = _strip_leading_cxx_attrs(stripped)
+        if not core or all(ch in _PUNCT_ONLY_CHARS for ch in core):
             return True
-        if _C_LABEL_RE.match(stripped):
-            return True
-        if _C_DECL_PREFIX_RE.match(stripped) or _C_TEMPLATE_RE.match(stripped):
+        if _C_LABEL_RE.match(core):
             return True
         if (
-            _C_AGGREGATE_KW_RE.match(stripped)
-            and "=" not in stripped
-            and "(" not in stripped
-            and (";" not in stripped[:-1] or ("{" in stripped and "}" in stripped))
+            _C_DECL_PREFIX_RE.match(core)
+            or _C_CONSTEXPR_DECL_RE.match(core)
+            or _C_TEMPLATE_RE.match(core)
         ):
             return True
-        return _is_c_uninit_decl(stripped) or _is_c_forward_decl(stripped)
+        if (
+            _C_AGGREGATE_KW_RE.match(core)
+            and "=" not in core
+            and "(" not in core
+            and (";" not in core[:-1] or ("{" in core and "}" in core))
+        ):
+            return True
+        return _is_c_uninit_decl(core) or _is_c_forward_decl(core) or _is_c_param_line(core)
 
     if family == "rust":
         if stripped.startswith(("#[", "#![")):
@@ -788,13 +983,19 @@ def classify_elided_lines(
     primary_file: str = "",
     language: str | None = None,
 ) -> tuple[int, ...]:
-    """Conservatively identify primary-file lines inside compiled functions with no emitted code.
+    """Conservatively identify primary-file lines inside compiled functions with no attributed code.
 
-    Inspects only 1-based line numbers strictly inside a top-level function's
-    mapped primary-file bounds (``min < line < max`` for functions with at least
-    two distinct mapped primary lines) and excludes blank lines, comments,
+    Inspects only 1-based line numbers strictly inside merged top-level
+    function primary-file bounds (``min < line < max`` for functions with at
+    least two distinct mapped primary lines) and excludes blank lines, comments,
     docstrings, punctuation/brace-only lines, preprocessor directives,
-    attributes/decorators, and obvious declarations.
+    attributes/decorators, multi-line signatures, and obvious declarations.
+
+    Note: returned lines have **no directly attributed instructions** — a line
+    may be elided/dead OR folded/if-converted/hoisted onto an adjacent line
+    (e.g., ``cmovg``/``csel`` lowering). Editor UIs should apply soft dimming
+    with truthful copy (e.g., *"no directly attributed code — possibly folded or
+    elided"*).
     """
     if not source_text:
         return ()
@@ -806,6 +1007,8 @@ def classify_elided_lines(
     src_lines = source_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     state = _ScanState()
     elided: list[int] = []
+    bound_idx = 0
+    num_bounds = len(bounds)
 
     for lineno, raw_line in enumerate(src_lines, start=1):
         if family == "python":
@@ -813,7 +1016,10 @@ def classify_elided_lines(
         else:
             effective = _scan_c_like_line(raw_line, family, state)
 
-        if lineno in mapped_primary or not _is_inside_any_bound(lineno, bounds):
+        while bound_idx < num_bounds and bounds[bound_idx][1] <= lineno:
+            bound_idx += 1
+        inside = bound_idx < num_bounds and bounds[bound_idx][0] < lineno < bounds[bound_idx][1]
+        if not inside or lineno in mapped_primary:
             continue
         if _is_excluded_code(effective.strip(), family):
             continue
@@ -837,9 +1043,10 @@ def compute_source_cost(
     inlinee location and, when a primary-file callsite line was seen earlier in
     the same function/label block, to that primary callsite line (counted in
     ``inlined_instruction_count``). When ``source_text`` is provided and
-    ``file_id`` is ``None`` or ``0``, conservatively classifies unmapped
-    non-boilerplate primary-file lines inside compiled function bounds as
-    ``elided_lines``.
+    ``file_id`` is ``None`` or ``0``, conservatively lists non-boilerplate
+    primary-file lines inside compiled function bounds with no directly
+    attributed instructions in ``elided_lines`` (which may be dead/elided or
+    folded/hoisted onto an adjacent line).
     """
     return aggregate_asm_lines(
         result.lines,
