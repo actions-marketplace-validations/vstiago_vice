@@ -123,6 +123,131 @@ def test_rpc_source_cost_uses_pane_cache_and_explicit_lines(tmp_path: Path) -> N
     assert err2["error"]["code"] == -32602
 
 
+def test_rpc_source_cost_elided_lines_and_validation(tmp_path: Path) -> None:
+    from vice_core.source_cost import MAX_ELIDED_SOURCE_BYTES
+
+    reg = CompilerRegistry(user_config_path=tmp_path / "none.toml", load_plugins=False)
+    srv = RpcServer(registry=reg, trust_store=WorkspaceTrustStore(tmp_path / "trust.json"))
+
+    sample = CompilationResult(
+        ok=True,
+        compiler=_COMP,
+        files=("demo.cpp", "helper.h"),
+        lines=(
+            AsmLine(1, "f:", "label"),
+            AsmLine(2, "  mov eax, edi", "instruction", 0, 1),
+            AsmLine(3, "  .LBB0_1:", "label"),
+            AsmLine(4, "  ret", "instruction", 0, 5),
+        ),
+    )
+    src = "\n".join(
+        [
+            "int f(int x) {",
+            "    // comment",
+            "    int uninit;",
+            "    int dead = x * 2;",
+            "    return x;",
+            "}",
+        ]
+    )
+    srv._cache_pane_result("p_elided", sample)
+
+    # Omitted source_text keeps additive empty list.
+    omitted = _rpc(
+        srv,
+        {"jsonrpc": "2.0", "id": 10, "method": "source_cost", "params": {"pane_id": "p_elided"}},
+    )
+    assert omitted["result"]["elided_lines"] == []
+
+    # Cached pane + source_text + language.
+    with_src = _rpc(
+        srv,
+        {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "source_cost",
+            "params": {"pane_id": "p_elided", "source_text": src, "language": "cpp"},
+        },
+    )
+    assert with_src["result"]["elided_lines"] == [4]
+
+    # Explicit lines + source_text.
+    explicit = _rpc(
+        srv,
+        {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "source_cost",
+            "params": {
+                "lines": [ln.to_dict() for ln in sample.lines],
+                "files": list(sample.files),
+                "source_text": src,
+            },
+        },
+    )
+    assert explicit["result"]["elided_lines"] == [4]
+
+    # Non-primary file_id suppresses elided_lines.
+    non_primary = _rpc(
+        srv,
+        {
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "source_cost",
+            "params": {"pane_id": "p_elided", "source_text": src, "file_id": 1},
+        },
+    )
+    assert non_primary["result"]["elided_lines"] == []
+
+    # Invalid types and oversized UTF-8 payloads return ERR_INVALID_PARAMS.
+    bad_src_type = _rpc(
+        srv,
+        {
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "source_cost",
+            "params": {"pane_id": "p_elided", "source_text": 123},
+        },
+    )
+    assert bad_src_type["error"]["code"] == -32602
+
+    bad_lang_type = _rpc(
+        srv,
+        {
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "source_cost",
+            "params": {"pane_id": "p_elided", "source_text": src, "language": ["cpp"]},
+        },
+    )
+    assert bad_lang_type["error"]["code"] == -32602
+
+    oversized_ascii = "a" * (MAX_ELIDED_SOURCE_BYTES + 1)
+    bad_oversized = _rpc(
+        srv,
+        {
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "source_cost",
+            "params": {"pane_id": "p_elided", "source_text": oversized_ascii},
+        },
+    )
+    assert bad_oversized["error"]["code"] == -32602
+
+    oversized_utf8 = "é" * ((MAX_ELIDED_SOURCE_BYTES // 2) + 1)
+    assert len(oversized_utf8) <= MAX_ELIDED_SOURCE_BYTES
+    bad_utf8 = _rpc(
+        srv,
+        {
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "source_cost",
+            "params": {"pane_id": "p_elided", "source_text": oversized_utf8},
+        },
+    )
+    assert bad_utf8["error"]["code"] == -32602
+
+
 @pytest.mark.parametrize("fmt", ["text", "json", "markdown"])
 def test_cli_cost_formats_and_mca(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, fmt: str
