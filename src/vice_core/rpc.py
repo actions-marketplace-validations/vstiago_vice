@@ -181,6 +181,8 @@ class RpcServer:
             "cfg_layout": self._handle_cfg_layout,
             "mca_heatmap": self._handle_mca_heatmap,
             "source_cost": self._handle_source_cost,
+            "pane_symbols": self._handle_pane_symbols,
+            "rewrite_opt_level": self._handle_rewrite_opt_level,
             "compile_matrix": self._handle_compile_matrix,
             "git_snapshot": self._handle_git_snapshot,
             "inspect_binary": self._handle_inspect_binary,
@@ -848,6 +850,116 @@ class RpcServer:
             parsed_lines, files=files, mca_metrics=mca_metrics, file_id=file_id
         )
         self._send_result(out, req_id, report.to_dict())
+        return True
+
+    def _handle_pane_symbols(
+        self, out: BinaryIO, req_id: int | str | None, params: Mapping[str, Any]
+    ) -> bool:
+        from vice_core.symbols import extract_pane_symbols, extract_pane_symbols_from_result
+
+        compiler_id_raw = params.get("compiler_id")
+        if compiler_id_raw is not None and not isinstance(compiler_id_raw, str):
+            self._send_error(
+                out,
+                req_id,
+                ERR_INVALID_PARAMS,
+                "pane_symbols 'compiler_id' must be a string",
+            )
+            return True
+        compiler_id = compiler_id_raw if isinstance(compiler_id_raw, str) else None
+
+        pane_id_raw = params.get("pane_id")
+        if pane_id_raw is not None:
+            if not isinstance(pane_id_raw, str) or not pane_id_raw:
+                self._send_error(
+                    out,
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "pane_symbols 'pane_id' must be a non-empty string",
+                )
+                return True
+            cached = self._get_cached_pane_result(pane_id_raw)
+            if cached is not None:
+                self._send_result(out, req_id, extract_pane_symbols_from_result(cached).to_dict())
+                return True
+
+        raw_lines = params.get("lines")
+        if not isinstance(raw_lines, list):
+            self._send_error(
+                out,
+                req_id,
+                ERR_INVALID_PARAMS,
+                "pane_symbols requires a cached 'pane_id' or 'lines' (list of strings or AsmLine objects)",
+            )
+            return True
+
+        if all(isinstance(item, str) for item in raw_lines):
+            symbols = extract_pane_symbols(raw_lines, compiler_id=compiler_id)
+        elif all(isinstance(item, Mapping) for item in raw_lines):
+            try:
+                parsed_lines = tuple(AsmLine.from_dict(item) for item in raw_lines)
+            except ValueError as exc:
+                self._send_error(out, req_id, ERR_INVALID_PARAMS, str(exc))
+                return True
+            symbols = extract_pane_symbols(parsed_lines, compiler_id=compiler_id)
+        else:
+            self._send_error(
+                out,
+                req_id,
+                ERR_INVALID_PARAMS,
+                "pane_symbols 'lines' must be a list of strings or AsmLine objects",
+            )
+            return True
+
+        self._send_result(out, req_id, symbols.to_dict())
+        return True
+
+    def _handle_rewrite_opt_level(
+        self, out: BinaryIO, req_id: int | str | None, params: Mapping[str, Any]
+    ) -> bool:
+        from vice_core.opt_level import rewrite_opt_level
+
+        compiler_id = params.get("compiler_id")
+        if not isinstance(compiler_id, str) or not compiler_id.strip():
+            self._send_error(
+                out,
+                req_id,
+                ERR_INVALID_PARAMS,
+                "rewrite_opt_level requires a non-empty string 'compiler_id'",
+            )
+            return True
+        raw_args = params.get("args")
+        if (
+            not isinstance(raw_args, list)
+            or len(raw_args) > 1024
+            or not all(isinstance(arg, str) for arg in raw_args)
+        ):
+            self._send_error(
+                out,
+                req_id,
+                ERR_INVALID_PARAMS,
+                "rewrite_opt_level requires 'args' as a list of up to 1024 strings",
+            )
+            return True
+        level = params.get("level")
+        if not isinstance(level, str):
+            self._send_error(
+                out,
+                req_id,
+                ERR_INVALID_PARAMS,
+                "rewrite_opt_level requires string 'level'",
+            )
+            return True
+        try:
+            new_args = rewrite_opt_level(compiler_id, raw_args, level)
+        except ValueError as exc:
+            self._send_error(out, req_id, ERR_INVALID_PARAMS, str(exc))
+            return True
+        self._send_result(
+            out,
+            req_id,
+            {"ok": True, "args": new_args, "changed": new_args != raw_args},
+        )
         return True
 
     def _handle_compile_matrix(
