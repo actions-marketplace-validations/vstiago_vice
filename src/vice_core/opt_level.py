@@ -1,8 +1,9 @@
 """Pure compiler optimization-level flag rewriter shared across editors and RPC.
 
 Rewrites optimization-level flags (``0``, ``1``, ``2``, ``3``, ``s``, ``z``, ``g``)
-for GNU/Clang, MSVC, rustc, Python bytecode/AST, Zig, Swift, OCaml, Haskell, Nim,
-and Odin while preserving all unrelated compiler flags.
+for GNU/Clang, CUDA, AMDGPU, SPIR-V, LuaJIT, MSVC, rustc, Python bytecode/AST,
+Zig, Swift, OCaml, Haskell, Nim, and Odin while preserving all unrelated compiler
+flags and honoring each adapter's :class:`~vice_core.flag_policy.FlagPolicy`.
 
 Zero runtime dependencies (Python stdlib only).
 """
@@ -12,35 +13,10 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from vice_core.registry import _BUILTIN_ALIASES
+
 VALID_OPT_LEVELS: tuple[str, ...] = ("0", "1", "2", "3", "s", "z", "g")
 _VALID_OPT_LEVEL_SET: frozenset[str] = frozenset(VALID_OPT_LEVELS)
-
-_COMPILER_ALIASES: dict[str, str] = {
-    "cl": "msvc",
-    "rust": "rustc",
-    "python": "python-dis",
-    "py": "python-dis",
-    "dis": "python-dis",
-    "ast": "python-ast",
-    "swiftc": "swift",
-    "ocamlopt": "ocaml",
-    "ghc": "haskell",
-    "hs": "haskell",
-    "ghc-core": "haskell-core",
-    "haskell-simpl": "haskell-core",
-    "nimc": "nim",
-    "odinc": "odin",
-    "golang": "go",
-    "javac": "java",
-    "javap": "java",
-    "jvm": "java",
-    "js": "node-v8",
-    "v8": "node-v8",
-    "ignition": "node-v8",
-    "sql": "sqlite",
-    "vdbe": "sqlite",
-    "mlir-opt": "mlir",
-}
 
 _NO_OPT_FLAG_COMPILERS: frozenset[str] = frozenset({"go", "java", "node-v8", "sqlite", "mlir"})
 
@@ -70,6 +46,33 @@ _PYTHON_LEVEL_MAP: dict[str, str | None] = {
     "3": "-OO",
     "s": "-OO",
     "z": "-OO",
+}
+_CUDA_AMDGPU_LEVEL_MAP: dict[str, str] = {
+    "0": "-O0",
+    "1": "-O1",
+    "2": "-O2",
+    "3": "-O3",
+    "s": "-Os",
+    "z": "-Os",
+    "g": "-O0",
+}
+_LUAJIT_LEVEL_MAP: dict[str, str] = {
+    "0": "-O0",
+    "1": "-O1",
+    "2": "-O2",
+    "3": "-O3",
+    "s": "-O2",
+    "z": "-O2",
+    "g": "-O0",
+}
+_SPIRV_LEVEL_MAP: dict[str, str] = {
+    "0": "-Od",
+    "1": "-O1",
+    "2": "-O2",
+    "3": "-O3",
+    "s": "-O2",
+    "z": "-O2",
+    "g": "-Od",
 }
 _ZIG_LEVEL_MAP: dict[str, str] = {
     "0": "-ODebug",
@@ -108,13 +111,13 @@ _HASKELL_LEVEL_MAP: dict[str, str] = {
     "z": "-O2",
 }
 _NIM_LEVEL_MAP: dict[str, str] = {
-    "0": "-opt:none",
-    "g": "-opt:none",
-    "1": "-opt:speed",
-    "2": "-opt:speed",
-    "3": "-opt:speed",
-    "s": "-opt:size",
-    "z": "-opt:size",
+    "0": "--opt:none",
+    "g": "--opt:none",
+    "1": "--opt:speed",
+    "2": "--opt:speed",
+    "3": "--opt:speed",
+    "s": "--opt:size",
+    "z": "--opt:size",
 }
 _ODIN_LEVEL_MAP: dict[str, str] = {
     "0": "-o:none",
@@ -127,6 +130,7 @@ _ODIN_LEVEL_MAP: dict[str, str] = {
 }
 
 _GNU_OPT_RE = re.compile(r"^-O(?:[0-3sgz]|fast)?$")
+_SPIRV_OPT_RE = re.compile(r"^-O(?:[0-3dsgz]|fast)?$")
 _MSVC_OPT_RE = re.compile(r"^[/-]O(?:[0-3dszxgt]|fast)$")
 _PYTHON_OPT_RE = re.compile(r"^(?:-O(?:O|[0-3sgz]|fast)?|--optimize=[0-2])$")
 _ZIG_OPT_RE = re.compile(r"^-O(?:Debug|ReleaseSafe|ReleaseFast|ReleaseSmall|[0-3sgz]|fast)?$")
@@ -135,6 +139,18 @@ _SWIFT_OPT_RE = re.compile(r"^-O(?:none|size|unchecked|[0-3sgz]|fast)?$")
 _OCAML_OPT_RE = re.compile(r"^-O(?:classic|[0-3sgz]|fast)?$")
 _NIM_OPT_RE = re.compile(r"^--?opt:(?:none|speed|size)$")
 _ODIN_OPT_RE = re.compile(r"^--?o:(?:none|minimal|size|speed|aggressive)$")
+
+
+def _canonical_compiler_id(compiler_id: str) -> str:
+    raw_id = compiler_id.strip().lower()
+    return _BUILTIN_ALIASES.get(raw_id, raw_id)
+
+
+def supports_opt_level(compiler_id: str) -> bool:
+    """Return ``True`` if ``compiler_id`` accepts optimization-level flags."""
+    if not isinstance(compiler_id, str):
+        raise ValueError("compiler_id must be a string")
+    return _canonical_compiler_id(compiler_id) not in _NO_OPT_FLAG_COMPILERS
 
 
 def normalize_opt_level(level: str) -> str:
@@ -262,8 +278,7 @@ def rewrite_opt_level(compiler_id: str, args: Sequence[str], level: str) -> list
     if not isinstance(compiler_id, str):
         raise ValueError("compiler_id must be a string")
     norm_level = normalize_opt_level(level)
-    raw_id = compiler_id.strip().lower()
-    canonical = _COMPILER_ALIASES.get(raw_id, raw_id)
+    canonical = _canonical_compiler_id(compiler_id)
 
     if canonical in _NO_OPT_FLAG_COMPILERS:
         return list(args)
@@ -273,6 +288,12 @@ def rewrite_opt_level(compiler_id: str, args: Sequence[str], level: str) -> list
         return _rewrite_rustc(args, norm_level)
     if canonical in ("python-dis", "python-ast"):
         return _replace_single_token(args, _PYTHON_OPT_RE, _PYTHON_LEVEL_MAP[norm_level])
+    if canonical in ("cuda-ptx", "cuda-sass", "amdgpu"):
+        return _replace_single_token(args, _GNU_OPT_RE, _CUDA_AMDGPU_LEVEL_MAP[norm_level])
+    if canonical == "luajit":
+        return _replace_single_token(args, _GNU_OPT_RE, _LUAJIT_LEVEL_MAP[norm_level])
+    if canonical == "spirv":
+        return _replace_single_token(args, _SPIRV_OPT_RE, _SPIRV_LEVEL_MAP[norm_level])
     if canonical == "zig":
         return _rewrite_zig(args, norm_level)
     if canonical == "swift":
