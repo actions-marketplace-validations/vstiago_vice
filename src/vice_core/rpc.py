@@ -866,10 +866,25 @@ class RpcServer:
                     "source_cost 'source_text' must be a string",
                 )
                 return True
-            if (
-                len(source_text_raw) > MAX_ELIDED_SOURCE_BYTES
-                or len(source_text_raw.encode("utf-8")) > MAX_ELIDED_SOURCE_BYTES
-            ):
+            if len(source_text_raw) > MAX_ELIDED_SOURCE_BYTES:
+                self._send_error(
+                    out,
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    f"source_cost 'source_text' exceeds {MAX_ELIDED_SOURCE_BYTES} bytes",
+                )
+                return True
+            try:
+                encoded_len = len(source_text_raw.encode("utf-8"))
+            except UnicodeEncodeError:
+                self._send_error(
+                    out,
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "source_cost 'source_text' must be valid UTF-8",
+                )
+                return True
+            if encoded_len > MAX_ELIDED_SOURCE_BYTES:
                 self._send_error(
                     out,
                     req_id,
@@ -890,6 +905,14 @@ class RpcServer:
                     "source_cost 'language' must be a string",
                 )
                 return True
+            if len(language_raw) > 64:
+                self._send_error(
+                    out,
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "source_cost 'language' exceeds 64 characters",
+                )
+                return True
             language = language_raw
 
         mca_metrics: tuple[McaInstructionMetric, ...] = ()
@@ -908,12 +931,21 @@ class RpcServer:
             self._get_cached_pane_result(pane_id) if isinstance(pane_id, str) and pane_id else None
         )
         if cached is not None:
+            eff_language = language
+            if eff_language is None:
+                primary_file = cached.files[0] if cached.files else ""
+                if (
+                    not primary_file
+                    or primary_file in ("<stdin>", "<anon>")
+                    or primary_file.endswith(("/<stdin>", "\\<stdin>"))
+                ) and cached.compiler.id:
+                    eff_language = cached.compiler.id
             report = compute_source_cost(
                 cached,
                 mca_metrics=mca_metrics,
                 file_id=file_id,
                 source_text=source_text,
-                language=language,
+                language=eff_language,
             )
             self._send_result(out, req_id, report.to_dict())
             return True
