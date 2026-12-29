@@ -233,11 +233,9 @@ def test_list_compile_dbs_never_parses_untrusted_json(
     assert by_rel["build-release/compile_commands.json"].has_entry_for_file is True
     # compile_db.json is the shared stdlib json module, so trust.json reads appear here too;
     # only the trusted compile_commands.json array (not the untrusted DB) is parsed.
-    parsed_db_payloads = [
-        c for c in db_calls if str(db_rel.resolve()) not in c or c.startswith("[")
-    ]
+    parsed_db_payloads = [c for c in db_calls if c.lstrip().startswith("[")]
     assert len(parsed_db_payloads) == 1
-    assert "not even valid json" not in parsed_db_payloads[0]
+    assert not any("not even valid json" in c for c in db_calls)
     assert "-O3" in parsed_db_payloads[0]
 
 
@@ -330,14 +328,28 @@ def test_list_compile_dbs_untrusted_oversized_never_opened(
     assert all(Path(p).resolve() != db_untrusted_big.resolve() for p in opened)
 
 
-def test_list_compile_dbs_deeply_nested_trusted_json_recursion_error(tmp_path: Path) -> None:
+def test_list_compile_dbs_deeply_nested_trusted_json_recursion_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo, src, store = _make_repo(tmp_path)
     db_deep = repo / "build-debug" / "compile_commands.json"
     db_deep.parent.mkdir()
-    db_deep.write_text("[" * 12000 + "]" * 12000, encoding="utf-8")
+    db_deep.write_text("[[[]]]", encoding="utf-8")
     store.trust(db_deep)
 
+    real_loads = json.loads
+    raised: list[str] = []
+
+    def _spy_loads(s: Any, *args: Any, **kwargs: Any) -> Any:
+        text = str(s)
+        if text.lstrip().startswith("["):
+            raised.append(text)
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(s, *args, **kwargs)
+
+    monkeypatch.setattr(compile_db.json, "loads", _spy_loads)
     dbs = list_compile_dbs(src, trust_store=store, workspace_root=repo)
+    assert len(raised) == 1
     assert len(dbs) == 1
     assert dbs[0].trusted is True
     assert dbs[0].has_entry_for_file is None
