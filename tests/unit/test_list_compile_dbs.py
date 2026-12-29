@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -269,20 +270,78 @@ def test_list_compile_dbs_trusted_entry_presence_and_fault_isolation(
 
     assert by_rel["build-debug/compile_commands.json"].trusted is True
     assert by_rel["build-debug/compile_commands.json"].has_entry_for_file is True
+    assert by_rel["build-debug/compile_commands.json"].error == ""
     assert by_rel["build-release/compile_commands.json"].trusted is True
     assert by_rel["build-release/compile_commands.json"].has_entry_for_file is False
-    assert by_rel["out/asan/compile_commands.json"].trusted is False
+    assert by_rel["build-release/compile_commands.json"].error == ""
+    assert by_rel["out/asan/compile_commands.json"].trusted is True
     assert by_rel["out/asan/compile_commands.json"].has_entry_for_file is None
-    assert by_rel["out/tsan/compile_commands.json"].trusted is False
+    assert by_rel["out/asan/compile_commands.json"].error == "invalid_json"
+    assert by_rel["out/tsan/compile_commands.json"].trusted is True
     assert by_rel["out/tsan/compile_commands.json"].has_entry_for_file is None
+    assert by_rel["out/tsan/compile_commands.json"].error == "oversized"
 
-    # Tampering with a trusted DB invalidates trust without crashing listing.
+    # Tampering with a trusted DB (normal or inflated past MAX_DB_BYTES) invalidates trust.
     db_has.write_text(json.dumps([_entry(repo, src, "-DTAMPERED=1")]), encoding="utf-8")
+    db_big.write_text(" " * (limit + 128) + json.dumps([_entry(repo, src)]), encoding="utf-8")
     dbs_after = {
         d.rel_path: d for d in list_compile_dbs(src, trust_store=store, workspace_root=repo)
     }
     assert dbs_after["build-debug/compile_commands.json"].trusted is False
     assert dbs_after["build-debug/compile_commands.json"].has_entry_for_file is None
+    assert dbs_after["build-debug/compile_commands.json"].error == ""
+    assert dbs_after["out/tsan/compile_commands.json"].trusted is False
+    assert dbs_after["out/tsan/compile_commands.json"].has_entry_for_file is None
+    assert dbs_after["out/tsan/compile_commands.json"].error == ""
+
+
+def test_list_compile_dbs_untrusted_oversized_never_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, src, store = _make_repo(tmp_path)
+    db_untrusted_big = repo / "build-debug" / "compile_commands.json"
+    db_untrusted_big.parent.mkdir()
+    limit = 64
+    db_untrusted_big.write_text(" " * (limit + 128), encoding="utf-8")
+
+    opened: list[str] = []
+    hashed: list[Path] = []
+    real_os_open = os.open
+    real_sha = compile_db.sha256_regular_file_nofollow
+
+    def _spy_os_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        opened.append(os.fspath(path))
+        return real_os_open(path, *args, **kwargs)
+
+    def _spy_sha(path: Path, *args: Any, **kwargs: Any) -> str:
+        hashed.append(path)
+        return real_sha(path, *args, **kwargs)
+
+    monkeypatch.setattr(compile_db, "MAX_DB_BYTES", limit)
+    monkeypatch.setattr(os, "open", _spy_os_open)
+    monkeypatch.setattr(compile_db, "sha256_regular_file_nofollow", _spy_sha)
+
+    dbs = list_compile_dbs(src, trust_store=store, workspace_root=repo)
+    assert len(dbs) == 1
+    assert dbs[0].trusted is False
+    assert dbs[0].has_entry_for_file is None
+    assert dbs[0].error == ""
+    assert hashed == []
+    assert all(Path(p).resolve() != db_untrusted_big.resolve() for p in opened)
+
+
+def test_list_compile_dbs_deeply_nested_trusted_json_recursion_error(tmp_path: Path) -> None:
+    repo, src, store = _make_repo(tmp_path)
+    db_deep = repo / "build-debug" / "compile_commands.json"
+    db_deep.parent.mkdir()
+    db_deep.write_text("[" * 12000 + "]" * 12000, encoding="utf-8")
+    store.trust(db_deep)
+
+    dbs = list_compile_dbs(src, trust_store=store, workspace_root=repo)
+    assert len(dbs) == 1
+    assert dbs[0].trusted is True
+    assert dbs[0].has_entry_for_file is None
+    assert dbs[0].error == "invalid_json"
 
 
 def test_list_compile_dbs_respects_workspace_root_and_skips_symlinks(tmp_path: Path) -> None:
@@ -306,6 +365,66 @@ def test_list_compile_dbs_respects_workspace_root_and_skips_symlinks(tmp_path: P
 
     dbs = list_compile_dbs(src, trust_store=store, workspace_root=repo)
     assert [d.rel_path for d in dbs] == ["build-debug/compile_commands.json"]
+
+
+def test_root_symlink_does_not_shadow_real_build_db(tmp_path: Path) -> None:
+    repo, src, store = _make_repo(tmp_path)
+    (repo / ".git").mkdir()
+    real_db = repo / "build-debug" / "compile_commands.json"
+    real_db.parent.mkdir()
+    real_db.write_text(json.dumps([_entry(repo, src, "-DSHADOW_CHECK=1")]), encoding="utf-8")
+    store.trust(real_db)
+
+    root_link = repo / "compile_commands.json"
+    _symlink_or_skip(root_link, real_db)
+
+    dbs = list_compile_dbs(src, trust_store=store, workspace_root=repo)
+    assert [d.rel_path for d in dbs] == ["build-debug/compile_commands.json"]
+    assert dbs[0].trusted is True
+    assert dbs[0].has_entry_for_file is True
+
+    match, untrusted = lookup_compile_flags(src, trust_store=store)
+    assert untrusted is None
+    assert match is not None
+    assert match.db_path == real_db
+    assert "-DSHADOW_CHECK=1" in match.args
+
+
+def test_list_compile_dbs_project_confinement_and_wider_workspace_hints(tmp_path: Path) -> None:
+    ancestor_db = tmp_path / "compile_commands.json"
+    ancestor_db.write_text("[]", encoding="utf-8")
+
+    repo, src, store = _make_repo(tmp_path, name="my-debug-project")
+    (repo / ".git").mkdir()
+    root_db = repo / "compile_commands.json"
+    root_db.write_text("[]", encoding="utf-8")
+    rel_db = repo / "build-release" / "compile_commands.json"
+    rel_db.parent.mkdir()
+    rel_db.write_text("[]", encoding="utf-8")
+
+    # Without workspace_root, ancestor DBs outside inferred project root are excluded
+    # and every returned DB passes validate_explicit_compile_db_path().
+    confined = list_compile_dbs(src, trust_store=store, workspace_root=None)
+    assert {d.rel_path for d in confined} == {
+        "compile_commands.json",
+        "build-release/compile_commands.json",
+    }
+    for info in confined:
+        assert validate_explicit_compile_db_path(info.path, src) == Path(info.path).resolve()
+
+    # With a wider workspace_root, project folder name "my-debug-project" must not
+    # trigger a false "debug" hint on the project root compile_commands.json.
+    widened = {
+        d.rel_path: d for d in list_compile_dbs(src, trust_store=store, workspace_root=tmp_path)
+    }
+    assert set(widened) == {
+        "my-debug-project/compile_commands.json",
+        "my-debug-project/build-release/compile_commands.json",
+    }
+    assert widened["my-debug-project/compile_commands.json"].build_type_hint == ""
+    assert widened["my-debug-project/build-release/compile_commands.json"].build_type_hint == (
+        "release"
+    )
 
 
 def test_validate_explicit_compile_db_path_security(tmp_path: Path) -> None:
@@ -482,6 +601,12 @@ def test_compile_source_explicit_db_override_and_isolation(tmp_path: Path) -> No
     )
     assert res_empty.ok is True
     assert adapter.seen_project_args[-1] == ()
+    assert any(
+        d.severity == "note"
+        and f"No entry for {src.name}" in d.message
+        and str(db_empty.resolve()) in d.message
+        for d in res_empty.diagnostics
+    )
 
     # Outside DB fails cleanly even when caller sets req.cwd to parent dir.
     outside = tmp_path / "outside"
@@ -517,6 +642,7 @@ def test_compile_source_explicit_db_override_and_isolation(tmp_path: Path) -> No
     )
     assert res_no_src.ok is False
     assert res_no_src.error_kind == "internal_error"
+    assert any("saved source_path" in d.message for d in res_no_src.diagnostics)
 
 
 def test_schema_compile_db_path_backwards_compat_and_validation() -> None:
@@ -586,6 +712,7 @@ def test_rpc_list_compile_dbs_and_compile_override(
             "trusted": True,
             "has_entry_for_file": True,
             "build_type_hint": "debug",
+            "error": "",
         }
     ]
 
@@ -619,6 +746,22 @@ def test_rpc_list_compile_dbs_and_compile_override(
     ok_compile = json.loads(out.getvalue().decode("utf-8"))
     assert ok_compile["result"]["ok"] is True
     assert adapter.seen_project_args[-1] == ("-DRPC_DBG=1",)
+
+
+def test_rpc_list_compile_dbs_handles_runtime_error_symlink_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo, src, store = _make_repo(tmp_path)
+    reg = CompilerRegistry(load_defaults=False)
+    server = RpcServer(registry=reg, trust_store=store)
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("Symlink loop detected")
+
+    monkeypatch.setattr(compile_db, "list_compile_dbs", _boom)
+    resp = _rpc_serve_one(server, "list_compile_dbs", {"source_path": str(src)})
+    assert resp["error"]["code"] == ERR_INVALID_PARAMS
+    assert "Invalid list_compile_dbs request" in resp["error"]["message"]
 
 
 def test_mcp_rejects_compile_db_path_and_does_not_advertise_it(tmp_path: Path) -> None:
