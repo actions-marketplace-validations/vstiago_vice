@@ -640,7 +640,12 @@ def _match_function_start(
         return None
     if cur_func is not None and cur_func.flavor in ("llvm", "mlir", "ptx", "python", "javap"):
         return None
-    if _FUNC_LABEL_RE.match(text):
+    is_demangled_ns = (
+        "::" in stripped
+        and text[0] not in " \t.#;$@!/"
+        and _strip_inline_comment(text).rstrip().endswith(":")
+    )
+    if _FUNC_LABEL_RE.match(text) or is_demangled_ns:
         if "; @line " in stripped:
             m_py_lbl = _PY_LABEL_HDR_RE.match(stripped)
             if m_py_lbl is not None:
@@ -662,7 +667,10 @@ def _match_function_start(
             )
         ):
             return None
-        name = _normalize_label_name(stripped.split(":", 1)[0])
+        raw_head = (
+            _strip_inline_comment(text).rstrip() if is_demangled_ns else stripped.split(":", 1)[0]
+        )
+        name = _normalize_label_name(raw_head)
         if not name or name in _SECTION_PSEUDO_LABELS:
             return None
         return name, _infer_label_flavor(compiler_hint, name), None
