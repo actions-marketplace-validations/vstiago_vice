@@ -836,7 +836,11 @@ class RpcServer:
         self, out: BinaryIO, req_id: int | str | None, params: Mapping[str, Any]
     ) -> bool:
         from vice_core.parsers.llvm_mca import McaInstructionMetric, parse_llvm_mca_metrics
-        from vice_core.source_cost import aggregate_asm_lines, compute_source_cost
+        from vice_core.source_cost import (
+            MAX_ELIDED_SOURCE_BYTES,
+            aggregate_asm_lines,
+            compute_source_cost,
+        )
 
         file_id_raw = params.get("file_id")
         file_id: int | None = None
@@ -850,6 +854,43 @@ class RpcServer:
                 )
                 return True
             file_id = file_id_raw
+
+        source_text_raw = params.get("source_text")
+        source_text: str | None = None
+        if source_text_raw is not None:
+            if not isinstance(source_text_raw, str):
+                self._send_error(
+                    out,
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "source_cost 'source_text' must be a string",
+                )
+                return True
+            if (
+                len(source_text_raw) > MAX_ELIDED_SOURCE_BYTES
+                or len(source_text_raw.encode("utf-8")) > MAX_ELIDED_SOURCE_BYTES
+            ):
+                self._send_error(
+                    out,
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    f"source_cost 'source_text' exceeds {MAX_ELIDED_SOURCE_BYTES} bytes",
+                )
+                return True
+            source_text = source_text_raw
+
+        language_raw = params.get("language")
+        language: str | None = None
+        if language_raw is not None:
+            if not isinstance(language_raw, str):
+                self._send_error(
+                    out,
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "source_cost 'language' must be a string",
+                )
+                return True
+            language = language_raw
 
         mca_metrics: tuple[McaInstructionMetric, ...] = ()
         mca_raw = params.get("mca_raw_text")
@@ -867,7 +908,13 @@ class RpcServer:
             self._get_cached_pane_result(pane_id) if isinstance(pane_id, str) and pane_id else None
         )
         if cached is not None:
-            report = compute_source_cost(cached, mca_metrics=mca_metrics, file_id=file_id)
+            report = compute_source_cost(
+                cached,
+                mca_metrics=mca_metrics,
+                file_id=file_id,
+                source_text=source_text,
+                language=language,
+            )
             self._send_result(out, req_id, report.to_dict())
             return True
 
@@ -896,7 +943,12 @@ class RpcServer:
             return True
         files = tuple(raw_files)
         report = aggregate_asm_lines(
-            parsed_lines, files=files, mca_metrics=mca_metrics, file_id=file_id
+            parsed_lines,
+            files=files,
+            mca_metrics=mca_metrics,
+            file_id=file_id,
+            source_text=source_text,
+            language=language,
         )
         self._send_result(out, req_id, report.to_dict())
         return True
