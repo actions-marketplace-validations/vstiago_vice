@@ -1,0 +1,1175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vice — VS Code &amp; Emacs Documentation</title>
+  <meta name="description" content="Complete searchable documentation for the vice VS Code extension (Marketplace &amp; Open VSX) and Emacs client (vice.el) — installation, commands, settings, security model, and troubleshooting.">
+  <meta name="theme-color" content="#13141c">
+  <link rel="canonical" href="https://vstiago.github.io/vice/editors.html">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+
+  <!-- Open Graph -->
+  <meta property="og:site_name" content="vice">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://vstiago.github.io/vice/editors.html">
+  <meta property="og:title" content="vice — VS Code &amp; Emacs Documentation">
+  <meta property="og:description" content="Install and configure vice in VS Code, VSCodium (Open VSX), and Emacs 27.1+ with local NDJSON JSON-RPC 2.0, 16-color sync, offline opcode hover, heatmaps, remarks, and Workspace Trust.">
+  <meta property="og:image" content="https://vstiago.github.io/vice/assets/og-card.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="vice — Local Compiler Explorer in Your Editor (Vim, Neovim, VS Code, Emacs)">
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="vice — VS Code &amp; Emacs Documentation">
+  <meta name="twitter:description" content="Searchable reference for the vice VS Code (Marketplace &amp; Open VSX) and Emacs clients: commands, settings, Workspace Trust, and troubleshooting.">
+  <meta name="twitter:image" content="https://vstiago.github.io/vice/assets/og-card.png">
+  <meta name="twitter:image:alt" content="vice — Local Compiler Explorer in Your Editor (Vim, Neovim, VS Code, Emacs)">
+
+  <style>
+    :root {
+      --bg: #13141c;
+      --bg-elev: #1a1b26;
+      --bg-card: #1f2335;
+      --bg-code: #16161e;
+      --border: #292e42;
+      --border-hi: #3b4261;
+      --fg: #c0caf5;
+      --fg-bright: #e6ecff;
+      --fg-muted: #8b95bf;
+      --blue: #7aa2f7;
+      --cyan: #7dcfff;
+      --purple: #bb9af7;
+      --green: #9ece6a;
+      --amber: #e0af68;
+      --red: #f7768e;
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, "JetBrains Mono", "Cascadia Code", "Fira Code", Menlo, Consolas, monospace;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(900px 500px at 15% -10%, rgba(122, 162, 247, 0.12), transparent 60%),
+        radial-gradient(800px 450px at 85% 0%, rgba(187, 154, 247, 0.10), transparent 60%),
+        var(--bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: rgba(122, 162, 247, 0.1);
+      color: var(--cyan);
+      padding: 0.15em 0.4em;
+      border-radius: 5px;
+    }
+
+    /* Top Nav */
+    header.nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(19, 20, 28, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--fg-bright);
+    }
+    .brand:hover { text-decoration: none; }
+    .brand-badge {
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--cyan);
+      background: rgba(125, 207, 255, 0.12);
+      border: 1px solid rgba(125, 207, 255, 0.3);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.92rem;
+    }
+    .nav-links a { color: var(--fg-muted); }
+    .nav-links a:hover { color: var(--fg-bright); text-decoration: none; }
+
+    /* Layout */
+    .docs-shell {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 32px 24px 72px;
+      display: grid;
+      grid-template-columns: 250px minmax(0, 1fr);
+      gap: 36px;
+      align-items: start;
+    }
+
+    /* Sidebar */
+    aside.sidebar {
+      position: sticky;
+      top: 84px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+    .search-box {
+      position: relative;
+      margin-bottom: 16px;
+    }
+    .search-box input {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      color: var(--fg-bright);
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      outline: none;
+    }
+    .search-box input:focus {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 2px rgba(122, 162, 247, 0.2);
+    }
+    .search-status {
+      font-size: 0.76rem;
+      color: var(--fg-muted);
+      margin-top: 6px;
+      min-height: 1.1em;
+    }
+    .toc-title {
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--fg-muted);
+      margin: 0 0 10px;
+      font-weight: 700;
+    }
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .toc-list a {
+      display: block;
+      padding: 5px 10px;
+      border-radius: 6px;
+      color: var(--fg);
+      font-size: 0.88rem;
+    }
+    .toc-list a.toc-sub {
+      padding-left: 22px;
+      font-size: 0.82rem;
+      color: var(--fg-muted);
+    }
+    .toc-list a:hover {
+      background: var(--bg-card);
+      color: var(--fg-bright);
+      text-decoration: none;
+    }
+    .sidebar-meta {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: var(--fg-muted);
+    }
+
+    /* Main Content */
+    .doc-hero {
+      margin-bottom: 32px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .doc-hero h1 {
+      margin: 0 0 8px;
+      font-size: clamp(1.7rem, 3vw, 2.2rem);
+      color: var(--fg-bright);
+    }
+    .doc-hero p {
+      margin: 0 0 16px;
+      color: var(--fg-muted);
+      font-size: 1rem;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.88rem;
+      border: 1px solid transparent;
+      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--blue);
+      color: #13141c;
+    }
+    .btn-primary:hover { background: #8fb2ff; }
+    .btn-secondary {
+      background: var(--bg-card);
+      color: var(--fg-bright);
+      border-color: var(--border-hi);
+    }
+    .btn-secondary:hover { border-color: var(--blue); }
+
+    .doc-section {
+      margin-bottom: 48px;
+      scroll-margin-top: 84px;
+    }
+    .doc-subsection {
+      margin-top: 28px;
+      scroll-margin-top: 84px;
+    }
+    .doc-subsection h3 {
+      margin: 0 0 10px;
+      font-size: 1.12rem;
+      color: var(--fg-bright);
+    }
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 10px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .section-head h2 {
+      margin: 0;
+      font-size: 1.4rem;
+      color: var(--fg-bright);
+    }
+
+    .vimdoc-tag {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--purple);
+      white-space: nowrap;
+    }
+
+    .doc-entry {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      margin-bottom: 12px;
+      scroll-margin-top: 84px;
+      transition: border-color 0.15s ease;
+    }
+    .doc-entry:hover { border-color: var(--border-hi); }
+    .doc-entry.hidden { display: none; }
+    .entry-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    .entry-sig {
+      font-size: 0.94rem;
+      font-weight: 700;
+      color: var(--green);
+      background: rgba(158, 206, 106, 0.1);
+      padding: 3px 8px;
+    }
+    .opt-entry .entry-sig {
+      color: var(--cyan);
+      background: rgba(125, 207, 255, 0.1);
+    }
+    .opt-meta {
+      font-size: 0.8rem;
+      color: var(--fg-muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .scope-badge {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--amber);
+      background: rgba(224, 175, 104, 0.12);
+      border: 1px solid rgba(224, 175, 104, 0.3);
+      padding: 1px 7px;
+      border-radius: 999px;
+    }
+    .entry-body p { margin: 0 0 8px; font-size: 0.94rem; }
+    .entry-body p:last-child { margin-bottom: 0; }
+
+    .callout {
+      background: var(--bg-elev);
+      border: 1px solid var(--border-hi);
+      border-left: 3px solid var(--amber);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin: 16px 0;
+      font-size: 0.92rem;
+    }
+    .callout strong { color: var(--fg-bright); }
+
+    .code-wrap {
+      position: relative;
+      margin: 12px 0;
+    }
+    pre.vimdoc-code {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.85rem;
+      line-height: 1.55;
+      color: var(--fg-bright);
+    }
+    pre.vimdoc-code code {
+      background: none;
+      color: inherit;
+      padding: 0;
+      font-size: inherit;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      cursor: pointer;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--fg-muted);
+      background: var(--bg-card);
+      border: 1px solid var(--border-hi);
+      border-radius: 6px;
+      padding: 3px 9px;
+    }
+    .copy-btn:hover { color: var(--fg-bright); border-color: var(--blue); }
+
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin: 14px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--fg-muted);
+      background: var(--bg-code);
+    }
+    tr:last-child td { border-bottom: none; }
+    td.yes { color: var(--green); font-weight: 600; }
+    td.no { color: var(--fg-muted); }
+
+    .pill-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 12px 0;
+    }
+    .pill {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--fg);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      padding: 3px 9px;
+      border-radius: 6px;
+    }
+
+    figure.shot {
+      margin: 16px 0;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-hi);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    figure.shot img {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: #1a1b26;
+    }
+    figure.shot figcaption {
+      padding: 10px 16px;
+      font-size: 0.86rem;
+      color: var(--fg-muted);
+      border-top: 1px solid var(--border);
+    }
+
+    ul.vimdoc-list {
+      margin: 8px 0 12px;
+      padding-left: 1.4rem;
+    }
+    ul.vimdoc-list li {
+      margin-bottom: 6px;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 24px;
+      text-align: center;
+      color: var(--fg-muted);
+      font-size: 0.88rem;
+    }
+
+    @media (max-width: 860px) {
+      .docs-shell {
+        grid-template-columns: 1fr;
+      }
+      aside.sidebar {
+        position: static;
+      }
+      .nav-links {
+        gap: 12px;
+        font-size: 0.84rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="index.html">
+        <span>vice</span>
+        <span class="brand-badge">VS Code &amp; Emacs</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="index.html">Home</a>
+        <a href="docs.html">Vim Docs</a>
+        <a href="#vscode">VS Code</a>
+        <a href="#emacs">Emacs</a>
+        <a href="#troubleshooting">Troubleshooting</a>
+        <a href="https://github.com/vstiago/vice">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="sidebar" aria-label="Editor Documentation Navigation">
+      <div class="search-box">
+        <input id="doc-search" type="search" placeholder="Filter commands &amp; settings (/)" aria-label="Filter commands and settings">
+        <div id="search-status" class="search-status"></div>
+      </div>
+      <p class="toc-title">Contents</p>
+      <ul class="toc-list">
+        <li><a href="#overview">1. Overview &amp; Matrix</a></li>
+        <li><a href="#vscode">2. VS Code &amp; VSCodium</a></li>
+        <li><a class="toc-sub" href="#vscode-install">Install &amp; Prerequisites</a></li>
+        <li><a class="toc-sub" href="#vscode-quickstart">Quick Start &amp; Previews</a></li>
+        <li><a class="toc-sub" href="#vscode-languages">Supported Languages</a></li>
+        <li><a class="toc-sub" href="#vscode-commands">Commands (8)</a></li>
+        <li><a class="toc-sub" href="#vscode-settings">Settings (9)</a></li>
+        <li><a class="toc-sub" href="#vscode-security">Security &amp; Trust</a></li>
+        <li><a href="#emacs">3. Emacs (27.1+)</a></li>
+        <li><a class="toc-sub" href="#emacs-install">Install &amp; Prerequisites</a></li>
+        <li><a class="toc-sub" href="#emacs-commands">Commands (7)</a></li>
+        <li><a class="toc-sub" href="#emacs-options">Customization (7)</a></li>
+        <li><a class="toc-sub" href="#emacs-safety">Safety &amp; Backoff</a></li>
+        <li><a href="#troubleshooting">4. Troubleshooting</a></li>
+      </ul>
+      <div class="sidebar-meta">
+        Using Vim or Neovim? Browse <a href="docs.html">Vim / Neovim Docs</a> (<code>:help vice</code>).
+        Press <code>/</code> to filter entries.
+      </div>
+    </aside>
+
+    <main>
+      <div class="doc-hero">
+        <h1>VS Code &amp; Emacs Clients</h1>
+        <p>Zero-runtime-dependency editor clients powered by the shared local <code>vice-core</code> engine over binary UTF-8 NDJSON JSON-RPC 2.0 (<code>vice serve</code>) — no LSP overhead, no remote uploads.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a>
+          <a class="btn btn-secondary" href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX Registry</a>
+          <a class="btn btn-secondary" href="https://github.com/vstiago/vice/releases">GitHub Releases (.vsix)</a>
+          <a class="btn btn-secondary" href="#emacs">Emacs Setup</a>
+        </div>
+      </div>
+
+      <section class="doc-section" id="overview">
+        <div class="section-head">
+          <h2>1. Overview &amp; Client Comparison</h2>
+          <a class="vimdoc-tag" href="#overview">#overview</a>
+        </div>
+        <p>Every editor client speaks the exact same Schema v1 NDJSON JSON-RPC 2.0 protocol over stdio to <code>vice serve</code> (Python 3.11+, stdlib-only). You keep your local compilers, flags, <code>compile_commands.json</code>, and offline 326-opcode reference — nothing leaves your machine.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>Vim / Neovim</th>
+                <th>VS Code / Open VSX</th>
+                <th>Emacs (27.1+)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Async live compile (<code>vice serve</code>)</td>
+                <td class="yes">Yes</td>
+                <td class="yes">Yes</td>
+                <td class="yes">Yes</td>
+              </tr>
+              <tr>
+                <td>16-color bidirectional line sync</td>
+                <td class="yes">Yes</td>
+                <td class="yes">Yes</td>
+                <td class="yes">Yes (dark &amp; light)</td>
+              </tr>
+              <tr>
+                <td>Side-by-side compare &amp; semantic diff</td>
+                <td class="yes">Yes</td>
+                <td class="yes">Yes</td>
+                <td class="no">Planned</td>
+              </tr>
+              <tr>
+                <td>Offline opcode hover / explain (326 opcodes)</td>
+                <td class="yes">Yes (<code>K</code>)</td>
+                <td class="yes">Yes (hover)</td>
+                <td class="yes">Yes (<code>vice-explain-opcode</code>)</td>
+              </tr>
+              <tr>
+                <td>Register family &amp; LLVM SSA highlighting</td>
+                <td class="yes">Yes</td>
+                <td class="yes">Yes</td>
+                <td class="no">—</td>
+              </tr>
+              <tr>
+                <td>Instruction counts (CodeLens / virtual text)</td>
+                <td class="yes">Yes</td>
+                <td class="yes">Yes (CodeLens)</td>
+                <td class="no">—</td>
+              </tr>
+              <tr>
+                <td>Source cost heatmap</td>
+                <td class="yes">Yes (<code>:ViceSourceHeat</code>)</td>
+                <td class="yes">Yes</td>
+                <td class="no">—</td>
+              </tr>
+              <tr>
+                <td>Optimization remarks (Clang/GCC/rustc)</td>
+                <td class="yes">Yes (<code>:ViceRemarks</code>)</td>
+                <td class="yes">Yes</td>
+                <td class="no">—</td>
+              </tr>
+              <tr>
+                <td>CFG arrows, MCA heatmap, passes, binary, size, profile</td>
+                <td class="yes">Yes</td>
+                <td class="no">CLI / Vim</td>
+                <td class="no">CLI / Vim</td>
+              </tr>
+              <tr>
+                <td>Untrusted workspace &amp; config boundary</td>
+                <td class="yes"><code>:ViceTrust</code></td>
+                <td class="yes"><code>Vice: Trust Project Config</code> + <code>application</code> scope</td>
+                <td class="yes"><code>:risky t</code> on <code>vice-command</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="vscode">
+        <div class="section-head">
+          <h2>2. VS Code &amp; VSCodium Extension</h2>
+          <a class="vimdoc-tag" href="#vscode">vstiago.vice-vscode</a>
+        </div>
+        <p>The official <code>vstiago.vice-vscode</code> extension (VS Code <code>^1.85.0</code>, zero runtime npm dependencies) renders read-only <code>vice://</code> panes side-by-side with your source file, syncing colors, diagnostics, CodeLens counts, heatmaps, remarks, and offline opcode hover tooltips in real time.</p>
+
+        <div class="doc-subsection" id="vscode-install">
+          <h3>Prerequisites &amp; Installation</h3>
+          <p>First install the stdlib-only <code>vice-core</code> engine (Python 3.11+):</p>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">Copy</button>
+            <pre class="vimdoc-code"><code>pip install vice-core
+# Or from source:
+# pipx install git+https://github.com/vstiago/vice</code></pre>
+          </div>
+          <p>Then install the extension from your preferred registry or a release <code>.vsix</code>:</p>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">Copy</button>
+            <pre class="vimdoc-code"><code># VS Code Marketplace
+code --install-extension vstiago.vice-vscode
+
+# Open VSX (VSCodium, Cursor, Windsurf, Theia, etc.)
+codium --install-extension vstiago.vice-vscode
+
+# Or offline from GitHub Releases
+code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
+          </div>
+          <p>Direct links: <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a> &middot; <a href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX Registry</a> &middot; <a href="https://github.com/vstiago/vice/releases">GitHub Releases</a> &middot; <a href="https://github.com/vstiago/vice/blob/main/editors/vscode/README.md">editors/vscode/README.md</a>.</p>
+
+          <div class="callout">
+            <strong>Python &amp; Remote SSH / WSL discovery:</strong> When <code>vice.pythonPath</code> is left empty, the extension tries <code>vice</code> on <code>PATH</code> first, then platform-ordered Python interpreters (<code>python</code> first on Windows, <code>python3</code> first on POSIX). Because <code>vice.pythonPath</code> has <code>"scope": "application"</code>, untrusted workspaces cannot redirect the worker executable via <code>.vscode/settings.json</code>. On Remote SSH or WSL, put <code>vice</code> or <code>python3</code> on the remote <code>PATH</code> (recommended) or set <code>vice.pythonPath</code> in User/Application settings.
+          </div>
+        </div>
+
+        <div class="doc-subsection" id="vscode-quickstart">
+          <h3>Quick Start &amp; Previews</h3>
+          <ol>
+            <li>Open any supported source file (<code>.c</code>, <code>.cpp</code>, <code>.rs</code>, <code>.go</code>, <code>.zig</code>, <code>.py</code>, <code>.java</code>, <code>.js</code>, <code>.lua</code>, <code>.sql</code>, <code>.cu</code>, <code>.mlir</code>, etc.).</li>
+            <li>Open the Command Palette (<code>Ctrl+Shift+P</code> / <code>Cmd+Shift+P</code>) and run <strong><code>Vice: Open Compiler Output</code></strong>.</li>
+            <li>A read-only <code>vice://</code> pane opens beside your source and recompiles automatically as you type (400 ms default debounce):
+              <ul class="vimdoc-list">
+                <li>Move the cursor in either pane to highlight matching source and assembly lines.</li>
+                <li>Hover any opcode (e.g. <code>imul</code>, <code>lea</code>, <code>vaddps</code>) for offline ISA docs (326 opcodes across 9 ISAs).</li>
+                <li>Click any register or SSA value (e.g. <code>eax</code>, <code>r8d</code>, <code>%0</code>) to highlight all occurrences.</li>
+                <li>Run <strong><code>Vice: Set Compiler Flags</code></strong> or <strong><code>Vice: Compare Two Compilers / Flags</code></strong> (e.g. <code>-O0 vs -O3</code> or <code>clang -O2 vs gcc -O2</code>).</li>
+                <li>Toggle inline overlays with <strong><code>Vice: Toggle Instruction Count CodeLens</code></strong>, <strong><code>Vice: Toggle Source Cost Heatmap</code></strong>, and <strong><code>Vice: Toggle Remarks</code></strong>.</li>
+              </ul>
+            </li>
+          </ol>
+
+          <figure class="shot">
+            <img src="assets/vscode-live-sync.png" alt="vice live side-by-side disassembly, 16-color sync, source cost heatmap, optimization remarks, and offline opcode hover in VS Code" width="1280" height="610" loading="lazy">
+            <figcaption>Live <code>vice://</code> pane in VS Code with 16-color bidirectional sync, source cost heatmap, optimization remarks, CodeLens counts, and offline opcode hover.</figcaption>
+          </figure>
+
+          <figure class="shot">
+            <img src="assets/vscode-compare.png" alt="vice side-by-side compiler flag comparison with semantic diff markers in VS Code" width="1280" height="490" loading="lazy">
+            <figcaption>Side-by-side comparison (<code>Vice: Compare Two Compilers / Flags</code>) with server-cached, label-normalized semantic diff markers (<code>+</code>, <code>-</code>, <code>~</code>).</figcaption>
+          </figure>
+        </div>
+
+        <div class="doc-subsection" id="vscode-languages">
+          <h3>Supported Languages</h3>
+          <p>Mapped automatically via VS Code <code>languageId</code> and file extension (<code>editors/vscode/src/protocol.ts</code>):</p>
+          <div class="pill-list">
+            <span class="pill">C</span>
+            <span class="pill">C++</span>
+            <span class="pill">Objective-C / C++</span>
+            <span class="pill">CUDA (.cu/.cuh)</span>
+            <span class="pill">HIP (.hip)</span>
+            <span class="pill">GLSL</span>
+            <span class="pill">HLSL</span>
+            <span class="pill">OpenCL (.cl)</span>
+            <span class="pill">MLIR (.mlir)</span>
+            <span class="pill">Rust</span>
+            <span class="pill">Go</span>
+            <span class="pill">Zig</span>
+            <span class="pill">Swift</span>
+            <span class="pill">OCaml</span>
+            <span class="pill">Haskell (.hs/.lhs)</span>
+            <span class="pill">Nim</span>
+            <span class="pill">Odin</span>
+            <span class="pill">Python</span>
+            <span class="pill">Java</span>
+            <span class="pill">JavaScript</span>
+            <span class="pill">Lua</span>
+            <span class="pill">SQL</span>
+          </div>
+          <p>Auxiliary views such as <code>llvm-ir</code>, <code>llvm-mca</code>, <code>cuda-sass</code>, <code>wasm</code>, <code>objdump</code>, <code>preprocess</code>, <code>python-ast</code>, and <code>haskell-core</code> can be selected explicitly via <code>vice.defaultCompiler</code> or <code>Vice: Compare Two Compilers / Flags</code>.</p>
+        </div>
+
+        <div class="doc-subsection" id="vscode-commands">
+          <h3>VS Code Commands</h3>
+
+          <article class="doc-entry cmd-entry" id="cmd-vice-open" data-search="vice.open vice: open compiler output side pane live compile">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Open Compiler Output</code>
+              <a class="vimdoc-tag" href="#cmd-vice-open">vice.open</a>
+            </div>
+            <div class="entry-body">
+              <p>Opens a read-only <code>vice://</code> side pane for the active editor using <code>vice.defaultCompiler</code>, recompiling asynchronously on edits with debounce, 16-color sync highlights, diagnostics, and opcode hover.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-vice-compare" data-search="vice.compare vice: compare two compilers flags diff semantic">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Compare Two Compilers / Flags</code>
+              <a class="vimdoc-tag" href="#cmd-vice-compare">vice.compare</a>
+            </div>
+            <div class="entry-body">
+              <p>Prompts for <code>&lt;left&gt; vs &lt;right&gt;</code> (for example <code>-O0 vs -O2</code> or <code>clang -O2 vs gcc -O2</code>), opens two synchronized mirrors in adjacent columns, and overlays server-cached label-normalized <code>+</code>/<code>-</code>/<code>~</code> semantic diff markers.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-vice-set-flags" data-search="vice.setflags vice: set compiler flags recompile">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Set Compiler Flags</code>
+              <a class="vimdoc-tag" href="#cmd-vice-set-flags">vice.setFlags</a>
+            </div>
+            <div class="entry-body">
+              <p>Updates space-separated compiler flags (e.g. <code>-O3 -march=native</code>) for the focused <code>vice://</code> pane or all panes attached to the active source file and triggers an immediate recompile.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-vice-trust-config" data-search="vice.trustconfig vice: trust project config .vice.toml compile_commands.json sha-256 security">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Trust Project Config (.vice.toml / compile_commands.json)</code>
+              <a class="vimdoc-tag" href="#cmd-vice-trust-config">vice.trustConfig</a>
+            </div>
+            <div class="entry-body">
+              <p>Opens a file picker to approve a repository <code>.vice.toml</code> or <code>compile_commands.json</code> via the TOCTOU-free SHA-256 <code>WorkspaceTrustStore</code> (<code>trust</code> RPC). Any later edit to the file automatically revokes trust until re-approved.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-metrics" data-search="vice.togglemetrics vice: toggle instruction count codelens insns">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Toggle Instruction Count CodeLens</code>
+              <a class="vimdoc-tag" href="#cmd-vice-toggle-metrics">vice.toggleMetrics</a>
+            </div>
+            <div class="entry-body">
+              <p>Toggles <code>[N insns]</code> CodeLens badges above mapped primary source lines for the active compilation.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-source-heat" data-search="vice.togglesourceheat vice: toggle source cost heatmap source_cost">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Toggle Source Cost Heatmap</code>
+              <a class="vimdoc-tag" href="#cmd-vice-toggle-source-heat">vice.toggleSourceHeat</a>
+            </div>
+            <div class="entry-body">
+              <p>Fetches per-source-line cost data via the <code>source_cost</code> RPC and toggles gutter/overview-ruler heat plus <code>[N insns &middot; Bc &middot; Kc]</code> after-line badges on the source buffer.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-remarks" data-search="vice.toggleremarks vice: toggle remarks optimization missed passed analysis all off">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Toggle Remarks</code>
+              <a class="vimdoc-tag" href="#cmd-vice-toggle-remarks">vice.toggleRemarks</a>
+            </div>
+            <div class="entry-body">
+              <p>Toggles structured compiler optimization remarks (Clang optimization records, GCC <code>-fopt-info</code>, rustc <code>-C remark</code>) between <code>off</code> and <code>vice.remarksDefault</code>, rendering italic after-line annotations (missed &gt; passed &gt; analysis, <code>(+N)</code> for extras) with the full list on hover.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-vice-close" data-search="vice.close vice: close compiler output cleanup">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Close Compiler Output</code>
+              <a class="vimdoc-tag" href="#cmd-vice-close">vice.close</a>
+            </div>
+            <div class="entry-body">
+              <p>Cancels pending debounced compiles, clears sync highlights/decorations/diagnostics, resets the status bar, and closes open <code>vice://</code> output tabs.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="doc-subsection" id="vscode-settings">
+          <h3>VS Code Settings</h3>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-pythonpath" data-search="vice.pythonpath python interpreter path application scope">
+            <div class="entry-head">
+              <code class="entry-sig">vice.pythonPath</code>
+              <span class="opt-meta"><span class="scope-badge">scope: application</span><span>type: <code>string</code></span><span>default: <code>""</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Path to a Python 3.11+ interpreter with <code>vice-core</code> installed. Leave empty to auto-detect <code>vice</code> on <code>PATH</code>, then <code>python</code> (Windows) or <code>python3</code> (POSIX). Ignored in workspace settings and untrusted workspaces.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-defaultcompiler" data-search="vice.defaultcompiler default compiler adapter auto clang gcc rustc">
+            <div class="entry-head">
+              <code class="entry-sig">vice.defaultCompiler</code>
+              <span class="opt-meta"><span>type: <code>string</code></span><span>default: <code>"auto"</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Default compiler adapter ID (<code>auto</code>, <code>clang</code>, <code>gcc</code>, <code>llvm-ir</code>, <code>rustc</code>, <code>go</code>, <code>zig</code>, <code>cuda-ptx</code>, <code>mlir</code>, <code>python-dis</code>, <code>java</code>, <code>wasm</code>, etc.).</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-syntax" data-search="vice.syntax intel att assembly dialect x86">
+            <div class="entry-head">
+              <code class="entry-sig">vice.syntax</code>
+              <span class="opt-meta"><span>type: <code>"intel" | "att"</code></span><span>default: <code>"intel"</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Assembly syntax dialect requested for x86/x86-64 targets (automatically gated to x86/x86-64 by <code>vice-core</code>).</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-demangle" data-search="vice.demangle demangle symbols c++ rust itanium msvc">
+            <div class="entry-head">
+              <code class="entry-sig">vice.demangle</code>
+              <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>true</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Demangle C++, Rust, Itanium, and MSVC symbols in assembly output.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-debouncems" data-search="vice.debouncems debounce delay ms recompile">
+            <div class="entry-head">
+              <code class="entry-sig">vice.debounceMs</code>
+              <span class="opt-meta"><span>type: <code>number</code> (min <code>50</code>)</span><span>default: <code>400</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Debounce delay in milliseconds before recompiling after edits in the active source buffer.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-showmetrics" data-search="vice.showmetrics codelens instruction counts">
+            <div class="entry-head">
+              <code class="entry-sig">vice.showMetrics</code>
+              <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>false</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Show <code>[N insns]</code> CodeLens instruction counts above mapped source lines on activation.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-showsourceheat" data-search="vice.showsourceheat source cost heatmap">
+            <div class="entry-head">
+              <code class="entry-sig">vice.showSourceHeat</code>
+              <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>false</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Enable per-source-line cost heatmaps (gutter/overview-ruler heat and <code>[N insns &middot; Bc &middot; Kc]</code> badges) on activation.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-remarks" data-search="vice.remarks optimization remarks off missed passed analysis all">
+            <div class="entry-head">
+              <code class="entry-sig">vice.remarks</code>
+              <span class="opt-meta"><span>type: <code>"off" | "missed" | "passed" | "analysis" | "all"</code></span><span>default: <code>"off"</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Optimization remarks mode collected on activation (Clang optimization records, GCC <code>-fopt-info</code>, rustc <code>-C remark</code>), shown as after-line decorations.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-vscode-remarksdefault" data-search="vice.remarksdefault toggle remarks default mode missed passed analysis all">
+            <div class="entry-head">
+              <code class="entry-sig">vice.remarksDefault</code>
+              <span class="opt-meta"><span>type: <code>"missed" | "passed" | "analysis" | "all"</code></span><span>default: <code>"missed"</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Remarks mode enabled when running <code>Vice: Toggle Remarks</code> from <code>off</code>.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="doc-subsection" id="vscode-security">
+          <h3>Security &amp; Workspace Trust</h3>
+          <ul class="vimdoc-list">
+            <li><strong>Restricted workspaces</strong>: <code>capabilities.untrustedWorkspaces</code> declares <code>"supported": "limited"</code> with <code>"restrictedConfigurations": ["vice.pythonPath"]</code>, preventing cloned repos from hijacking the Python worker executable.</li>
+            <li><strong>Explicit config trust</strong>: Project <code>.vice.toml</code> flags, <code>compile_commands.json</code>, and <code>@file.rsp</code> response files are ignored until explicitly approved via <code>Vice: Trust Project Config</code> (stored by canonical path + SHA-256).</li>
+            <li><strong>No shell injection &amp; no uploads</strong>: The client spawns <code>vice serve</code> directly over stdio without a shell and never sends code over the network.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="emacs">
+        <div class="section-head">
+          <h2>3. Emacs Client (<code>vice.el</code>)</h2>
+          <a class="vimdoc-tag" href="#emacs">Emacs 27.1+</a>
+        </div>
+        <p><code>editors/emacs/vice.el</code> is a thin, zero-external-dependency Emacs 27.1+ client that speaks async UTF-8 NDJSON JSON-RPC 2.0 to <code>vice serve</code> via <code>make-process</code> — no MELPA packages required.</p>
+
+        <figure class="shot">
+          <img src="assets/demo-emacs.gif" alt="Emacs vice-mode live assembly mirror over vice serve JSON-RPC" width="960" height="540" loading="lazy">
+          <figcaption><code>M-x vice-open</code> inside Emacs 27.1+ streaming live assembly with 16-color light/dark bidirectional sync overlays.</figcaption>
+        </figure>
+
+        <div class="doc-subsection" id="emacs-install">
+          <h3>Prerequisites &amp; Installation</h3>
+          <p>Install <code>vice-core</code> (Python 3.11+, zero runtime dependencies):</p>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">Copy</button>
+            <pre class="vimdoc-code"><code>pip install vice-core</code></pre>
+          </div>
+          <p>Add <code>editors/emacs/</code> to your <code>load-path</code> and require <code>vice</code>:</p>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">Copy</button>
+            <pre class="vimdoc-code"><code>(add-to-list 'load-path "/path/to/vice/editors/emacs")
+(require 'vice)
+
+;; Or with use-package:
+;; (use-package vice
+;;   :load-path "/path/to/vice/editors/emacs"
+;;   :custom
+;;   (vice-default-compiler "auto")
+;;   (vice-syntax "intel"))</code></pre>
+          </div>
+          <p>Source &amp; README: <a href="https://github.com/vstiago/vice/blob/main/editors/emacs/README.md">editors/emacs/README.md</a> &middot; <a href="https://github.com/vstiago/vice/blob/main/editors/emacs/vice.el">editors/emacs/vice.el</a>.</p>
+        </div>
+
+        <div class="doc-subsection" id="emacs-commands">
+          <h3>Emacs Commands</h3>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-open" data-search="m-x vice-open emacs open side window compiler completion">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-open</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-open">vice-open</a>
+            </div>
+            <div class="entry-body">
+              <p>Prompts for a compiler ID/alias via <code>completing-read</code> (defaulting to <code>vice-default-compiler</code>), opens a read-only <code>*vice: &lt;buffer&gt;*</code> side window, installs 16-color light/dark-aware sync overlays, and recompiles automatically on idle edits.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-compile" data-search="m-x vice-compile emacs manual recompile">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-compile</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-compile">vice-compile</a>
+            </div>
+            <div class="entry-body">
+              <p>Manually triggers an immediate recompile of the current source buffer into its linked <code>*vice: ...*</code> pane.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-set-flags" data-search="m-x vice-set-flags emacs compiler flags recompile">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-set-flags</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-set-flags">vice-set-flags</a>
+            </div>
+            <div class="entry-body">
+              <p>Prompts for compiler flags (parsed via <code>split-string-and-unquote</code>), stores them buffer-locally, and recompiles immediately when a pane is open.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-explain-opcode" data-search="m-x vice-explain-opcode emacs offline isa documentation opcode">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-explain-opcode</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-explain-opcode">vice-explain-opcode</a>
+            </div>
+            <div class="entry-body">
+              <p>Queries offline ISA documentation (326 opcodes across 9 ISAs) via the <code>explain_opcode</code> RPC, defaulting to the symbol at point.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-refresh-compilers" data-search="m-x vice-refresh-compilers emacs refresh cache list">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-refresh-compilers</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-refresh-compilers">vice-refresh-compilers</a>
+            </div>
+            <div class="entry-body">
+              <p>Refreshes the cached compiler ID and alias list used by <code>M-x vice-open</code> completion.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-close" data-search="m-x vice-close emacs close pane remove overlays">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-close</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-close">vice-close</a>
+            </div>
+            <div class="entry-body">
+              <p>Closes the linked output buffer/window, cancels pending debounce timers, detaches buffer hooks, and clears sync overlays. Works from either the source buffer or the <code>*vice: ...*</code> pane.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-stop" data-search="m-x vice-stop emacs stop worker process reset backoff">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-stop</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-stop">vice-stop</a>
+            </div>
+            <div class="entry-body">
+              <p>Terminates the background <code>vice serve</code> subprocess, fails pending requests cleanly, and resets the crash backoff counter.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="doc-subsection" id="emacs-options">
+          <h3>Emacs Customization (<code>defcustom</code>)</h3>
+
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-command" data-search="vice-command emacs serve executable risky">
+            <div class="entry-head">
+              <code class="entry-sig">vice-command</code>
+              <span class="opt-meta"><span class="scope-badge">:risky t</span><span>default: <code>'("vice" "serve")</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Command and arguments used to launch the <code>vice serve</code> RPC worker. Marked <code>:risky t</code> so untrusted file-local or dir-local variables cannot override the worker executable.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-default-compiler" data-search="vice-default-compiler emacs auto compiler adapter">
+            <div class="entry-head">
+              <code class="entry-sig">vice-default-compiler</code>
+              <span class="opt-meta"><span>type: <code>string</code></span><span>default: <code>"auto"</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Default compiler adapter ID passed to <code>vice serve</code> when invoking <code>M-x vice-open</code>.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-debounce-seconds" data-search="vice-debounce-seconds emacs idle delay recompile">
+            <div class="entry-head">
+              <code class="entry-sig">vice-debounce-seconds</code>
+              <span class="opt-meta"><span>type: <code>number</code></span><span>default: <code>0.4</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Idle delay in seconds before recompiling after a buffer edit.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-syntax" data-search="vice-syntax emacs intel att">
+            <div class="entry-head">
+              <code class="entry-sig">vice-syntax</code>
+              <span class="opt-meta"><span>type: <code>"intel" | "att"</code></span><span>default: <code>"intel"</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Assembly syntax dialect for x86/x86-64 targets (<code>"intel"</code> or <code>"att"</code>).</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-demangle" data-search="vice-demangle emacs demangle symbols boolean">
+            <div class="entry-head">
+              <code class="entry-sig">vice-demangle</code>
+              <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>t</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>When non-nil, requests symbol demangling from <code>vice-core</code>.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-sync-colors" data-search="vice-sync-colors emacs 16-color dark palette">
+            <div class="entry-head">
+              <code class="entry-sig">vice-sync-colors</code>
+              <span class="opt-meta"><span>type: <code>(repeat string)</code></span><span>default: 16-color dark palette</span></span>
+            </div>
+            <div class="entry-body">
+              <p>Sixteen-color dark palette for bidirectional sync lookup helpers. Overlays read theme-aware <code>vice-sync-face-1</code> through <code>vice-sync-face-16</code>.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-sync-light-colors" data-search="vice-sync-light-colors emacs 16-color light palette">
+            <div class="entry-head">
+              <code class="entry-sig">vice-sync-light-colors</code>
+              <span class="opt-meta"><span>type: <code>(repeat string)</code></span><span>default: 16-color light palette</span></span>
+            </div>
+            <div class="entry-body">
+              <p>Sixteen-color light palette for bidirectional sync lookup helpers when using a light frame background.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="doc-subsection" id="emacs-safety">
+          <h3>Safety, Crash Backoff &amp; Tests</h3>
+          <ul class="vimdoc-list">
+            <li><strong>File/dir-local safety</strong>: <code>vice-command</code> is marked <code>:risky t</code> so opening a file in an untrusted repository cannot execute an arbitrary subprocess.</li>
+            <li><strong>Theme adaptation</strong>: Overlay faces (<code>vice-sync-face-1</code>..<code>16</code>) automatically select dark or light backgrounds based on the active Emacs frame.</li>
+            <li><strong>Exponential crash backoff</strong>: After 3 quick consecutive worker exits, restarts back off from 1s up to a 30s cap until the worker responds cleanly or <code>M-x vice-stop</code> resets the counter.</li>
+          </ul>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">Copy</button>
+            <pre class="vimdoc-code"><code>emacs -batch -L editors/emacs -l vice -l vice-test -f ert-run-tests-batch-and-exit</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="troubleshooting">
+        <div class="section-head">
+          <h2>4. Troubleshooting</h2>
+          <a class="vimdoc-tag" href="#troubleshooting">#troubleshooting</a>
+        </div>
+        <ul class="vimdoc-list">
+          <li><strong>Verify <code>vice-core</code> &amp; compilers</strong>: Run <code>vice --version</code> and <code>vice list-compilers</code> in your terminal to confirm Python 3.11+ and expected compilers are on <code>PATH</code>.</li>
+          <li><strong>VS Code worker logs</strong>: Open <strong>Output &rarr; <code>vice</code></strong> (<code>Ctrl+Shift+U</code> / <code>Cmd+Shift+U</code>) to inspect worker startup attempts, stderr messages, and compiler errors.</li>
+          <li><strong>Remote SSH / WSL in VS Code</strong>: Remember <code>vice.pythonPath</code> is <code>"scope": "application"</code>. Install <code>vice-core</code> on the remote host and ensure <code>vice</code> or <code>python3</code> is on the remote <code>PATH</code>, or configure <code>vice.pythonPath</code> in User/Application settings.</li>
+          <li><strong>Emacs worker issues</strong>: Check the <code>*Messages*</code> buffer for <code>vice error:</code> or <code>vice explain error:</code> lines, then run <code>M-x vice-stop</code> to restart the worker and reset crash backoff.</li>
+          <li><strong>Project flags ignored</strong>: Repository <code>.vice.toml</code> and <code>compile_commands.json</code> require explicit approval (<code>Vice: Trust Project Config</code> in VS Code, <code>:ViceTrust</code> in Vim/Neovim, or <code>vice trust &lt;path&gt;</code> on the CLI).</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer>
+    <a href="index.html">vice</a> &middot;
+    <a href="docs.html">Vim / Neovim Docs</a> &middot;
+    <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a> &middot;
+    <a href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX</a> &middot;
+    MIT License &middot;
+    <a href="https://github.com/vstiago/vice">github.com/vstiago/vice</a>
+  </footer>
+
+  <script>
+    (function () {
+      var input = document.getElementById("doc-search");
+      var status = document.getElementById("search-status");
+      var entries = Array.prototype.slice.call(document.querySelectorAll(".doc-entry"));
+      if (input && entries.length) {
+        function applyFilter() {
+          var q = input.value.trim().toLowerCase();
+          var shown = 0;
+          entries.forEach(function (el) {
+            var hay = el.getAttribute("data-search") || "";
+            var match = !q || hay.indexOf(q) !== -1;
+            el.classList.toggle("hidden", !match);
+            if (match) shown += 1;
+          });
+          status.textContent = q ? (shown + " of " + entries.length + " entries") : "";
+        }
+
+        input.addEventListener("input", applyFilter);
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "/" && document.activeElement !== input && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            input.focus();
+          } else if (e.key === "Escape" && document.activeElement === input) {
+            input.value = "";
+            applyFilter();
+            input.blur();
+          }
+        });
+      }
+
+      document.querySelectorAll(".copy-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var code = btn.parentElement.querySelector("code");
+          if (!code || !navigator.clipboard) return;
+          navigator.clipboard.writeText(code.textContent).then(function () {
+            btn.textContent = "Copied!";
+            setTimeout(function () { btn.textContent = "Copy"; }, 1600);
+          });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
