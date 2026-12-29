@@ -75,13 +75,13 @@ def _make_result(
 
 def test_symbols_elf_x86_64_fixture_norm_and_raw() -> None:
     raw = (FIXTURES / "linux_elf_x86_64/math_cpp_dwarf5_O2.s").read_text(encoding="utf-8")
-    parsed = gas.parse_gas_assembly(raw)
+    parsed = gas.parse_gas_assembly(raw, demangle=False)
 
     norm = extract_pane_symbols(parsed.lines, compiler_id="clang").to_dict()
     assert norm["ok"] is True
     assert norm["functions"] == [
         {
-            "name": "vice_demo::square(int)",
+            "name": "_ZN9vice_demo6squareEi",
             "asm_start": 1,
             "asm_end": 4,
             "source_line": 3,
@@ -91,7 +91,7 @@ def test_symbols_elf_x86_64_fixture_norm_and_raw() -> None:
             "labels": {},
         },
         {
-            "name": "vice_demo::compute(int, int)",
+            "name": "_ZN9vice_demo7computeEii",
             "asm_start": 5,
             "asm_end": 14,
             "source_line": 8,
@@ -116,7 +116,7 @@ def test_symbols_elf_x86_64_fixture_norm_and_raw() -> None:
 
 def test_symbols_coff_msvc_quoted_and_masm_cod() -> None:
     coff_raw = (FIXTURES / "windows_msvc_clang/math_cpp_O2.s").read_text(encoding="utf-8")
-    coff_parsed = gas.parse_gas_assembly(coff_raw)
+    coff_parsed = gas.parse_gas_assembly(coff_raw, demangle=False)
     coff_norm = extract_pane_symbols(coff_parsed.lines, compiler_id="clang").to_dict()
     assert [f["name"] for f in coff_norm["functions"]] == [
         "?square@vice_demo@@YAHH@Z",
@@ -135,7 +135,7 @@ def test_symbols_coff_msvc_quoted_and_masm_cod() -> None:
     assert coff_raw_sym["functions"][1]["source_line"] == 8
 
     masm_raw = (FIXTURES / "msvc/math_cpp_O2.cod").read_text(encoding="utf-8")
-    masm_parsed = masm.parse_masm_assembly(masm_raw)
+    masm_parsed = masm.parse_masm_assembly(masm_raw, demangle=False)
     masm_norm = extract_pane_symbols(masm_parsed.lines, compiler_id="msvc").to_dict()
     assert masm_norm["functions"] == [
         {
@@ -182,11 +182,11 @@ def test_symbols_coff_msvc_quoted_and_masm_cod() -> None:
 
 def test_symbols_macho_aarch64_and_arm32() -> None:
     macho_raw = (FIXTURES / "macos_macho/macho_switch_x86_64.s").read_text(encoding="utf-8")
-    macho_parsed = gas.parse_gas_assembly(macho_raw)
+    macho_parsed = gas.parse_gas_assembly(macho_raw, demangle=False)
     macho_norm = extract_pane_symbols(macho_parsed.lines, compiler_id="clang").to_dict()
     assert [f["name"] for f in macho_norm["functions"]] == [
-        "vice_demo::name(int)",
-        "vice_demo::dispatch(int, int, int)",
+        "__ZN9vice_demo4nameEi",
+        "__ZN9vice_demo8dispatchEiii",
     ]
     assert macho_norm["functions"][1]["labels"]["LBB1_1"] == {"def_line": 56, "ref_lines": [14]}
     assert macho_norm["labels"]["LBB1_1"] == {"def_line": 56, "ref_lines": [14], "func_index": 1}
@@ -204,11 +204,11 @@ def test_symbols_macho_aarch64_and_arm32() -> None:
 
     arm64_raw = (FIXTURES / "linux_elf_aarch64/math_cpp_O2.s").read_text(encoding="utf-8")
     arm64_norm = extract_pane_symbols(
-        gas.parse_gas_assembly(arm64_raw).lines, compiler_id="clang"
+        gas.parse_gas_assembly(arm64_raw, demangle=False).lines, compiler_id="clang"
     ).to_dict()
     assert arm64_norm["functions"] == [
         {
-            "name": "vice_demo::square(int)",
+            "name": "_ZN9vice_demo6squareEi",
             "asm_start": 1,
             "asm_end": 3,
             "source_line": 4,
@@ -218,7 +218,7 @@ def test_symbols_macho_aarch64_and_arm32() -> None:
             "labels": {},
         },
         {
-            "name": "vice_demo::compute(int, int)",
+            "name": "_ZN9vice_demo7computeEii",
             "asm_start": 4,
             "asm_end": 10,
             "source_line": 8,
@@ -231,7 +231,7 @@ def test_symbols_macho_aarch64_and_arm32() -> None:
 
     arm32_raw = (FIXTURES / "linux_elf_arm32/gas_arm32.s").read_text(encoding="utf-8")
     arm32_norm = extract_pane_symbols(
-        gas.parse_gas_assembly(arm32_raw).lines, compiler_id="gcc"
+        gas.parse_gas_assembly(arm32_raw, demangle=False).lines, compiler_id="gcc"
     ).to_dict()
     assert [f["name"] for f in arm32_norm["functions"]] == ["load_field", "describe"]
 
@@ -239,11 +239,11 @@ def test_symbols_macho_aarch64_and_arm32() -> None:
 def test_symbols_gpu_and_ir_fixtures() -> None:
     ptx_raw = (FIXTURES / "cuda/saxpy.ptx").read_text(encoding="utf-8")
     ptx_norm = extract_pane_symbols(
-        ptx.parse_ptx_assembly(ptx_raw).lines, compiler_id="cuda-ptx"
+        ptx.parse_ptx_assembly(ptx_raw, demangle=False).lines, compiler_id="cuda-ptx"
     ).to_dict()
     assert ptx_norm["functions"] == [
         {
-            "name": "saxpy(int, float, float const*, float*)",
+            "name": "_Z5saxpyifPKfPf",
             "asm_start": 1,
             "asm_end": 22,
             "source_line": 3,
@@ -257,9 +257,9 @@ def test_symbols_gpu_and_ir_fixtures() -> None:
 
     sass_raw = (FIXTURES / "cuda/saxpy.sass").read_text(encoding="utf-8")
     sass_norm = extract_pane_symbols(
-        sass.parse_sass_disassembly(sass_raw).lines, compiler_id="cuda-sass"
+        sass.parse_sass_disassembly(sass_raw, demangle=False).lines, compiler_id="cuda-sass"
     ).to_dict()
-    assert sass_norm["functions"][0]["name"] == "saxpy(int, float, float const*, float*)"
+    assert sass_norm["functions"][0]["name"] == "_Z5saxpyifPKfPf"
     assert sass_norm["functions"][0]["insn_count"] == 11
     sass_raw_sym = extract_pane_symbols(sass_raw.splitlines(), compiler_id="cuda-sass").to_dict()
     assert sass_raw_sym["functions"] == [
@@ -277,9 +277,9 @@ def test_symbols_gpu_and_ir_fixtures() -> None:
 
     amdgpu_raw = (FIXTURES / "amdgpu/sample.s").read_text(encoding="utf-8")
     amdgpu_norm = extract_pane_symbols(
-        amdgpu.parse_amdgpu_assembly(amdgpu_raw).lines, compiler_id="amdgpu"
+        amdgpu.parse_amdgpu_assembly(amdgpu_raw, demangle=False).lines, compiler_id="amdgpu"
     ).to_dict()
-    assert amdgpu_norm["functions"][0]["name"] == "saxpy(int, float, float const*, float*)"
+    assert amdgpu_norm["functions"][0]["name"] == "_Z5saxpyifPKfPf"
     assert amdgpu_norm["functions"][0]["insn_count"] == 10
     amdgpu_sym = extract_pane_symbols(amdgpu_raw.splitlines(), compiler_id="amdgpu").to_dict()
     assert [f["name"] for f in amdgpu_sym["functions"]] == ["_Z5saxpyifPKfPf"]
@@ -305,11 +305,11 @@ def test_symbols_gpu_and_ir_fixtures() -> None:
 
     ll_raw = (FIXTURES / "llvm_ir/math_cpp_O1.ll").read_text(encoding="utf-8")
     ll_norm = extract_pane_symbols(
-        llvm_ir.parse_llvm_ir(ll_raw).lines, compiler_id="llvm-ir"
+        llvm_ir.parse_llvm_ir(ll_raw, demangle=False).lines, compiler_id="llvm-ir"
     ).to_dict()
     assert ll_norm["functions"] == [
         {
-            "name": "vice_demo::square(int)",
+            "name": "_ZN9vice_demo6squareEi",
             "asm_start": 1,
             "asm_end": 4,
             "source_line": 4,
@@ -319,7 +319,7 @@ def test_symbols_gpu_and_ir_fixtures() -> None:
             "labels": {},
         },
         {
-            "name": "vice_demo::compute(int, int)",
+            "name": "_ZN9vice_demo7computeEii",
             "asm_start": 5,
             "asm_end": 13,
             "source_line": 8,
@@ -387,7 +387,7 @@ def test_symbols_bytecode_wasm_objdump_and_other_languages() -> None:
     wat_raw = (FIXTURES / "wasm/math_cpp.wat").read_text(encoding="utf-8")
     assert (
         extract_pane_symbols(
-            wasm.parse_wasm_disassembly(wat_raw).lines, compiler_id="wasm"
+            wasm.parse_wasm_disassembly(wat_raw, demangle=False).lines, compiler_id="wasm"
         ).to_dict()["functions"][0]["name"]
         == "$square"
     )
@@ -408,7 +408,7 @@ def test_symbols_bytecode_wasm_objdump_and_other_languages() -> None:
 
     wasm_obj_raw = (FIXTURES / "wasm/math_cpp_O2.wasm.objdump.txt").read_text(encoding="utf-8")
     wasm_obj_norm = extract_pane_symbols(
-        objdump.parse_objdump_disassembly(wasm_obj_raw).lines, compiler_id="wasm"
+        objdump.parse_objdump_disassembly(wasm_obj_raw, demangle=False).lines, compiler_id="wasm"
     ).to_dict()
     assert [f["name"] for f in wasm_obj_norm["functions"]] == [
         "vice_demo::square(int)",
@@ -419,29 +419,74 @@ def test_symbols_bytecode_wasm_objdump_and_other_languages() -> None:
 
     obj_raw = (FIXTURES / "objdump/math_cpp_O2.objdump.txt").read_text(encoding="utf-8")
     obj_norm = extract_pane_symbols(
-        objdump.parse_objdump_disassembly(obj_raw).lines, compiler_id="objdump"
+        objdump.parse_objdump_disassembly(obj_raw, demangle=False).lines, compiler_id="objdump"
     ).to_dict()
     assert obj_norm["functions"][0]["byte_count"] == 16
     assert obj_norm["functions"][1]["byte_count"] == 20
 
     other_cases = [
-        ("go", plan9.parse_plan9_assembly, "go/math_go.s", "main.add"),
-        ("haskell", ghc.parse_ghc_asm, "haskell/sample.s", "Main_add_info"),
-        ("haskell-core", ghc.parse_ghc_core, "haskell/sample.core", "add"),
-        ("luajit", luajit.parse_luajit_bytecode, "luajit/sample.txt", "math.lua:1-3"),
-        ("node-v8", v8_bytecode.parse_v8_bytecode, "v8_bytecode/sample.txt", "add"),
-        ("rustc", gas.parse_gas_assembly, "rust/math_rs_O2.s", "math[3b5fe7e]::square"),
-        ("zig", gas.parse_gas_assembly, "zig/math_zig.s", "add"),
-        ("swift", gas.parse_gas_assembly, "swift/sample.s", "$s4math3addyS2i_SitF"),
-        ("ocaml", gas.parse_gas_assembly, "ocaml/sample.s", "camlMath__add_123"),
-        ("nim", gas.parse_gas_assembly, "nim/sample.s", "add__math_u1"),
-        ("odin", gas.parse_gas_assembly, "odin/sample.s", "math.add"),
+        ("go", plan9.parse_plan9_assembly, "go/math_go.s", "main.add", False),
+        ("haskell", ghc.parse_ghc_asm, "haskell/sample.s", "Main_add_info", False),
+        ("haskell-core", ghc.parse_ghc_core, "haskell/sample.core", "add", False),
+        ("luajit", luajit.parse_luajit_bytecode, "luajit/sample.txt", "math.lua:1-3", False),
+        ("node-v8", v8_bytecode.parse_v8_bytecode, "v8_bytecode/sample.txt", "add", False),
+        ("rustc", gas.parse_gas_assembly, "rust/math_rs_O2.s", "_RNvCs4demo_4math6square", True),
+        ("zig", gas.parse_gas_assembly, "zig/math_zig.s", "add", True),
+        ("swift", gas.parse_gas_assembly, "swift/sample.s", "$s4math3addyS2i_SitF", True),
+        ("ocaml", gas.parse_gas_assembly, "ocaml/sample.s", "camlMath__add_123", True),
+        ("nim", gas.parse_gas_assembly, "nim/sample.s", "add__math_u1", True),
+        ("odin", gas.parse_gas_assembly, "odin/sample.s", "math.add", True),
     ]
-    for cid, parser_fn, rel_path, expected_first in other_cases:
+    for cid, parser_fn, rel_path, expected_first, supports_demangle in other_cases:
         text = (FIXTURES / rel_path).read_text(encoding="utf-8")
-        sym = extract_pane_symbols(parser_fn(text).lines, compiler_id=cid).to_dict()
+        parsed_other = parser_fn(text, demangle=False) if supports_demangle else parser_fn(text)
+        sym = extract_pane_symbols(parsed_other.lines, compiler_id=cid).to_dict()
         assert sym["functions"], f"Expected at least one function for {cid}"
         assert sym["functions"][0]["name"] == expected_first, cid
+
+
+def test_symbols_demangled_cpp_msvc_rust_and_swift_labels() -> None:
+    lines = [
+        "vice_demo::square(int):",
+        "\timul eax, edi",
+        "\tret",
+        "int __cdecl vice_demo::square(int):",
+        "\timul eax, ecx",
+        "\tret",
+        "int vice_demo::compute(int, int):",
+        "\tadd ecx, edx",
+        "\tret",
+        "math::square:",
+        "\timul eax, edi",
+        "\tret",
+        "math[3b5fe7e]::square:",
+        "\timul eax, edi",
+        "\tret",
+        "math.add(Swift.Int, Swift.Int) -> Swift.Int:",
+        "\tlea rax, [rdi + rsi]",
+        "\tret",
+    ]
+    expected = [
+        "vice_demo::square(int)",
+        "int __cdecl vice_demo::square(int)",
+        "int vice_demo::compute(int, int)",
+        "math::square",
+        "math[3b5fe7e]::square",
+        "math.add(Swift.Int, Swift.Int) -> Swift.Int",
+    ]
+    sym = extract_pane_symbols(lines, compiler_id="clang").to_dict()
+    assert [f["name"] for f in sym["functions"]] == expected
+
+    asm_lines = tuple(
+        AsmLine(
+            asm_line=i,
+            text=text,
+            kind="label" if text.endswith(":") else "instruction",
+        )
+        for i, text in enumerate(lines, start=1)
+    )
+    norm_sym = extract_pane_symbols(asm_lines, compiler_id="clang").to_dict()
+    assert [f["name"] for f in norm_sym["functions"]] == expected
 
 
 def test_symbols_per_function_label_collisions() -> None:
