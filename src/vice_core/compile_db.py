@@ -19,6 +19,7 @@ import contextlib
 import json
 import os
 import shlex
+import stat
 import sys
 import threading
 from collections import OrderedDict
@@ -26,7 +27,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from vice_core.config import WorkspaceTrustStore, canonical_key, is_symlink_path
+from vice_core._fs import (
+    PathConfinementError,
+    confine_regular_file,
+    sha256_regular_file_nofollow,
+)
+from vice_core.config import (
+    MAX_TRUST_FILE_BYTES,
+    WorkspaceTrustStore,
+    canonical_key,
+    is_symlink_path,
+)
 from vice_core.flag_policy import GNU_CC_PROJECT_DENIED, match_denied_flag
 
 MAX_RSP_BYTES: int = 1 * 1024 * 1024
@@ -34,6 +45,8 @@ MAX_DB_CACHE_ENTRIES: int = 64
 MAX_DB_CACHE_BYTES: int = 64 * 1024 * 1024
 #: Upper bound for a trusted ``compile_commands.json`` (large monorepo DBs are legitimate).
 MAX_DB_BYTES: int = 256 * 1024 * 1024
+#: Upper bound on databases returned by :func:`list_compile_dbs`.
+MAX_DISCOVERED_DBS: int = 64
 
 
 class CompileDbTooLargeError(ValueError):
@@ -120,6 +133,35 @@ class CompileDbMatch:
     directory: str
     args: tuple[str, ...]
     db_path: Path
+
+
+@dataclass(frozen=True)
+class CompileDbInfo:
+    """Metadata for a discovered ``compile_commands.json`` database.
+
+    ``has_entry_for_file`` is ``None`` whenever the database is untrusted (or could
+    not be parsed safely); untrusted database JSON is never read or parsed.
+    ``error`` is empty when healthy or untrusted, and holds a short reason
+    (``"oversized"``, ``"invalid_json"``, or ``"unreadable"`` when OS metadata/I/O
+    failed before trust could be verified).
+    """
+
+    path: str
+    rel_path: str
+    trusted: bool
+    has_entry_for_file: bool | None
+    build_type_hint: str = ""
+    error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "rel_path": self.rel_path,
+            "trusted": self.trusted,
+            "has_entry_for_file": self.has_entry_for_file,
+            "build_type_hint": self.build_type_hint,
+            "error": self.error,
+        }
 
 
 @dataclass
@@ -376,6 +418,28 @@ _COMPILE_DB_REL_CANDIDATES: tuple[str, ...] = (
     "cmake-build-release/compile_commands.json",
 )
 
+# Checked in order so specific CMake/sanitizer names win over generic debug/release.
+_BUILD_TYPE_HINTS: tuple[str, ...] = (
+    "relwithdebinfo",
+    "minsizerel",
+    "asan",
+    "ubsan",
+    "tsan",
+    "debug",
+    "release",
+)
+
+
+def _infer_build_type_hint(db_path: Path, *, rel_path: str = "") -> str:
+    """Infer a short build-type hint from the database directory name (linear scan)."""
+    if not rel_path or "/" not in rel_path or rel_path.startswith("../"):
+        return ""
+    name = db_path.parent.name.lower()
+    for hint in _BUILD_TYPE_HINTS:
+        if hint in name:
+            return hint
+    return ""
+
 
 def _has_symlink_subdir(base: Path, target: Path) -> bool:
     """Return True if any intermediate directory between ``base`` and ``target`` is a symlink."""
@@ -391,39 +455,129 @@ def _has_symlink_subdir(base: Path, target: Path) -> bool:
     return False
 
 
-def find_all_compile_commands(start_path: Path) -> list[Path]:
+def _iter_out_compile_db_candidates(parent: Path) -> list[Path]:
+    """Return non-symlink ``out/build/*/compile_commands.json`` and ``out/*/compile_commands.json``."""
+    out_dir = parent / "out"
+    if is_symlink_path(out_dir) or not out_dir.is_dir():
+        return []
+    candidates: list[Path] = []
+    out_build = out_dir / "build"
+    if not is_symlink_path(out_build) and out_build.is_dir():
+        try:
+            children = sorted(out_build.iterdir())
+        except OSError:
+            children = []
+        for child in children:
+            try:
+                if not is_symlink_path(child) and child.is_dir():
+                    candidates.append(child / "compile_commands.json")
+            except OSError:
+                continue
+    try:
+        out_children = sorted(out_dir.iterdir())
+    except OSError:
+        out_children = []
+    for child in out_children:
+        try:
+            if not is_symlink_path(child) and child.is_dir():
+                candidates.append(child / "compile_commands.json")
+        except OSError:
+            continue
+    return candidates
+
+
+def _has_standard_compile_db(parent: Path) -> bool:
+    """True if ``parent`` directly hosts a standard non-symlink ``compile_commands.json``."""
+    for rel in _COMPILE_DB_REL_CANDIDATES:
+        cand = parent / rel
+        if not _has_symlink_subdir(parent, cand) and not is_symlink_path(cand) and cand.is_file():
+            return True
+    for cand in _iter_out_compile_db_candidates(parent):
+        if not _has_symlink_subdir(parent, cand) and not is_symlink_path(cand) and cand.is_file():
+            return True
+    return False
+
+
+def _start_dir_for(source_path: Path) -> Path:
+    resolved = source_path.resolve()
+    if resolved.is_dir():
+        return resolved
+    return resolved.parent
+
+
+def _infer_project_root(source_path: Path) -> Path:
+    """Infer a confinement root around ``source_path`` without widening to filesystem root."""
+    cur = _start_dir_for(source_path)
+    ancestors = [p for p in (cur, *cur.parents) if p != p.parent]
+    for parent in ancestors:
+        cfg = parent / ".vice.toml"
+        if not is_symlink_path(cfg) and cfg.is_file():
+            return parent
+        git_marker = parent / ".git"
+        if not is_symlink_path(git_marker) and git_marker.exists():
+            return parent
+    for parent in ancestors:
+        if _has_standard_compile_db(parent):
+            return parent
+    return cur
+
+
+def _raw_root_aliases(source_path: Path, resolved_root: Path) -> tuple[Path, ...]:
+    """Include unresolved ancestors of ``source_path`` matching ``resolved_root``.
+
+    Preserves compatibility when OS temp prefixes are symlinks (e.g. ``/var`` ->
+    ``/private/var``) without allowing symlinks introduced inside ``resolved_root``.
+    """
+    abs_src = source_path if source_path.is_absolute() else (Path.cwd() / source_path)
+    aliases: list[Path] = []
+    for anc in (abs_src, *abs_src.parents):
+        if anc == anc.parent:
+            continue
+        with contextlib.suppress(OSError, RuntimeError):
+            if anc != resolved_root and anc.resolve() == resolved_root:
+                aliases.append(anc)
+    return tuple(aliases)
+
+
+def find_all_compile_commands(start_path: Path, *, skip_symlinks: bool = False) -> list[Path]:
     """Walk upward from ``start_path`` to locate all ``compile_commands.json`` files."""
     cur = start_path.resolve()
     if cur.is_file():
         cur = cur.parent
     found: list[Path] = []
     seen: set[str] = set()
+    seen_symlinks: set[str] = set()
 
     def _add(cand: Path, base: Path) -> None:
         if _has_symlink_subdir(base, cand):
             return
-        if cand.is_file():
-            key = canonical_key(cand)
-            if key not in seen:
-                seen.add(key)
+        try:
+            st = os.lstat(cand)
+        except OSError:
+            return
+        if stat.S_ISLNK(st.st_mode):
+            if skip_symlinks or not cand.is_file():
+                return
+            # Track symlink leaves separately so a root symlink like
+            # compile_commands.json -> build-debug/compile_commands.json never
+            # shadows the real target in ``seen``.
+            sym_key = os.path.normcase(os.path.abspath(cand))
+            if sym_key not in seen_symlinks:
+                seen_symlinks.add(sym_key)
                 found.append(cand)
+            return
+        if not stat.S_ISREG(st.st_mode):
+            return
+        key = canonical_key(cand)
+        if key not in seen:
+            seen.add(key)
+            found.append(cand)
 
     for parent in (cur, *cur.parents):
         for rel in _COMPILE_DB_REL_CANDIDATES:
             _add(parent / rel, parent)
-        out_dir = parent / "out"
-        out_build = out_dir / "build"
-        if not is_symlink_path(out_dir) and not is_symlink_path(out_build) and out_build.is_dir():
-            try:
-                children = sorted(out_build.iterdir())
-            except OSError:
-                children = []
-            for child in children:
-                try:
-                    if not is_symlink_path(child) and child.is_dir():
-                        _add(child / "compile_commands.json", parent)
-                except OSError:
-                    continue
+        for cand in _iter_out_compile_db_candidates(parent):
+            _add(cand, parent)
     return found
 
 
@@ -431,6 +585,89 @@ def find_compile_commands(start_path: Path) -> Path | None:
     """Walk upward from ``start_path`` to locate the nearest ``compile_commands.json``."""
     matches = find_all_compile_commands(start_path)
     return matches[0] if matches else None
+
+
+def validate_explicit_compile_db_path(
+    raw_path: str,
+    source_path: Path,
+    *,
+    workspace_root: Path | None = None,
+) -> Path:
+    """Validate an explicit ``compile_commands.json`` override path.
+
+    Rejects empty/whitespace/NUL inputs, filenames other than ``compile_commands.json``
+    (case-insensitive), symlinked files or intermediate directories inside the root,
+    non-regular files, and paths escaping ``workspace_root`` (or the project root
+    inferred around ``source_path``).
+    """
+    if not isinstance(raw_path, str) or not raw_path or not raw_path.strip() or "\x00" in raw_path:
+        raise PathConfinementError("invalid", f"Invalid compile_db_path: {raw_path!r}")
+    if raw_path.endswith(("/", "\\")):
+        raise PathConfinementError("invalid", f"Invalid compile_db_path: {raw_path!r}")
+
+    cand = Path(raw_path)
+    if cand.name.lower() != "compile_commands.json":
+        raise PathConfinementError(
+            "invalid",
+            f"compile_db_path must point to a compile_commands.json file: {raw_path!r}",
+        )
+
+    raw_root = workspace_root if workspace_root is not None else _infer_project_root(source_path)
+    try:
+        resolved_root = raw_root.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise PathConfinementError(
+            "not_accessible", f"Project root is not accessible: {raw_root}"
+        ) from exc
+
+    allowed_bases: list[Path] = [resolved_root]
+    if raw_root != resolved_root:
+        allowed_bases.append(raw_root)
+    if workspace_root is None:
+        for alias in _raw_root_aliases(source_path, resolved_root):
+            if alias not in allowed_bases:
+                allowed_bases.append(alias)
+
+    if not cand.is_absolute():
+        cand = resolved_root / cand
+
+    rel: Path | None = None
+    for base in allowed_bases:
+        try:
+            rel = cand.relative_to(base)
+            break
+        except ValueError:
+            continue
+    if rel is None or not rel.parts:
+        raise PathConfinementError(
+            "escape", f"compile_db_path escapes workspace/project root: {raw_path}"
+        )
+
+    # Walk unresolved parts relative to resolved_root so symlinked intermediate
+    # directories (even ones pointing elsewhere inside the root) and '..' escapes
+    # are rejected before calling confine_regular_file().
+    cur = resolved_root
+    for part in rel.parts[:-1]:
+        if part == "..":
+            cur = cur.parent
+            if not cur.is_relative_to(resolved_root):
+                raise PathConfinementError(
+                    "escape", f"compile_db_path escapes workspace/project root: {raw_path}"
+                )
+            continue
+        cur = cur / part
+        if is_symlink_path(cur):
+            raise PathConfinementError(
+                "symlink", f"Symlinked directory disallowed in compile_db_path: {raw_path}"
+            )
+
+    leaf = cur / rel.parts[-1]
+    if not leaf.is_relative_to(resolved_root):
+        raise PathConfinementError(
+            "escape", f"compile_db_path escapes workspace/project root: {raw_path}"
+        )
+    resolved_leaf, _st = confine_regular_file(leaf, resolved_root)
+    return resolved_leaf
 
 
 def _lexical_key(path_str: str, base_dir: str) -> str:
@@ -467,11 +704,11 @@ def _load_trusted_index(
     are unchanged since the last successful load, the cached index is reused without
     re-reading or re-hashing the file.
     """
-    if is_symlink_path(db_path):
-        # A symlinked DB would borrow the trust (and cache entry) of its target.
+    st = os.lstat(db_path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        # A symlinked or non-regular DB would borrow the trust (and cache entry) of its target.
         return None
     key = canonical_key(db_path)
-    st = db_path.stat()
     if st.st_size > MAX_DB_BYTES:
         raise CompileDbTooLargeError(db_path, st.st_size)
     expected = store.trusted_digest(db_path)
@@ -549,6 +786,148 @@ def compile_db_rsp_roots(db_path: Path) -> tuple[Path, ...]:
     return tuple(roots)
 
 
+def _has_unsafe_explicit_db_symlink(db_path: Path, source_path: Path) -> bool:
+    if is_symlink_path(db_path) or is_symlink_path(db_path.parent):
+        return True
+    resolved_root = _infer_project_root(source_path)
+    for base in (resolved_root, *_raw_root_aliases(source_path, resolved_root)):
+        if db_path.is_relative_to(base):
+            return _has_symlink_subdir(base, db_path)
+    return False
+
+
+def list_compile_dbs(
+    source_path: Path,
+    *,
+    trust_store: WorkspaceTrustStore | None = None,
+    workspace_root: Path | None = None,
+) -> list[CompileDbInfo]:
+    """List discovered ``compile_commands.json`` files with trust & entry metadata.
+
+    Results are confined to the project root inferred from ``source_path`` (and
+    intersected with ``workspace_root`` when provided) so every returned database
+    is selectable by :func:`~vice_core.registry.compile_source`. Symlinked
+    databases and intermediate directories are skipped. For untrusted databases,
+    the file is NEVER read or parsed (``has_entry_for_file=None``). Trusted
+    databases are checked via :func:`_load_trusted_index` (SHA-256 verified before
+    JSON decoding) and cached results are reused.
+    """
+    store = trust_store or WorkspaceTrustStore()
+    inferred_root = _infer_project_root(source_path)
+    resolved_ws = workspace_root.resolve() if workspace_root is not None else None
+    rel_base = resolved_ws if resolved_ws is not None else inferred_root
+    lookup_keys = _lookup_keys(source_path)
+    results: list[CompileDbInfo] = []
+
+    for cand in find_all_compile_commands(source_path, skip_symlinks=True):
+        if len(results) >= MAX_DISCOVERED_DBS:
+            break
+        try:
+            st = os.lstat(cand)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            continue
+        try:
+            cand_resolved = cand.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if (
+            not cand.is_relative_to(inferred_root)
+            or not cand_resolved.is_relative_to(inferred_root)
+            or _has_symlink_subdir(inferred_root, cand)
+        ):
+            continue
+        if resolved_ws is not None and (
+            not cand.is_relative_to(resolved_ws)
+            or not cand_resolved.is_relative_to(resolved_ws)
+            or _has_symlink_subdir(resolved_ws, cand)
+        ):
+            continue
+
+        rel_path = cand.relative_to(rel_base).as_posix()
+        rel_from_project = cand.relative_to(inferred_root).as_posix()
+        build_type_hint = _infer_build_type_hint(cand, rel_path=rel_from_project)
+
+        try:
+            entries = _load_trusted_index(cand, store)
+        except CompileDbTooLargeError:
+            try:
+                expected = store.trusted_digest(cand)
+            except (OSError, ValueError, RuntimeError):
+                expected = None
+            if not expected:
+                is_trusted = False
+            else:
+                try:
+                    actual = sha256_regular_file_nofollow(cand, max_bytes=MAX_TRUST_FILE_BYTES)
+                except (PathConfinementError, OSError):
+                    is_trusted = False
+                else:
+                    is_trusted = actual == expected
+            results.append(
+                CompileDbInfo(
+                    path=str(cand),
+                    rel_path=rel_path,
+                    trusted=is_trusted,
+                    has_entry_for_file=None,
+                    build_type_hint=build_type_hint,
+                    error="oversized" if is_trusted else "",
+                )
+            )
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
+            # _build_index() only runs after store.read_trusted_bytes() verifies
+            # the exact SHA-256 against trust.json, so reaching this means trusted.
+            results.append(
+                CompileDbInfo(
+                    path=str(cand),
+                    rel_path=rel_path,
+                    trusted=True,
+                    has_entry_for_file=None,
+                    build_type_hint=build_type_hint,
+                    error="invalid_json",
+                )
+            )
+            continue
+        except OSError:
+            # Trust SHA-256 could not be verified; fail closed.
+            results.append(
+                CompileDbInfo(
+                    path=str(cand),
+                    rel_path=rel_path,
+                    trusted=False,
+                    has_entry_for_file=None,
+                    build_type_hint=build_type_hint,
+                    error="unreadable",
+                )
+            )
+            continue
+
+        if entries is None:
+            results.append(
+                CompileDbInfo(
+                    path=str(cand),
+                    rel_path=rel_path,
+                    trusted=False,
+                    has_entry_for_file=None,
+                    build_type_hint=build_type_hint,
+                )
+            )
+            continue
+
+        results.append(
+            CompileDbInfo(
+                path=str(cand),
+                rel_path=rel_path,
+                trusted=True,
+                has_entry_for_file=any(k in entries for k in lookup_keys),
+                build_type_hint=build_type_hint,
+            )
+        )
+    return results
+
+
 def lookup_compile_flags(
     source_path: Path,
     *,
@@ -567,12 +946,18 @@ def lookup_compile_flags(
     ``untrusted_path``; an oversized (:class:`CompileDbTooLargeError`) or
     malformed database is raised.
     """
+    if db_path is not None and _has_unsafe_explicit_db_symlink(db_path, source_path):
+        return None, db_path
     candidates = [db_path] if db_path is not None else find_all_compile_commands(source_path)
     store = trust_store or WorkspaceTrustStore()
     lookup_keys = _lookup_keys(source_path)
     first_issue: Path | Exception | None = None
 
     for cand in candidates:
+        if is_symlink_path(cand):
+            if first_issue is None:
+                first_issue = cand
+            continue
         if not cand.is_file():
             continue
         try:

@@ -113,6 +113,8 @@ class CompileRequest:
     #: Opt-in optimization remarks (Schema v1.x): ``off`` (default) never adds
     #: remark flags; other modes collect remarks and keep only that kind.
     remarks: RemarksMode = "off"
+    #: Optional explicit ``compile_commands.json`` path override (Schema v1.x).
+    compile_db_path: str | None = None
 
     def __post_init__(self) -> None:
         if self.syntax not in VALID_SYNTAX_FLAVORS:
@@ -135,6 +137,10 @@ class CompileRequest:
             object.__setattr__(self, "max_lines", MAX_LINES_LIMIT)
         if self.buffer_tick is not None and self.buffer_tick < 0:
             raise ValueError("buffer_tick must be non-negative")
+        if self.compile_db_path is not None and (
+            not self.compile_db_path.strip() or "\x00" in self.compile_db_path
+        ):
+            raise ValueError("compile_db_path must be a non-empty string without NUL bytes")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -155,6 +161,7 @@ class CompileRequest:
             "max_output_bytes": self.max_output_bytes,
             "max_lines": self.max_lines,
             "remarks": self.remarks,
+            "compile_db_path": self.compile_db_path,
         }
 
     @classmethod
@@ -193,6 +200,7 @@ class CompileRequest:
             ),
             max_lines=_require_int(raw.get("max_lines", 50_000), "max_lines"),
             remarks=cast(RemarksMode, remarks_raw),
+            compile_db_path=_require_opt_str(raw.get("compile_db_path"), "compile_db_path"),
         )
 
 

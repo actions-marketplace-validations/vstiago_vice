@@ -1082,6 +1082,12 @@ class McpServer:
         handler = self._tool_handlers.get(name)
         if handler is None:
             raise KeyError(f"Unknown MCP tool: {name!r}")
+        if arguments.get("compile_db_path") is not None:
+            raise _ToolPolicyError(
+                "compile_db_path is disabled in untrusted MCP contexts",
+                error_kind="security_boundary",
+                hint="Remove 'compile_db_path' from the MCP tool request.",
+            )
         return handler(arguments)
 
     def _tool_list_compilers(self, arguments: Mapping[str, Any]) -> dict[str, Any]:

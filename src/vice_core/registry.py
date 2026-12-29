@@ -497,6 +497,26 @@ def _load_project_context(
     compiler_id = req.compiler_id
 
     if not req.source_path:
+        if req.compile_db_path is not None:
+            msg = "compile_db_path requires a saved source_path for project-root confinement"
+            failure = CompilationResult.failure(
+                compiler=CompilerInfo(id=compiler_id, executable=""),
+                error_kind="internal_error",
+                exit_code=1,
+                raw_stderr=msg,
+                diagnostics=(
+                    Diagnostic(
+                        file=req.compile_db_path,
+                        line=None,
+                        col=None,
+                        severity="error",
+                        message=msg,
+                    ),
+                ),
+                request_id=req.request_id,
+                buffer_tick=req.buffer_tick,
+            )
+            return compiler_id, project_args, cwd_override, trusted_root, notices, failure
         return compiler_id, project_args, cwd_override, trusted_root, notices, None
 
     src_path = Path(req.source_path)
@@ -551,13 +571,47 @@ def _load_project_context(
         if compiler_id == "auto" and proj_cfg.default_compiler:
             compiler_id = proj_cfg.default_compiler
 
-    from vice_core.compile_db import CompileDbTooLargeError, lookup_compile_flags
+    from vice_core.compile_db import (
+        CompileDbTooLargeError,
+        lookup_compile_flags,
+        validate_explicit_compile_db_path,
+    )
 
+    explicit_db: Path | None = None
+    if req.compile_db_path is not None:
+        # Never widen confinement with caller-supplied req.cwd; derive root from source_path.
+        try:
+            explicit_db = validate_explicit_compile_db_path(req.compile_db_path, src_path)
+        except (OSError, ValueError) as exc:
+            failure = CompilationResult.failure(
+                compiler=CompilerInfo(id=compiler_id, executable=""),
+                error_kind="internal_error",
+                exit_code=1,
+                raw_stderr=str(exc),
+                diagnostics=(
+                    *notices,
+                    Diagnostic(
+                        file=req.compile_db_path,
+                        line=None,
+                        col=None,
+                        severity="error",
+                        message=str(exc),
+                    ),
+                ),
+                request_id=req.request_id,
+                buffer_tick=req.buffer_tick,
+            )
+            return compiler_id, project_args, cwd_override, trusted_root, notices, failure
+
+    db_error = False
     try:
-        db_match, untrusted_db = lookup_compile_flags(src_path, trust_store=store)
+        db_match, untrusted_db = lookup_compile_flags(
+            src_path, trust_store=store, db_path=explicit_db
+        )
     except CompileDbTooLargeError as exc:
         db_match = None
         untrusted_db = None
+        db_error = True
         notices.append(
             Diagnostic(
                 file=str(exc.db_path),
@@ -570,6 +624,7 @@ def _load_project_context(
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         db_match = None
         untrusted_db = None
+        db_error = True
         notices.append(
             Diagnostic(
                 file=str(src_path),
@@ -597,6 +652,18 @@ def _load_project_context(
     elif db_match is not None:
         project_args.extend(db_match.args)
         cwd_override = db_match.directory
+    elif explicit_db is not None and not db_error:
+        notices.append(
+            Diagnostic(
+                file=str(explicit_db),
+                line=None,
+                col=None,
+                severity="note",
+                message=(
+                    f"No entry for {src_path.name} in selected compile_commands.json: {explicit_db}"
+                ),
+            )
+        )
 
     return compiler_id, project_args, cwd_override, trusted_root, notices, None
 
