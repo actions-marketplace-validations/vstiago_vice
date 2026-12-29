@@ -758,6 +758,9 @@ def _finalize_func(
     out_labels: dict[str, LabelSymbol],
     colliding_labels: set[str],
 ) -> None:
+    if len(functions) >= MAX_FUNCTIONS:
+        return
+
     # Materialize jump-target offsets for Python / JVM bytecode.
     for off in cur.jump_target_offsets:
         def_ln = cur.offset_lines.get(off)
@@ -782,19 +785,18 @@ def _finalize_func(
         src_line = None
         src_kind = None
 
-    if len(functions) < MAX_FUNCTIONS:
-        functions.append(
-            FunctionSymbol(
-                name=cur.name,
-                asm_start=cur.asm_start,
-                asm_end=max(cur.asm_start, cur.last_line),
-                source_line=src_line,
-                source_line_kind=src_kind,
-                insn_count=cur.insn_count,
-                byte_count=cur.byte_count,
-                labels=fn_labels,
-            )
+    functions.append(
+        FunctionSymbol(
+            name=cur.name,
+            asm_start=cur.asm_start,
+            asm_end=max(cur.asm_start, cur.last_line),
+            source_line=src_line,
+            source_line_kind=src_kind,
+            insn_count=cur.insn_count,
+            byte_count=cur.byte_count,
+            labels=fn_labels,
         )
+    )
 
     # Top-level labels retain ONLY names unique across all functions in the pane.
     for label, sym in fn_labels.items():

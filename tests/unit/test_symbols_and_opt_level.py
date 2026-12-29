@@ -41,6 +41,7 @@ from vice_core.registry import _BUILTIN_ADAPTER_SPECS, _BUILTIN_ALIASES, Compile
 from vice_core.rpc import ERR_INVALID_PARAMS, RpcServer
 from vice_core.schema import AsmLine, CompilationResult, CompilerInfo
 from vice_core.symbols import (
+    MAX_FUNCTIONS,
     MAX_LABEL_REFS,
     MAX_LABELS,
     MAX_SYMBOL_LINES,
@@ -677,6 +678,16 @@ def test_symbols_python_nested_mlir_wat_and_source_line_rules() -> None:
     ]
     py_big = extract_pane_symbols(many_py_targets, compiler_id="python-dis").to_dict()
     assert len(py_big["functions"][0]["labels"]) == MAX_LABELS
+
+    many_funcs: list[str] = []
+    for i in range(MAX_FUNCTIONS + 2):
+        many_funcs.extend([f"f_{i}:", f".L_u_{i}:", "\tret"])
+    capped = extract_pane_symbols(many_funcs).to_dict()
+    assert len(capped["functions"]) == MAX_FUNCTIONS
+    assert all(
+        0 <= info["func_index"] < len(capped["functions"]) for info in capped["labels"].values()
+    )
+    assert f".L_u_{MAX_FUNCTIONS}" not in capped["labels"]
 
 
 def test_symbols_redos_regression_under_50ms() -> None:
