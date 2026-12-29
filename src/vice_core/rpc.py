@@ -176,6 +176,7 @@ class RpcServer:
             "cancel": self._handle_cancel,
             "trust": self._handle_trust,
             "discover_untrusted": self._handle_discover_untrusted,
+            "list_compile_dbs": self._handle_list_compile_dbs,
             "diff": self._handle_diff,
             "explain_opcode": self._handle_explain_opcode,
             "cfg_layout": self._handle_cfg_layout,
@@ -689,6 +690,54 @@ class RpcServer:
             f"__discover_untrusted__:{req_id!r}",
             _run,
             "discover_untrusted cancelled",
+            finish_on_shutdown=True,
+        )
+        return True
+
+    def _handle_list_compile_dbs(
+        self, out: BinaryIO, req_id: int | str | None, params: Mapping[str, Any]
+    ) -> bool:
+        raw_src = params.get("source_path")
+        if not isinstance(raw_src, str) or not raw_src.strip() or "\x00" in raw_src:
+            self._send_error(
+                out,
+                req_id,
+                ERR_INVALID_PARAMS,
+                "list_compile_dbs requires a valid non-empty 'source_path' string",
+            )
+            return True
+        raw_ws = params.get("workspace_root")
+        ws_root: Path | None = None
+        if raw_ws is not None:
+            if not isinstance(raw_ws, str) or not raw_ws.strip() or "\x00" in raw_ws:
+                self._send_error(
+                    out,
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "list_compile_dbs 'workspace_root' must be a valid non-empty string",
+                )
+                return True
+            ws_root = Path(raw_ws)
+
+        def _run(_job: _ActiveJob) -> dict[str, Any]:
+            from vice_core.compile_db import list_compile_dbs
+
+            try:
+                dbs = list_compile_dbs(
+                    Path(raw_src),
+                    trust_store=self._trust_store,
+                    workspace_root=ws_root,
+                )
+            except (OSError, ValueError) as exc:
+                raise _ParamsError(f"Invalid list_compile_dbs request: {exc}") from exc
+            return {"ok": True, "databases": [info.to_dict() for info in dbs]}
+
+        self._spawn_job(
+            out,
+            req_id,
+            self._synthetic_pane_id("list_compile_dbs"),
+            _run,
+            "list_compile_dbs cancelled",
             finish_on_shutdown=True,
         )
         return True
