@@ -728,7 +728,7 @@ class RpcServer:
                     trust_store=self._trust_store,
                     workspace_root=ws_root,
                 )
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 raise _ParamsError(f"Invalid list_compile_dbs request: {exc}") from exc
             return {"ok": True, "databases": [info.to_dict() for info in dbs]}
 

@@ -498,7 +498,7 @@ def _load_project_context(
 
     if not req.source_path:
         if req.compile_db_path is not None:
-            msg = "compile_db_path requires source_path for root confinement"
+            msg = "compile_db_path requires a saved source_path for project-root confinement"
             failure = CompilationResult.failure(
                 compiler=CompilerInfo(id=compiler_id, executable=""),
                 error_kind="internal_error",
@@ -603,6 +603,7 @@ def _load_project_context(
             )
             return compiler_id, project_args, cwd_override, trusted_root, notices, failure
 
+    db_error = False
     try:
         db_match, untrusted_db = lookup_compile_flags(
             src_path, trust_store=store, db_path=explicit_db
@@ -610,6 +611,7 @@ def _load_project_context(
     except CompileDbTooLargeError as exc:
         db_match = None
         untrusted_db = None
+        db_error = True
         notices.append(
             Diagnostic(
                 file=str(exc.db_path),
@@ -622,6 +624,7 @@ def _load_project_context(
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         db_match = None
         untrusted_db = None
+        db_error = True
         notices.append(
             Diagnostic(
                 file=str(src_path),
@@ -649,6 +652,18 @@ def _load_project_context(
     elif db_match is not None:
         project_args.extend(db_match.args)
         cwd_override = db_match.directory
+    elif explicit_db is not None and not db_error:
+        notices.append(
+            Diagnostic(
+                file=str(explicit_db),
+                line=None,
+                col=None,
+                severity="note",
+                message=(
+                    f"No entry for {src_path.name} in selected compile_commands.json: {explicit_db}"
+                ),
+            )
+        )
 
     return compiler_id, project_args, cwd_override, trusted_root, notices, None
 

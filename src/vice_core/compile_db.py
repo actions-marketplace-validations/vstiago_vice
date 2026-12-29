@@ -27,8 +27,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from vice_core._fs import PathConfinementError, confine_regular_file
-from vice_core.config import WorkspaceTrustStore, canonical_key, is_symlink_path
+from vice_core._fs import (
+    PathConfinementError,
+    confine_regular_file,
+    sha256_regular_file_nofollow,
+)
+from vice_core.config import (
+    MAX_TRUST_FILE_BYTES,
+    WorkspaceTrustStore,
+    canonical_key,
+    is_symlink_path,
+)
 from vice_core.flag_policy import GNU_CC_PROJECT_DENIED, match_denied_flag
 
 MAX_RSP_BYTES: int = 1 * 1024 * 1024
@@ -132,6 +141,9 @@ class CompileDbInfo:
 
     ``has_entry_for_file`` is ``None`` whenever the database is untrusted (or could
     not be parsed safely); untrusted database JSON is never read or parsed.
+    ``error`` is empty when healthy or untrusted, and holds a short reason
+    (``"oversized"``, ``"invalid_json"``, or ``"unreadable"`` when OS metadata/I/O
+    failed before trust could be verified).
     """
 
     path: str
@@ -139,6 +151,7 @@ class CompileDbInfo:
     trusted: bool
     has_entry_for_file: bool | None
     build_type_hint: str = ""
+    error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +160,7 @@ class CompileDbInfo:
             "trusted": self.trusted,
             "has_entry_for_file": self.has_entry_for_file,
             "build_type_hint": self.build_type_hint,
+            "error": self.error,
         }
 
 
@@ -418,7 +432,7 @@ _BUILD_TYPE_HINTS: tuple[str, ...] = (
 
 def _infer_build_type_hint(db_path: Path, *, rel_path: str = "") -> str:
     """Infer a short build-type hint from the database directory name (linear scan)."""
-    if rel_path == "compile_commands.json":
+    if not rel_path or "/" not in rel_path or rel_path.startswith("../"):
         return ""
     name = db_path.parent.name.lower()
     for hint in _BUILD_TYPE_HINTS:
@@ -525,22 +539,39 @@ def _raw_root_aliases(source_path: Path, resolved_root: Path) -> tuple[Path, ...
     return tuple(aliases)
 
 
-def find_all_compile_commands(start_path: Path) -> list[Path]:
+def find_all_compile_commands(start_path: Path, *, skip_symlinks: bool = False) -> list[Path]:
     """Walk upward from ``start_path`` to locate all ``compile_commands.json`` files."""
     cur = start_path.resolve()
     if cur.is_file():
         cur = cur.parent
     found: list[Path] = []
     seen: set[str] = set()
+    seen_symlinks: set[str] = set()
 
     def _add(cand: Path, base: Path) -> None:
         if _has_symlink_subdir(base, cand):
             return
-        if cand.is_file():
-            key = canonical_key(cand)
-            if key not in seen:
-                seen.add(key)
+        try:
+            st = os.lstat(cand)
+        except OSError:
+            return
+        if stat.S_ISLNK(st.st_mode):
+            if skip_symlinks or not cand.is_file():
+                return
+            # Track symlink leaves separately so a root symlink like
+            # compile_commands.json -> build-debug/compile_commands.json never
+            # shadows the real target in ``seen``.
+            sym_key = os.path.normcase(os.path.abspath(cand))
+            if sym_key not in seen_symlinks:
+                seen_symlinks.add(sym_key)
                 found.append(cand)
+            return
+        if not stat.S_ISREG(st.st_mode):
+            return
+        key = canonical_key(cand)
+        if key not in seen:
+            seen.add(key)
+            found.append(cand)
 
     for parent in (cur, *cur.parents):
         for rel in _COMPILE_DB_REL_CANDIDATES:
@@ -773,18 +804,22 @@ def list_compile_dbs(
 ) -> list[CompileDbInfo]:
     """List discovered ``compile_commands.json`` files with trust & entry metadata.
 
-    Symlinked databases and intermediate directories are skipped. For untrusted
-    databases, the file is NEVER read or parsed (``has_entry_for_file=None``).
-    Trusted databases are checked via :func:`_load_trusted_index` (SHA-256 verified
-    before JSON decoding) and cached results are reused.
+    Results are confined to the project root inferred from ``source_path`` (and
+    intersected with ``workspace_root`` when provided) so every returned database
+    is selectable by :func:`~vice_core.registry.compile_source`. Symlinked
+    databases and intermediate directories are skipped. For untrusted databases,
+    the file is NEVER read or parsed (``has_entry_for_file=None``). Trusted
+    databases are checked via :func:`_load_trusted_index` (SHA-256 verified before
+    JSON decoding) and cached results are reused.
     """
     store = trust_store or WorkspaceTrustStore()
+    inferred_root = _infer_project_root(source_path)
     resolved_ws = workspace_root.resolve() if workspace_root is not None else None
-    base_root = resolved_ws if resolved_ws is not None else _infer_project_root(source_path)
+    rel_base = resolved_ws if resolved_ws is not None else inferred_root
     lookup_keys = _lookup_keys(source_path)
     results: list[CompileDbInfo] = []
 
-    for cand in find_all_compile_commands(source_path):
+    for cand in find_all_compile_commands(source_path, skip_symlinks=True):
         if len(results) >= MAX_DISCOVERED_DBS:
             break
         try:
@@ -797,6 +832,12 @@ def list_compile_dbs(
             cand_resolved = cand.resolve()
         except (OSError, RuntimeError):
             continue
+        if (
+            not cand.is_relative_to(inferred_root)
+            or not cand_resolved.is_relative_to(inferred_root)
+            or _has_symlink_subdir(inferred_root, cand)
+        ):
+            continue
         if resolved_ws is not None and (
             not cand.is_relative_to(resolved_ws)
             or not cand_resolved.is_relative_to(resolved_ws)
@@ -804,18 +845,53 @@ def list_compile_dbs(
         ):
             continue
 
-        if cand.is_relative_to(base_root):
-            rel_path = cand.relative_to(base_root).as_posix()
-        else:
-            try:
-                rel_path = Path(os.path.relpath(cand, base_root)).as_posix()
-            except ValueError:
-                rel_path = cand.as_posix()
-        build_type_hint = _infer_build_type_hint(cand, rel_path=rel_path)
+        rel_path = cand.relative_to(rel_base).as_posix()
+        rel_from_project = cand.relative_to(inferred_root).as_posix()
+        build_type_hint = _infer_build_type_hint(cand, rel_path=rel_from_project)
 
         try:
             entries = _load_trusted_index(cand, store)
-        except (OSError, ValueError):
+        except CompileDbTooLargeError:
+            try:
+                expected = store.trusted_digest(cand)
+            except (OSError, ValueError, RuntimeError):
+                expected = None
+            if not expected:
+                is_trusted = False
+            else:
+                try:
+                    actual = sha256_regular_file_nofollow(cand, max_bytes=MAX_TRUST_FILE_BYTES)
+                except (PathConfinementError, OSError):
+                    is_trusted = False
+                else:
+                    is_trusted = actual == expected
+            results.append(
+                CompileDbInfo(
+                    path=str(cand),
+                    rel_path=rel_path,
+                    trusted=is_trusted,
+                    has_entry_for_file=None,
+                    build_type_hint=build_type_hint,
+                    error="oversized" if is_trusted else "",
+                )
+            )
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
+            # _build_index() only runs after store.read_trusted_bytes() verifies
+            # the exact SHA-256 against trust.json, so reaching this means trusted.
+            results.append(
+                CompileDbInfo(
+                    path=str(cand),
+                    rel_path=rel_path,
+                    trusted=True,
+                    has_entry_for_file=None,
+                    build_type_hint=build_type_hint,
+                    error="invalid_json",
+                )
+            )
+            continue
+        except OSError:
+            # Trust SHA-256 could not be verified; fail closed.
             results.append(
                 CompileDbInfo(
                     path=str(cand),
@@ -823,6 +899,7 @@ def list_compile_dbs(
                     trusted=False,
                     has_entry_for_file=None,
                     build_type_hint=build_type_hint,
+                    error="unreadable",
                 )
             )
             continue
