@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "vice-core"
 # Single-sourced from ``vice_core.__version__`` (src/vice_core/__init__.py).
 dynamic = ["version"]
-description = "Local-first Compiler Explorer engine for Vim and Neovim"
+description = "Local-first Compiler Explorer engine for Vim, Neovim, VS Code, and Emacs"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -63,7 +63,8 @@ dev = [
 vice = "vice_core.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/vstiago/vice"
+Homepage = "https://vstiago.github.io/vice/"
+Documentation = "https://vstiago.github.io/vice/docs.html"
 Repository = "https://github.com/vstiago/vice"
 Issues = "https://github.com/vstiago/vice/issues"
 Changelog = "https://github.com/vstiago/vice/blob/main/CHANGELOG.md"

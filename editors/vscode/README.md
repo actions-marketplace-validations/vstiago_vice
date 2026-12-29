@@ -1,6 +1,6 @@
 # `vice` for VS Code
 
-A thin, zero-runtime-dependency VS Code client for [`vice`](https://github.com/vstiago/vice) that talks directly to `vice serve` over binary NDJSON JSON-RPC 2.0 (no LSP overhead).
+A thin, zero-runtime-dependency VS Code client for [`vice`](https://vstiago.github.io/vice/) ([VS Code docs](https://vstiago.github.io/vice/editors.html#vscode) · [GitHub](https://github.com/vstiago/vice)) that talks directly to `vice serve` over binary NDJSON JSON-RPC 2.0 (no LSP overhead).
 
 ![vice live side-by-side disassembly, 16-color sync, source cost heatmap, optimization remarks, and offline opcode hover in VS Code](https://raw.githubusercontent.com/vstiago/vice/main/docs/assets/vscode-live-sync.png)
 
@@ -46,9 +46,15 @@ If `vice.pythonPath` is unset, the extension tries `vice` on `PATH` and then pla
 
 ## Installation
 
-- **VS Code Marketplace**: search for `vstiago.vice-vscode` (published on tagged releases when `VSCODE_PUBLISH=true`).
-- **Open VSX** (VSCodium & compatible editors): search for `vstiago.vice-vscode` (published on tagged releases when `OPENVSX_PUBLISH=true`).
-- **GitHub Releases**: download `vice-vscode-<version>.vsix` and install via `code --install-extension vice-vscode-<version>.vsix`.
+- **VS Code Marketplace**: [vstiago.vice-vscode](https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode) — install via Quick Open or CLI:
+  ```bash
+  code --install-extension vstiago.vice-vscode
+  ```
+- **Open VSX** (VSCodium, Cursor, Windsurf, Theia, etc.): [vstiago/vice-vscode](https://open-vsx.org/extension/vstiago/vice-vscode) — install via CLI:
+  ```bash
+  codium --install-extension vstiago.vice-vscode
+  ```
+- **GitHub Releases**: download `vice-vscode-<version>.vsix` from [Releases](https://github.com/vstiago/vice/releases) and install via `code --install-extension vice-vscode-<version>.vsix`.
 
 ## Development
 

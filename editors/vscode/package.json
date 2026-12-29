@@ -14,6 +14,10 @@
     "type": "git",
     "url": "https://github.com/vstiago/vice"
   },
+  "homepage": "https://vstiago.github.io/vice/",
+  "bugs": {
+    "url": "https://github.com/vstiago/vice/issues"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>vice — Local Compiler Explorer for Vim &amp; Neovim</title>
-  <meta name="description" content="Fast, local-first live Compiler Explorer for Vim (8.2+/9+) and Neovim (0.10+) on Linux, Windows &amp; macOS. Zero web APIs, zero third-party Python dependencies.">
+  <title>vice — Local Compiler Explorer for Vim, Neovim, VS Code &amp; Emacs</title>
+  <meta name="description" content="Fast, local-first live Compiler Explorer for Vim (8.2+/9+), Neovim (0.10+), VS Code (Marketplace &amp; Open VSX), and Emacs (27.1+) on Linux, Windows &amp; macOS. Zero web APIs, zero third-party Python dependencies.">
   <meta name="theme-color" content="#13141c">
   <link rel="canonical" href="https://vstiago.github.io/vice/">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -400,6 +400,26 @@
       padding: 2px 8px;
       border-radius: 6px;
     }
+    .card-flex {
+      display: flex;
+      flex-direction: column;
+    }
+    .card-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-top: auto;
+      padding-top: 14px;
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+    .code-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      margin-top: 12px;
+      font-size: 0.9rem;
+    }
 
     /* Code blocks */
     .code-wrap {
@@ -512,11 +532,11 @@
       </a>
       <nav class="links" aria-label="Primary">
         <a href="#demos">Demos</a>
+        <a href="#editors">Editors</a>
         <a href="#features">Features</a>
         <a href="#install">Install</a>
-        <a href="#commands">Commands</a>
-        <a href="docs.html">Docs</a>
-        <a href="https://github.com/vstiago/vice/blob/main/SECURITY.md">Security</a>
+        <a href="docs.html">Vim Docs</a>
+        <a href="editors.html">VS Code &amp; Emacs</a>
         <a href="https://github.com/vstiago/vice">GitHub</a>
       </nav>
     </div>
@@ -532,7 +552,8 @@
         </p>
         <div class="cta-row">
           <a class="btn btn-primary" href="#install">Install in 30s</a>
-          <a class="btn btn-secondary" href="docs.html">Read Vim Docs</a>
+          <a class="btn btn-secondary" href="editors.html">VS Code &amp; Emacs Docs</a>
+          <a class="btn btn-secondary" href="docs.html">Vim / Neovim Docs</a>
           <a class="btn btn-secondary" href="https://github.com/vstiago/vice">View on GitHub</a>
         </div>
         <div class="stats-bar">
@@ -565,6 +586,8 @@
 
         <div class="tabs" role="tablist" aria-label="Demos">
           <button class="tab-btn active" role="tab" aria-selected="true" data-demo="live">Live Sync</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-demo="vscode">VS Code</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-demo="vscode-compare">VS Code Compare</button>
           <button class="tab-btn" role="tab" aria-selected="false" data-demo="compare">Side-by-Side Compare</button>
           <button class="tab-btn" role="tab" aria-selected="false" data-demo="cfg">CFG &amp; MCA Heatmap</button>
           <button class="tab-btn" role="tab" aria-selected="false" data-demo="cuda">CUDA PTX</button>
@@ -590,6 +613,20 @@
             <img src="assets/demo-live-sync.gif" alt="Live C++ compilation and bidirectional highlight sync in vice" width="960" height="540">
             <div class="demo-caption">
               Type in your buffer and watch demangled assembly update asynchronously over binary NDJSON JSON-RPC 2.0 with color-coded bidirectional source&harr;assembly line mappings.
+            </div>
+          </div>
+
+          <div class="demo-panel" data-panel="vscode">
+            <img src="assets/vscode-live-sync.png" alt="vice live side-by-side disassembly, 16-color sync, source cost heatmap, optimization remarks, and offline opcode hover in VS Code" width="1280" height="610" loading="lazy">
+            <div class="demo-caption">
+              Run <code>Vice: Open Compiler Output</code> in <a href="editors.html#vscode">VS Code or VSCodium</a> for 16-color bidirectional sync, source cost heatmaps, optimization remarks, CodeLens counts, and offline opcode hover.
+            </div>
+          </div>
+
+          <div class="demo-panel" data-panel="vscode-compare">
+            <img src="assets/vscode-compare.png" alt="vice side-by-side compiler flag comparison with semantic diff markers in VS Code" width="1280" height="490" loading="lazy">
+            <div class="demo-caption">
+              Compare compilers or flags inside <a href="editors.html#vscode">VS Code</a> with <code>Vice: Compare Two Compilers / Flags</code> and server-cached label-normalized <code>+</code>/<code>-</code>/<code>~</code> semantic diff markers.
             </div>
           </div>
 
@@ -645,9 +682,51 @@
           <div class="demo-panel" data-panel="emacs">
             <img src="assets/demo-emacs.gif" alt="Emacs vice-mode live assembly mirror over vice serve JSON-RPC" width="960" height="540" loading="lazy">
             <div class="demo-caption">
-              Use the thin Emacs client (<code>editors/emacs/vice.el</code>) with <code>M-x vice-open</code> to stream live assembly over <code>vice serve</code> JSON-RPC 2.0.
+              Use the thin <a href="editors.html#emacs">Emacs client</a> (<code>editors/emacs/vice.el</code>) with <code>M-x vice-open</code> to stream live assembly over <code>vice serve</code> JSON-RPC 2.0.
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="editors">
+      <div class="container">
+        <div class="section-head">
+          <h2>Official Editor Extensions &amp; Clients</h2>
+          <p>Choose your editor — every client connects directly to the same local <code>vice-core</code> engine over NDJSON JSON-RPC 2.0 (no LSP overhead).</p>
+        </div>
+
+        <div class="grid">
+          <article class="card card-flex">
+            <span class="card-tag tag-green">Native Plugin</span>
+            <h3>Vim &amp; Neovim</h3>
+            <p>Full-featured Vimscript runtime (Vim 8.2+/9+) plus idiomatic Neovim 0.10+ Lua API with zero <code>+python3</code> builds. Includes CFG jump arrows, MCA heatmaps, <code>:VicePasses</code>, <code>:ViceInspectBin</code>, <code>:ViceProfile</code>, <code>:ViceSize</code>, and <code>nvim-dap</code> / <code>:Termdebug</code> PC sync.</p>
+            <div class="card-links">
+              <a href="docs.html">Vim Docs</a>
+              <a href="#install">Install</a>
+            </div>
+          </article>
+
+          <article class="card card-flex">
+            <span class="card-tag tag-blue">Marketplace &amp; Open VSX</span>
+            <h3>VS Code &amp; VSCodium</h3>
+            <p>Official <code>vstiago.vice-vscode</code> extension with zero runtime npm deps: read-only <code>vice://</code> panes, 16-color sync, side-by-side compare diff, offline opcode hover, register/SSA highlights, CodeLens counts, source cost heatmaps, optimization remarks, and Workspace Trust.</p>
+            <div class="card-links">
+              <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a>
+              <a href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX</a>
+              <a href="editors.html#vscode">Docs</a>
+            </div>
+          </article>
+
+          <article class="card card-flex">
+            <span class="card-tag tag-purple">Zero-Dep Elisp</span>
+            <h3>Emacs (27.1+)</h3>
+            <p>Thin <code>editors/emacs/vice.el</code> client using built-in <code>make-process</code> with no MELPA dependencies: <code>M-x vice-open</code> compiler completion, 16-color dark/light sync overlays, offline opcode lookup, <code>:risky t</code> command safety, and exponential crash backoff.</p>
+            <div class="card-links">
+              <a href="editors.html#emacs">Docs</a>
+              <a href="#install">Install</a>
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -656,7 +735,7 @@
       <div class="container">
         <div class="section-head">
           <h2>Built for Daily Systems &amp; Compiler Work</h2>
-          <p>One stdlib-only Python 3.11+ engine powers Vim, Neovim, standalone CLI scripts, CI pipelines, and AI agents.</p>
+          <p>One stdlib-only Python 3.11+ engine powers Vim, Neovim, VS Code, Emacs, standalone CLI scripts, CI pipelines, and AI agents.</p>
         </div>
 
         <div class="grid">
@@ -741,6 +820,7 @@
           <button class="tab-btn" role="tab" aria-selected="false" data-install="vimplug">Vim (vim-plug)</button>
           <button class="tab-btn" role="tab" aria-selected="false" data-install="native">Native Packages</button>
           <button class="tab-btn" role="tab" aria-selected="false" data-install="vscode">VS Code</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-install="emacs">Emacs</button>
           <button class="tab-btn" role="tab" aria-selected="false" data-install="cli">CLI &amp; MCP</button>
         </div>
 
@@ -807,19 +887,47 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
         <div class="install-panel" data-install-panel="vscode">
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
-            <pre><code># Thin zero-dependency VS Code client talking directly to `vice serve` (no LSP)
-git clone https://github.com/vstiago/vice.git
-cd vice/editors/vscode
-npm run compile
-# Launch Extension Development Host (F5) or package with `npx @vscode/vsce package`</code></pre>
+            <pre><code># 1. Install the zero-dep vice-core engine (Python 3.11+)
+pip install vice-core
+
+# 2. Install the extension from VS Code Marketplace or Open VSX
+code --install-extension vstiago.vice-vscode
+# VSCodium / Cursor / Windsurf / Theia:
+codium --install-extension vstiago.vice-vscode</code></pre>
+          </div>
+          <div class="code-links">
+            <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a>
+            <a href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX Registry</a>
+            <a href="https://github.com/vstiago/vice/releases">GitHub Releases (.vsix)</a>
+            <a href="editors.html#vscode">VS Code Documentation</a>
+          </div>
+        </div>
+
+        <div class="install-panel" data-install-panel="emacs">
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">Copy</button>
+            <pre><code># 1. Install the zero-dep vice-core engine (Python 3.11+)
+pip install vice-core</code></pre>
+          </div>
+          <p class="code-note">Add <code>editors/emacs/</code> to your <code>load-path</code> (Emacs 27.1+, zero external ELPA packages):</p>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">Copy</button>
+            <pre><code>(add-to-list 'load-path "/path/to/vice/editors/emacs")
+(require 'vice)</code></pre>
+          </div>
+          <div class="code-links">
+            <a href="editors.html#emacs">Emacs Documentation</a>
+            <a href="https://github.com/vstiago/vice/blob/main/editors/emacs/README.md">editors/emacs/README.md</a>
           </div>
         </div>
 
         <div class="install-panel" data-install-panel="cli">
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
-            <pre><code># Install standalone CLI &amp; MCP server from GitHub (zero third-party deps)
-pipx install git+https://github.com/vstiago/vice
+            <pre><code># Install standalone CLI &amp; MCP server (zero third-party deps)
+pipx install vice-core
+# Or from source:
+# pipx install git+https://github.com/vstiago/vice
 
 # Compile a file to structured Schema v1 JSON
 vice compile math.cpp --compiler clang --args="-O2" --format json
@@ -845,7 +953,7 @@ vice mcp --workspace-root .</code></pre>
       <div class="container">
         <div class="section-head">
           <h2>Essential Commands</h2>
-          <p>Shared identically across classic Vim and Neovim — browse the full searchable <a href="docs.html">online HTML Vim documentation</a> (or run <code>:help vice</code>).</p>
+          <p>Shared identically across classic Vim and Neovim — browse the full searchable <a href="docs.html">Vim / Neovim HTML docs</a> (or run <code>:help vice</code>), or see <a href="editors.html">VS Code &amp; Emacs commands and settings</a>.</p>
         </div>
 
         <div class="table-wrap">
@@ -937,6 +1045,9 @@ vice mcp --workspace-root .</code></pre>
       <div><strong>vice</strong> &mdash; MIT Licensed &bull; Built by <a href="https://github.com/vstiago">Tiago Vieira da Silva</a></div>
       <div class="footer-links">
         <a href="docs.html">Vim Docs (HTML)</a>
+        <a href="editors.html">VS Code &amp; Emacs Docs</a>
+        <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a>
+        <a href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX</a>
         <a href="https://github.com/vstiago/vice">Repository</a>
         <a href="https://github.com/vstiago/vice/releases">Releases</a>
         <a href="https://github.com/vstiago/vice/blob/main/docs/ARCHITECTURE.md">Architecture</a>
@@ -951,6 +1062,8 @@ vice mcp --workspace-root .</code></pre>
     (function () {
       var demoCommands = {
         live: ":ViceOpen clang -O2",
+        vscode: "Ctrl+Shift+P \u2192 Vice: Open Compiler Output",
+        "vscode-compare": "Ctrl+Shift+P \u2192 Vice: Compare Two Compilers / Flags",
         compare: ":ViceCompare clang -O0 vs clang -O2",
         cfg: ":ViceToggleJumps  |  :ViceMcaHeatmap",
         cuda: ":ViceOpen cuda-ptx -O3 --gpu-architecture=sm_80",

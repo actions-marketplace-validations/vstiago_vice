@@ -1,8 +1,10 @@
-# vice — Local Compiler Explorer for Vim & Neovim
+# vice — Local Compiler Explorer for Vim, Neovim, VS Code & Emacs
 
-**`vice`** brings a fast, local-first, live Compiler Explorer directly into **Vim (8.2+/9+)** and **Neovim (0.10+)** on **Windows** and **Linux**.
+**`vice`** brings a fast, local-first, live Compiler Explorer directly into **Vim (8.2+/9+)**, **Neovim (0.10+)**, **VS Code** ([Marketplace](https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode) / [Open VSX](https://open-vsx.org/extension/vstiago/vice-vscode)), and **Emacs (27.1+)** on **Linux**, **Windows**, and **macOS**.
 
 No web APIs, no uploading private code, no embedded `+python3` build headaches, and **zero runtime third-party Python dependencies**.
+
+**[Website](https://vstiago.github.io/vice/) · [Vim / Neovim Docs](https://vstiago.github.io/vice/docs.html) · [VS Code & Emacs Docs](https://vstiago.github.io/vice/editors.html)**
 
 ---
 
@@ -250,9 +252,10 @@ steps:
 
 ---
 
-## VS Code Extension & Plugin Ecosystem
+## Editor Extensions (VS Code, Open VSX, Emacs) & Plugin Ecosystem
 
-- **VS Code (`editors/vscode/`)**: A thin, zero-runtime-dependency TypeScript extension communicating directly with `vice serve` over binary NDJSON JSON-RPC 2.0 (no LSP). Supports `vice://` live panes, 16-color sync decorations, side-by-side compare diff, offline opcode hover, register/SSA highlights, `[N insns]` CodeLens, Diagnostics, and `Vice: Trust Project Config`. See [editors/vscode/README.md](editors/vscode/README.md).
+- **VS Code & VSCodium (`editors/vscode/`)**: A thin, zero-runtime-dependency TypeScript extension communicating directly with `vice serve` over binary NDJSON JSON-RPC 2.0 (no LSP). Available on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode) and [Open VSX](https://open-vsx.org/extension/vstiago/vice-vscode) (`vstiago.vice-vscode`). Supports `vice://` live panes, 16-color sync decorations, side-by-side compare diff, offline opcode hover, register/SSA highlights, `[N insns]` CodeLens, source cost heatmaps, optimization remarks, Diagnostics, and `Vice: Trust Project Config`. See the [online VS Code & Emacs docs](https://vstiago.github.io/vice/editors.html#vscode) or [editors/vscode/README.md](editors/vscode/README.md).
+- **Emacs (`editors/emacs/`)**: A thin, zero-external-dependency Emacs 27.1+ client (`vice.el`) communicating directly with `vice serve` over async UTF-8 NDJSON JSON-RPC 2.0 with 16-color light/dark sync overlays, compiler completion, offline opcode lookup, `:risky t` command safety, and exponential crash backoff. See the [online Emacs docs](https://vstiago.github.io/vice/editors.html#emacs) or [editors/emacs/README.md](editors/emacs/README.md).
 - **Third-Party & Out-of-Core ML Plugins**: Register adapters via `vice.compilers` Python entry points — see [docs/WRITING_A_PLUGIN.md](docs/WRITING_A_PLUGIN.md) and the trust-gated Triton / TorchInductor / JAX reference scaffold in [examples/vice-ml-plugin/](examples/vice-ml-plugin/).
 
 ---

@@ -1,6 +1,6 @@
 # `vice` for Emacs
 
-A thin, zero-external-dependency Emacs (27.1+) client for [`vice`](https://github.com/vstiago/vice) that talks directly to `vice serve` over async UTF-8 NDJSON JSON-RPC 2.0 via `make-process`.
+A thin, zero-external-dependency Emacs (27.1+) client for [`vice`](https://vstiago.github.io/vice/) ([Emacs docs](https://vstiago.github.io/vice/editors.html#emacs) · [GitHub](https://github.com/vstiago/vice)) that talks directly to `vice serve` over async UTF-8 NDJSON JSON-RPC 2.0 via `make-process`.
 
 ## Prerequisites
 

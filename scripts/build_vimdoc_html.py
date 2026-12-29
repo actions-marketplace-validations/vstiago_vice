@@ -712,6 +712,7 @@ def build_html(raw_doc: str) -> str:
         <a href="#vice-commands">Commands</a>
         <a href="#vice-options">Options</a>
         <a href="#vice-lua">Lua API</a>
+        <a href="editors.html">VS Code &amp; Emacs</a>
         <a href="https://github.com/vstiago/vice">GitHub</a>
       </nav>
     </div>
@@ -730,6 +731,7 @@ def build_html(raw_doc: str) -> str:
       <div class="sidebar-meta">
         Generated directly from <a href="https://github.com/vstiago/vice/blob/main/doc/vice.txt"><code>doc/vice.txt</code></a>.
         In Vim/Neovim, run <code>:help vice</code>.
+        Using VS Code or Emacs? See <a href="editors.html">VS Code &amp; Emacs Docs</a>.
       </div>
     </aside>
 
@@ -744,7 +746,9 @@ def build_html(raw_doc: str) -> str:
   </div>
 
   <footer>
-    <a href="index.html">vice</a> &middot; MIT License &middot;
+    <a href="index.html">vice</a> &middot;
+    <a href="editors.html">VS Code &amp; Emacs Docs</a> &middot;
+    MIT License &middot;
     <a href="https://github.com/vstiago/vice">github.com/vstiago/vice</a>
   </footer>
 
