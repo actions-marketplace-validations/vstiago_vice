@@ -1,12 +1,103 @@
 # Work Breakdown Structure (WBS)
 
-> Milestones **M0–M16** are tracked historically in [GitHub Milestones](https://github.com/vstiago/vice/milestones?state=all). This document tracks the active Work Breakdown Structure starting with **M17**.
+> Milestones **M0–M17** are completed / tracked historically in [GitHub Milestones](https://github.com/vstiago/vice/milestones?state=all) (**M17** shipped in `v0.9.0` and is retained below for reference). This document tracks the active Work Breakdown Structure starting with **M18** and **M19**.
 
 ---
 
-## M17: Security Hardening, Adapter Correctness & UX Polish & v0.9.0 Release
+## M18: Native Multi-Editor Polish, Zero-Friction Onboarding & Shared Indexing & v0.10.0 Release
 
-- **GitHub Milestone:** [M17 (#18)](https://github.com/vstiago/vice/milestone/18)
+- **GitHub Milestone:** [M18 (#19)](https://github.com/vstiago/vice/milestone/19)
+- **Baseline:** Post-`v0.9.2` multi-editor UX & architecture evaluation
+- **Scope:** 5 Epics, 13 Tasks (18 GitHub issues: `#403`–`#420`)
+
+### Epic Summary (M18)
+
+| WBS | Epic | Issue | Priority | Areas | Tasks |
+|---|---|---|---|---|---|
+| **18.1** | VS Code Zero-Friction Onboarding, Bundled Engine & Native Chrome | [#403](https://github.com/vstiago/vice/issues/403) | P0 | `area:vscode`, `area:release` | 2 (`18.1.1`–`18.1.2`) |
+| **18.2** | VS Code Native IDE Ergonomics, Source Hover & Visual Layering | [#406](https://github.com/vstiago/vice/issues/406) | P0 | `area:vscode` | 3 (`18.2.1`–`18.2.3`) |
+| **18.3** | Shared Indexing, Multi-Build DB Switcher & Elided-Line Classification (`vice-core`) | [#410](https://github.com/vstiago/vice/issues/410) | P1 | `area:core`, `area:security` | 3 (`18.3.1`–`18.3.3`) |
+| **18.4** | Native Vim, Neovim & Emacs Ergonomics & Cross-Editor Navigation | [#414](https://github.com/vstiago/vice/issues/414) | P1 | `area:vim`, `area:neovim`, `area:emacs` | 3 (`18.4.1`–`18.4.3`) |
+| **18.5** | Documentation Sync & `v0.10.0` Release Prep | [#418](https://github.com/vstiago/vice/issues/418) | P1 | `area:docs`, `area:release` | 2 (`18.5.1`–`18.5.2`) |
+
+### [18.1] VS Code Zero-Friction Onboarding, Bundled Engine & Native Chrome — [#403](https://github.com/vstiago/vice/issues/403)
+- [ ] `18.1.1` Bundle `src/vice_core/` into `.vsix` & implement zero-install Python 3.11+ discovery with guided recovery — [#404](https://github.com/vstiago/vice/issues/404) · `P0` · `area:vscode` `area:release` `area:security`
+- [ ] `18.1.2` Add VS Code discoverability chrome (`editor/title`, context menus, keybindings, walkthrough) & 3-tier TextMate grammars — [#405](https://github.com/vstiago/vice/issues/405) · `P0` · `area:vscode`
+
+### [18.2] VS Code Native IDE Ergonomics, Source Hover & Visual Layering — [#406](https://github.com/vstiago/vice/issues/406)
+- [ ] `18.2.1` Replace per-line CodeLens with clickable function-level CodeLens & add 0 ms source-line hover — [#407](https://github.com/vstiago/vice/issues/407) · `P0` · `area:vscode`
+- [ ] `18.2.2` Upgrade VS Code Status Bar into Action Hub QuickPick & replace raw Compare/Trust prompts — [#408](https://github.com/vstiago/vice/issues/408) · `P0` · `area:vscode`
+- [ ] `18.2.3` Unify VS Code EOL badge composer, add Heat-vs-Sync mutual exclusion & function-scope register highlights — [#409](https://github.com/vstiago/vice/issues/409) · `P1` · `area:vscode`
+
+### [18.3] Shared Indexing, Multi-Build DB Switcher & Elided-Line Classification (`vice-core`) — [#410](https://github.com/vstiago/vice/issues/410)
+- [ ] `18.3.1` Add `pane_symbols` RPC (function spans + label defs/refs across 28 adapters) & shared `rewrite_opt_level` helper — [#411](https://github.com/vstiago/vice/issues/411) · `P1` · `area:core` `area:compilers`
+- [ ] `18.3.2` Add trust-gated `list_compile_dbs` RPC & `CompileRequest.compile_db_path` override — [#412](https://github.com/vstiago/vice/issues/412) · `P1` · `area:core` `area:security`
+- [ ] `18.3.3` Add pure stdlib `elided_lines` classifier in `source_cost.py` for opt-in dead/optimized-out line dimming — [#413](https://github.com/vstiago/vice/issues/413) · `P2` · `area:core`
+
+### [18.4] Native Vim, Neovim & Emacs Ergonomics & Cross-Editor Navigation — [#414](https://github.com/vstiago/vice/issues/414)
+- [ ] `18.4.1` Upgrade Emacs `vice.el` into an idiomatic package (`vice-mode`, `font-lock`, `eldoc`, `imenu`, cursor sync & stale dim) — [#415](https://github.com/vstiago/vice/issues/415) · `P0` · `area:emacs`
+- [ ] `18.4.2` Add `:ViceOpt`, pre-filled `<Plug>(ViceFlags)`, `:ViceCompiler`, `:VicePeek`, Heat-vs-Sync exclusion & Vim 8.2 statusline summary — [#416](https://github.com/vstiago/vice/issues/416) · `P1` · `area:vim` `area:neovim`
+- [ ] `18.4.3` Wire `pane_symbols`, `list_compile_dbs` pickers & opt-in dead-line dimming across VS Code, Vim, Neovim & Emacs — [#417](https://github.com/vstiago/vice/issues/417) · `P1` · `area:vscode` `area:vim` `area:neovim` `area:emacs`
+
+### [18.5] Documentation Sync & `v0.10.0` Release Prep — [#418](https://github.com/vstiago/vice/issues/418)
+- [ ] `18.5.1` Update `website/editors.html`, `website/index.html`, `doc/vice.txt`, `website/docs.html` & extension READMEs for M18 — [#419](https://github.com/vstiago/vice/issues/419) · `P1` · `area:docs`
+- [ ] `18.5.2` Refresh demos/screenshots, verify full CI matrix, update `CHANGELOG.md` & cut `v0.10.0` — [#420](https://github.com/vstiago/vice/issues/420) · `P1` · `area:release`
+
+---
+
+## M19: Deep Engine Views in VS Code & Emacs, C++ Ergonomics & v0.11.0 Release
+
+- **GitHub Milestone:** [M19 (#20)](https://github.com/vstiago/vice/milestone/20)
+- **Baseline:** Follow-on to M18 (`v0.10.0`)
+- **Scope:** 4 Epics, 10 Tasks (14 GitHub issues: `#421`–`#434`)
+
+### Epic Summary (M19)
+
+| WBS | Epic | Issue | Priority | Areas | Tasks |
+|---|---|---|---|---|---|
+| **19.1** | Unified VS Code `vice` Activity Bar & Deep Analysis Views | [#421](https://github.com/vstiago/vice/issues/421) | P1 | `area:vscode` | 4 (`19.1.1`–`19.1.4`) |
+| **19.2** | Deep Analysis Views & Magit-Style Dispatch in Emacs | [#426](https://github.com/vstiago/vice/issues/426) | P2 | `area:emacs` | 2 (`19.2.1`–`19.2.2`) |
+| **19.3** | Non-Mutating C++ Header Emission, Template Instantiation & Cross-Compiler Flags | [#429](https://github.com/vstiago/vice/issues/429) | P2 | `area:core`, `area:compilers`, `area:vscode`, `area:vim`, `area:neovim`, `area:emacs` | 3 (`19.3.1`–`19.3.3`) |
+| **19.4** | Documentation Sync & `v0.11.0` Release Prep | [#433](https://github.com/vstiago/vice/issues/433) | P1 | `area:docs`, `area:release` | 1 (`19.4.1`) |
+
+### [19.1] Unified VS Code `vice` Activity Bar & Deep Analysis Views — [#421](https://github.com/vstiago/vice/issues/421)
+- [ ] `19.1.1` Add unified `vice` Activity Bar container & Optimization Passes TreeView with native `vscode.diff` IR viewer — [#422](https://github.com/vstiago/vice/issues/422) · `P1` · `area:vscode`
+- [ ] `19.1.2` Add Binary Symbols (`inspect_binary`), Binary Size TreeView (`size_report`) & Profile Hotspots (`profile_overlay`) in VS Code — [#423](https://github.com/vstiago/vice/issues/423) · `P1` · `area:vscode`
+- [ ] `19.1.3` Add Git/Manual Snapshot, Inline CFG Jump Arrows, MCA Heatmap & Compiler Matrix in VS Code — [#424](https://github.com/vstiago/vice/issues/424) · `P1` · `area:vscode`
+- [ ] `19.1.4` Add opt-in zero-dependency vanilla SVG 2D CFG Graph Webview in VS Code — [#425](https://github.com/vstiago/vice/issues/425) · `P2` · `area:vscode`
+
+### [19.2] Deep Analysis Views & Magit-Style Dispatch in Emacs — [#426](https://github.com/vstiago/vice/issues/426)
+- [ ] `19.2.1` Add `tabulated-list-mode` views for `vice-matrix`, `vice-passes` & `vice-inspect-bin` in Emacs — [#427](https://github.com/vstiago/vice/issues/427) · `P2` · `area:emacs`
+- [ ] `19.2.2` Add `outline-mode` `vice-size`, `compilation-mode` `vice-profile`, `vice-snapshot`, inline CFG arrows, `flymake` & `transient` dispatch — [#428](https://github.com/vstiago/vice/issues/428) · `P2` · `area:emacs`
+
+### [19.3] Non-Mutating C++ Header Emission, Template Instantiation & Cross-Compiler Flags — [#429](https://github.com/vstiago/vice/issues/429)
+- [ ] `19.3.1` Add opt-in `CompileRequest.emit_unused` & append-only `#line` `virtual_trailer` in `vice-core` — [#430](https://github.com/vstiago/vice/issues/430) · `P2` · `area:core` `area:compilers` `area:security`
+- [ ] `19.3.2` Expose non-mutating `Instantiate…`, `:ViceInstantiate`, `vice-instantiate` & empty-output hints across all 4 editors — [#431](https://github.com/vstiago/vice/issues/431) · `P2` · `area:vscode` `area:vim` `area:neovim` `area:emacs`
+- [ ] `19.3.3` Add explicit, transparent GCC/Clang <-> MSVC cross-compiler flag translation helper — [#432](https://github.com/vstiago/vice/issues/432) · `P2` · `area:core` `area:compilers`
+
+### [19.4] Documentation Sync & `v0.11.0` Release Prep — [#433](https://github.com/vstiago/vice/issues/433)
+- [ ] `19.4.1` Update `website/editors.html`, `doc/vice.txt`, `docs/USE_CASES.md`, `CHANGELOG.md` & cut `v0.11.0` — [#434](https://github.com/vstiago/vice/issues/434) · `P1` · `area:docs` `area:release`
+
+---
+
+## Explicitly Deferred / Architectural Guardrails
+
+- **No regex rewriting of C++ source bodies**: Injecting `__attribute__((used))` directly into user source risks macro breakage and line-number drift; `19.3.1` uses compiler-native keep flags and an append-only `#line` `virtual_trailer` after EOF instead.
+- **No remote `godbolt.org` fallback in `vice-core` or core clients**: Sending code off-machine contradicts `vice`'s zero-upload local-first identity and `compile_commands.json` fidelity. If desired later, build it strictly as an external opt-in `vice.compilers` entry-point plugin.
+- **No heavy React/bundled Webviews for text panes**: Use native `vscode.diff`, TreeViews, virtual `vice://` documents, and Emacs built-in modes (`tabulated-list-mode`, `outline-mode`, `compilation-mode`); reserve a tiny zero-dep vanilla SVG Webview solely for opt-in 2D CFG graphs (`19.1.4`).
+
+## Global Definition of Done (M18–M19)
+
+- [ ] `vice-core` stays Python 3.11+ stdlib-only (`dependencies = []`), `editors/vscode` keeps zero runtime npm deps, `editors/emacs` keeps zero ELPA deps, and all security boundaries in `AGENTS.md` / `SECURITY.md` remain intact.
+- [ ] `ruff check src tests scripts`, `ruff format --check src tests scripts`, `mypy src`, `pytest -v`, VS Code `typecheck`/`test`, and Emacs `byte-compile-error-on-warn`/ERT pass.
+- [ ] `vice.pythonPath` stays `"scope": "application"` and `vice-command` stays `:risky t`.
+- [ ] `website/editors.html`, `website/index.html`, `doc/vice.txt`, `website/docs.html`, and extension READMEs stay synchronized (`tests/unit/test_website_and_metadata.py`).
+
+---
+
+## M17: Security Hardening, Adapter Correctness & UX Polish & v0.9.0 Release (Completed)
+
+- **GitHub Milestone:** [M17 (#18)](https://github.com/vstiago/vice/milestone/18) *(closed)*
 - **Baseline:** Post-v0.8.0 deep audit at `24d006e`
 - **Scope:** 6 Epics, 19 Tasks (25 GitHub issues: `#338`–`#362`)
 
