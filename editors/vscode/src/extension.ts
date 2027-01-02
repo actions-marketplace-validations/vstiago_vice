@@ -38,7 +38,9 @@ import {
   nextRemarksMode,
   resolveExecutableOnPath,
   resolveGlobalPythonPath,
+  selectOutputLanguageId,
   shouldApplyCompileResult,
+  withLanguageSwitchGuard,
 } from "./protocol";
 import {
   VICE_SCHEME,
@@ -78,6 +80,7 @@ const colorBucketsBySourceUri = new Map<string, Map<number, number>>();
 const asmLinesCache = new Map<string, { version: number; lines: string[] }>();
 const debounceTimers = new Map<string, NodeJS.Timeout>();
 const shownMissingCompilers = new Set<string>();
+const switchingLanguageUris = new Set<string>();
 let extensionPath = "";
 let paneSeq = 1;
 let rpcRestartSeq = 0;
@@ -612,6 +615,10 @@ function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
 function handleDocumentClosed(doc: vscode.TextDocument): void {
   const uriStr = doc.uri.toString();
   if (doc.uri.scheme === VICE_SCHEME) {
+    // VS Code may emit close+open while changing a virtual document's language ID.
+    if (switchingLanguageUris.has(uriStr)) {
+      return;
+    }
     const pane = panesByAsmUri.get(uriStr);
     if (!pane) {
       return;
@@ -722,6 +729,14 @@ async function compilePane(pane: PaneState): Promise<void> {
       pane.isStale = false;
       const text = result.lines.map((ln) => ln.text).join("\n");
       contentProvider.update(pane.asmUri, text || "; (empty assembly output)");
+      await applyOutputLanguage(
+        pane.asmUri,
+        result.compiler?.id ?? pane.compilerId,
+        result.compiler?.target,
+      );
+      if (panesByAsmUri.get(asmKey) !== pane || requestSeq !== pane.gate.latestSeq) {
+        return;
+      }
       const panes = panesBySourceUri.get(srcKey) ?? [];
       if (codeLensProvider && panes[0] === pane) {
         codeLensProvider.setResult(pane.sourceUri, result);
@@ -967,6 +982,30 @@ function handleCursorSelection(e: vscode.TextEditorSelectionChangeEvent): void {
   decorations.applyCursorSyncLines(e.textEditor, anyMapped ? [pos.line] : []);
 }
 
+async function applyOutputLanguage(
+  asmUri: vscode.Uri,
+  compilerId?: string,
+  target?: string,
+): Promise<vscode.TextDocument | undefined> {
+  const asmKey = asmUri.toString();
+  const asmDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === asmKey);
+  if (!asmDoc || switchingLanguageUris.has(asmKey)) {
+    return asmDoc;
+  }
+  const nextLang = selectOutputLanguageId(compilerId, target);
+  if (asmDoc.languageId === nextLang) {
+    return asmDoc;
+  }
+  try {
+    return await withLanguageSwitchGuard(asmKey, switchingLanguageUris, () =>
+      Promise.resolve(vscode.languages.setTextDocumentLanguage(asmDoc, nextLang)),
+    );
+  } catch {
+    // Document may have closed concurrently while switching grammar.
+    return undefined;
+  }
+}
+
 async function openPane(
   sourceEditor: vscode.TextEditor,
   compilerId: string,
@@ -994,7 +1033,11 @@ async function openPane(
 
   contentProvider?.update(asmUri, `; Compiling with ${compilerId}...\n`);
   const asmDoc = await vscode.workspace.openTextDocument(asmUri);
-  await vscode.window.showTextDocument(asmDoc, {
+  const styledDoc = (await applyOutputLanguage(asmUri, compilerId)) ?? asmDoc;
+  if (panesByAsmUri.get(asmUri.toString()) !== pane) {
+    return pane;
+  }
+  await vscode.window.showTextDocument(styledDoc, {
     viewColumn: column,
     preserveFocus: true,
     preview: false,
@@ -1099,8 +1142,28 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.window.onDidChangeTextEditorSelection((e) => handleCursorSelection(e)),
-    vscode.commands.registerCommand("vice.open", async () => {
-      const editor = vscode.window.activeTextEditor;
+    vscode.commands.registerCommand("vice.open", async (targetUri?: unknown) => {
+      let editor: vscode.TextEditor | undefined;
+      if (targetUri instanceof vscode.Uri) {
+        if (targetUri.scheme !== "file") {
+          void vscode.window.showWarningMessage(
+            "vice: Only local file URIs can be opened from Explorer.",
+          );
+          return;
+        }
+        const existing = findVisibleEditor(targetUri.toString());
+        if (existing) {
+          editor = existing;
+        } else {
+          const doc = await vscode.workspace.openTextDocument(targetUri);
+          editor = await vscode.window.showTextDocument(doc, {
+            viewColumn: vscode.ViewColumn.One,
+            preview: false,
+          });
+        }
+      } else {
+        editor = vscode.window.activeTextEditor;
+      }
       if (!editor || editor.document.uri.scheme === VICE_SCHEME) {
         void vscode.window.showWarningMessage("vice: Open a source file before running Vice: Open.");
         return;
@@ -1327,6 +1390,7 @@ export async function deactivate(): Promise<void> {
   colorBucketsBySourceUri.clear();
   asmLinesCache.clear();
   shownMissingCompilers.clear();
+  switchingLanguageUris.clear();
   shownEngineMissingKey = null;
   lastDiscoveryResult = null;
   cachedRpcCommand = null;
