@@ -10,11 +10,16 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { ViceDecorationManager } from "./decorations";
 import {
+  ACTION_HUB_COMMAND,
+  ActionHubActionId,
   COMPARE_VS_O0_COMMAND,
   CompilationResult,
   CompileResponseGate,
+  CompilerDescriptor,
   DiffResult,
   EngineDiscoveryResult,
+  FLAG_HISTORY_STORAGE_KEY,
+  GitSnapshotResult,
   HealthResult,
   PYTHON_DOWNLOAD_URL,
   PaneSymbolsResult,
@@ -23,17 +28,23 @@ import {
   ResolvedRpcCommand,
   RewriteOptLevelResult,
   SourceCostReport,
+  buildActionHubItems,
+  buildComparePresets,
   buildMissingCompilerPrompt,
   buildMissingEngineMessage,
   buildSafePythonEnv,
+  buildTrustQuickPickItems,
+  buildUntrustedBannerPlan,
   classifyOpenTargetUri,
   computeRemarkDecorations,
   computeSourceHeatDecorations,
   discoverRpcEngine,
   findBundledCoreDir,
   findRegisterOrSsaSpans,
+  formatFlagsForInput,
   formatHealthReport,
   formatOptRewriteLabel,
+  formatStatusBarSummary,
   getViceInstallCommand,
   inferAutoOutputLanguageId,
   isRemarksMode,
@@ -43,11 +54,22 @@ import {
   mapLanguageIdToFiletype,
   mapSourceLineToAsmLines,
   nextRemarksMode,
+  normalizePathKey,
+  parseCompareSpec,
+  parseCompilerListResponse,
+  parseFlagHistory,
+  parseGitSnapshotResponse,
+  parseUntrustedDiscoveryResponse,
+  planComparePaneReuse,
   planCompareVsO0Pane,
+  pushFlagHistory,
   resolveExecutableOnPath,
   resolveGlobalPythonPath,
+  sanitizeSingleLineLabel,
   selectOutputLanguageId,
   shouldApplyCompileResult,
+  sortCompilersForPicker,
+  splitCompilerFlags,
   validateCompareVsO0Args,
   validateRevealAsmArgs,
   withLanguageSwitchGuard,
@@ -71,6 +93,9 @@ interface PaneState {
   lastError: string | null;
   isStale: boolean;
   gate: CompileResponseGate;
+  gitRef?: string;
+  gitLabel?: string;
+  gitLines?: string[];
 }
 
 let rpcClient: ViceRpcClient | null = null;
@@ -101,13 +126,20 @@ const paneSymbolsBySourceUri = new Map<string, CachedPaneSymbolsEntry>();
 const paneSymbolsSeqBySourceUri = new Map<string, number>();
 const lastDiffBySourceUri = new Map<string, DiffResult>();
 const diffSeqBySourceUri = new Map<string, number>();
+const compareSeqBySourceUri = new Map<string, number>();
 const colorBucketsBySourceUri = new Map<string, Map<number, number>>();
 const asmLinesCache = new Map<string, { version: number; lines: string[] }>();
 const debounceTimers = new Map<string, NodeJS.Timeout>();
 const shownMissingCompilers = new Set<string>();
 const switchingLanguageUris = new Map<string, number>();
+const checkedUntrustedSources = new Set<string>();
+const inFlightUntrustedSources = new Set<string>();
+const notifiedUntrustedPaths = new Set<string>();
+const dismissedUntrustedPaths = new Set<string>();
+let extensionContext: vscode.ExtensionContext | null = null;
 let extensionPath = "";
 let paneSeq = 1;
+let nextCompareSeq = 1;
 let rpcRestartSeq = 0;
 let cachedRpcCommand: ResolvedRpcCommand | null = null;
 let lastDiscoveryResult: EngineDiscoveryResult | null = null;
@@ -236,13 +268,19 @@ function configuredRemarksMode(key: "remarks" | "remarksDefault", fallback: Rema
   return isRemarksMode(raw) ? raw : fallback;
 }
 
-function updateStatusBar(text: string, tooltip: string, command: string): void {
+function updateStatusBar(
+  text: string,
+  tooltip: string,
+  command: string,
+  backgroundColor?: vscode.ThemeColor,
+): void {
   if (!statusBar) {
     return;
   }
   statusBar.text = text;
   statusBar.tooltip = tooltip;
   statusBar.command = command;
+  statusBar.backgroundColor = backgroundColor;
   statusBar.show();
 }
 
@@ -253,6 +291,7 @@ function resetStatusBar(): void {
   statusBar.text = "$(chip) vice";
   statusBar.tooltip = "vice: Open Compiler Output";
   statusBar.command = "vice.open";
+  statusBar.backgroundColor = undefined;
   statusBar.hide();
 }
 
@@ -379,13 +418,35 @@ function applyPaneHighlights(pane: PaneState, syncSiblings = false): void {
 }
 
 function refreshStatusBarForPane(pane: PaneState): void {
+  if (pane.gitRef && pane.gitLines) {
+    const compId = pane.compilerId;
+    const summary = formatStatusBarSummary({
+      compilerId: compId,
+      suffix: ` (${pane.gitRef})`,
+      extraArgs: pane.extraArgs,
+      isStale: pane.isStale,
+    });
+    updateStatusBar(
+      summary.text,
+      `vice: Git snapshot ${pane.gitLabel ?? pane.gitRef} (${pane.gitLines.length} lines)${pane.isStale ? " — stale" : ""}\nClick to open Action Hub`,
+      ACTION_HUB_COMMAND,
+      summary.isWarning ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined,
+    );
+    return;
+  }
   if (pane.lastResult?.ok) {
     const compId = pane.lastResult.compiler?.id ?? pane.compilerId;
+    const summary = formatStatusBarSummary({
+      compilerId: compId,
+      extraArgs: pane.extraArgs,
+      isStale: pane.isStale,
+    });
     if (pane.isStale) {
       updateStatusBar(
-        `$(warning) vice: ${compId} (stale)`,
-        `Showing previous output (latest compile failed: ${pane.lastError ?? "error"})\nClick to set compiler flags`,
-        "vice.setFlags",
+        summary.text,
+        `Showing previous output (latest compile failed: ${pane.lastError ?? "error"})\nClick to open Action Hub`,
+        ACTION_HUB_COMMAND,
+        new vscode.ThemeColor("statusBarItem.warningBackground"),
       );
       return;
     }
@@ -393,17 +454,23 @@ function refreshStatusBarForPane(pane: PaneState): void {
     const insns = pane.lastResult.lines.filter((l) => l.kind === "instruction").length;
     const flags = pane.extraArgs.length > 0 ? `\nFlags: ${pane.extraArgs.join(" ")}` : "";
     updateStatusBar(
-      `$(chip) vice: ${compId} (${insns} insns)`,
-      `vice: ${compId}${target} — ${insns} instructions${flags}\nClick to set compiler flags`,
-      "vice.setFlags",
+      summary.text,
+      `vice: ${compId}${target} — ${insns} instructions${flags}\nClick to open Action Hub`,
+      ACTION_HUB_COMMAND,
     );
     return;
   }
   if (pane.lastError) {
+    const summary = formatStatusBarSummary({
+      compilerId: pane.compilerId,
+      extraArgs: pane.extraArgs,
+      isFailed: true,
+    });
     updateStatusBar(
-      `$(error) vice: ${pane.compilerId} failed`,
-      `Compilation failed: ${pane.lastError}\nClick to show vice output`,
-      SHOW_OUTPUT_COMMAND,
+      summary.text,
+      `Compilation failed: ${pane.lastError}\nClick to open Action Hub`,
+      ACTION_HUB_COMMAND,
+      new vscode.ThemeColor("statusBarItem.errorBackground"),
     );
     return;
   }
@@ -420,8 +487,18 @@ function applyCachedDiff(sourceUri: vscode.Uri): void {
   if (panes.length !== 2 || !diff) {
     return;
   }
-  decorations.applyDiffCues(findVisibleEditor(panes[0].asmUri.toString()), diff.left_cues);
-  decorations.applyDiffCues(findVisibleEditor(panes[1].asmUri.toString()), diff.right_cues);
+  const leftOffset = panes[0].gitRef && panes[0].gitLines ? 1 : 0;
+  const rightOffset = panes[1].gitRef && panes[1].gitLines ? 1 : 0;
+  decorations.applyDiffCues(
+    findVisibleEditor(panes[0].asmUri.toString()),
+    diff.left_cues,
+    leftOffset,
+  );
+  decorations.applyDiffCues(
+    findVisibleEditor(panes[1].asmUri.toString()),
+    diff.right_cues,
+    rightOffset,
+  );
 }
 
 function reapplyVisibleDecorations(): void {
@@ -650,6 +727,7 @@ function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
   paneSymbolsSeqBySourceUri.delete(srcKey);
   lastDiffBySourceUri.delete(srcKey);
   diffSeqBySourceUri.delete(srcKey);
+  compareSeqBySourceUri.delete(srcKey);
   colorBucketsBySourceUri.delete(srcKey);
   diagCollection?.delete(sourceUri);
   codeLensProvider?.setSymbols(sourceUri, null);
@@ -794,16 +872,25 @@ async function compilePane(pane: PaneState): Promise<void> {
   if (!doc || !contentProvider || !decorations || panesByAsmUri.get(asmKey) !== pane) {
     return;
   }
+  if (pane.gitRef) {
+    await refreshGitSnapshotPane(pane, doc);
+    return;
+  }
   const cfg = vscode.workspace.getConfiguration("vice");
   const syntax = cfg.get<string>("syntax", "intel");
   const demangle = cfg.get<boolean>("demangle", true);
   const filetype = mapLanguageIdToFiletype(doc.languageId, doc.fileName);
   const requestSeq = ++pane.gate.latestSeq;
 
+  const compilingSummary = formatStatusBarSummary({
+    compilerId: pane.compilerId,
+    extraArgs: pane.extraArgs,
+    isCompiling: true,
+  });
   updateStatusBar(
-    `$(sync~spin) vice: ${pane.compilerId}`,
-    `Compiling with ${pane.compilerId}… (click to edit flags)`,
-    "vice.setFlags",
+    compilingSummary.text,
+    `Compiling with ${pane.compilerId}… (click to open Action Hub)`,
+    ACTION_HUB_COMMAND,
   );
 
   try {
@@ -923,10 +1010,16 @@ async function compilePane(pane: PaneState): Promise<void> {
       pane.isStale = true;
       decorations.applyStaleDim(findVisibleEditor(asmKey), true);
       const compId = pane.lastResult.compiler?.id ?? pane.compilerId;
+      const staleSummary = formatStatusBarSummary({
+        compilerId: compId,
+        extraArgs: pane.extraArgs,
+        isStale: true,
+      });
       updateStatusBar(
-        `$(warning) vice: ${compId} (stale)`,
-        `Showing previous output (RPC error: ${message})\nClick to show vice output`,
-        SHOW_OUTPUT_COMMAND,
+        staleSummary.text,
+        `Showing previous output (RPC error: ${message})\nClick to open Action Hub`,
+        ACTION_HUB_COMMAND,
+        new vscode.ThemeColor("statusBarItem.warningBackground"),
       );
     } else {
       pane.isStale = false;
@@ -937,10 +1030,16 @@ async function compilePane(pane: PaneState): Promise<void> {
         codeLensProvider?.setSymbols(pane.sourceUri, null);
       }
       contentProvider.update(pane.asmUri, `; vice RPC error: ${message}`);
+      const errSummary = formatStatusBarSummary({
+        compilerId: pane.compilerId,
+        extraArgs: pane.extraArgs,
+        isFailed: true,
+      });
       updateStatusBar(
-        "$(warning) vice: RPC error",
-        `vice RPC error: ${message}\nClick to show vice output`,
-        SHOW_OUTPUT_COMMAND,
+        errSummary.text,
+        `vice RPC error: ${message}\nClick to open Action Hub`,
+        ACTION_HUB_COMMAND,
+        new vscode.ThemeColor("statusBarItem.errorBackground"),
       );
     }
   }
@@ -953,16 +1052,21 @@ async function refreshCompareDiff(sourceUri: vscode.Uri): Promise<void> {
     return;
   }
   const [left, right] = panes;
-  if (!left.lastResult?.ok || !right.lastResult?.ok || left.isStale || right.isStale) {
+  const leftReady = (left.gitLines !== undefined || Boolean(left.lastResult?.ok)) && !left.isStale;
+  const rightReady = (right.gitLines !== undefined || Boolean(right.lastResult?.ok)) && !right.isStale;
+  if (!leftReady || !rightReady) {
     return;
   }
   const seq = (diffSeqBySourceUri.get(srcKey) ?? 0) + 1;
   diffSeqBySourceUri.set(srcKey, seq);
+  const params: Record<string, unknown> = {
+    ...(left.gitLines !== undefined ? { left_lines: left.gitLines } : { left_pane: left.paneId }),
+    ...(right.gitLines !== undefined
+      ? { right_lines: right.gitLines }
+      : { right_pane: right.paneId }),
+  };
   try {
-    const diff = await getOrCreateRpc().request<DiffResult>("diff", {
-      left_pane: left.paneId,
-      right_pane: right.paneId,
-    });
+    const diff = await getOrCreateRpc().request<DiffResult>("diff", params);
     const current = panesBySourceUri.get(srcKey) ?? [];
     if (
       diffSeqBySourceUri.get(srcKey) !== seq ||
@@ -994,6 +1098,10 @@ function scheduleCompile(sourceUri: vscode.Uri): void {
     debounceTimers.delete(key);
     const currentPanes = panesBySourceUri.get(key) ?? [];
     for (const pane of currentPanes) {
+      // Skip pinned git snapshots on plain buffer edits to avoid re-spawning git show.
+      if (pane.gitRef) {
+        continue;
+      }
       void compilePane(pane);
     }
   }, Math.max(50, debounceMs));
@@ -1239,10 +1347,613 @@ async function openPane(
     preview: false,
   });
   await compilePane(pane);
+  if (!sourceEditor.document.isUntitled && sourceEditor.document.fileName) {
+    void checkUntrustedConfigsForSource(sourceEditor.document.uri, sourceEditor.document.fileName);
+  }
   return pane;
 }
 
+function clearGitSnapshot(pane: PaneState): void {
+  pane.gitRef = undefined;
+  pane.gitLabel = undefined;
+  pane.gitLines = undefined;
+}
+
+async function fetchGitSnapshot(
+  doc: vscode.TextDocument,
+  compilerId: string,
+  extraArgs: readonly string[],
+  ref = "HEAD",
+): Promise<GitSnapshotResult> {
+  if (doc.isUntitled || !doc.fileName) {
+    return { ok: false, error: "Save the file before comparing with Git HEAD." };
+  }
+  const cfg = vscode.workspace.getConfiguration("vice");
+  const syntax = cfg.get<string>("syntax", "intel");
+  const demangle = cfg.get<boolean>("demangle", true);
+  const filetype = mapLanguageIdToFiletype(doc.languageId, doc.fileName);
+  try {
+    const raw = await getOrCreateRpc().request<unknown>("git_snapshot", {
+      source_path: doc.fileName,
+      ref,
+      filetype,
+      compiler_id: compilerId,
+      extra_args: [...extraArgs],
+      syntax,
+      demangle,
+    });
+    return parseGitSnapshotResponse(raw);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function applyGitSnapshotToPane(pane: PaneState, ref: string, snap: GitSnapshotResult): void {
+  const lines = snap.lines ?? [];
+  pane.gitRef = snap.ref ?? ref;
+  pane.gitLabel = sanitizeSingleLineLabel(snap.label, sanitizeSingleLineLabel(ref, "HEAD"));
+  pane.gitLines = lines;
+  pane.lastResult = null;
+  pane.lastError = null;
+  pane.isStale = false;
+  const safeCompiler = sanitizeSingleLineLabel(pane.compilerId, "auto");
+  const header = `; Git snapshot: ${pane.gitLabel} (${safeCompiler})`;
+  const body = lines.length > 0 ? lines.join("\n") : "; (empty assembly output)";
+  contentProvider?.update(pane.asmUri, `${header}\n${body}`);
+}
+
+async function refreshGitSnapshotPane(pane: PaneState, doc: vscode.TextDocument): Promise<void> {
+  const asmKey = pane.asmUri.toString();
+  const srcKey = pane.sourceUri.toString();
+  const ref = pane.gitRef ?? "HEAD";
+  const requestSeq = ++pane.gate.latestSeq;
+  const snap = await fetchGitSnapshot(doc, pane.compilerId, pane.extraArgs, ref);
+  if (
+    panesByAsmUri.get(asmKey) !== pane ||
+    requestSeq !== pane.gate.latestSeq ||
+    pane.gitRef !== ref
+  ) {
+    return;
+  }
+  const panes = panesBySourceUri.get(srcKey) ?? [];
+  if (!snap.ok) {
+    const detail = snap.error ?? "git_snapshot failed";
+    pane.lastError = detail;
+    pane.isStale = Boolean(pane.gitLines);
+    const asmEditor = findVisibleEditor(asmKey);
+    if (!pane.gitLines) {
+      contentProvider?.update(pane.asmUri, `; Git snapshot failed: ${detail}`);
+      decorations?.applyStaleDim(asmEditor, false);
+    } else {
+      decorations?.applyStaleDim(asmEditor, true);
+    }
+    if (panes[0] === pane) {
+      refreshStatusBarForPane(pane);
+    }
+    void vscode.window.showWarningMessage(`vice: Git snapshot failed: ${detail}`);
+    return;
+  }
+  applyGitSnapshotToPane(pane, ref, snap);
+  decorations?.applyStaleDim(findVisibleEditor(asmKey), false);
+  await applyOutputLanguage(pane.asmUri, pane.compilerId);
+  if (
+    panesByAsmUri.get(asmKey) !== pane ||
+    requestSeq !== pane.gate.latestSeq ||
+    pane.gitRef !== ref
+  ) {
+    return;
+  }
+  const currentPanes = panesBySourceUri.get(srcKey) ?? [];
+  if (currentPanes[0] === pane) {
+    refreshStatusBarForPane(pane);
+  }
+  await refreshCompareDiff(pane.sourceUri);
+}
+
+async function fetchAvailableCompilers(): Promise<CompilerDescriptor[] | null> {
+  try {
+    const raw = await getOrCreateRpc().request<unknown>("list_compilers");
+    return parseCompilerListResponse(raw);
+  } catch (err) {
+    void vscode.window.showWarningMessage(
+      `vice: Unable to list compilers: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+}
+
+function configUpdateTargetForKey(key: string): vscode.ConfigurationTarget {
+  const inspected = vscode.workspace.getConfiguration("vice").inspect(key);
+  if (inspected?.workspaceValue !== undefined) {
+    return vscode.ConfigurationTarget.Workspace;
+  }
+  return vscode.ConfigurationTarget.Global;
+}
+
+function recompileActiveSourcePanes(): void {
+  for (const panes of panesBySourceUri.values()) {
+    for (const pane of panes) {
+      if (!pane.gitRef) {
+        void compilePane(pane);
+      }
+    }
+  }
+}
+
+async function trustFilePath(filePath: string, silentSuccess = false): Promise<boolean> {
+  try {
+    await getOrCreateRpc().request("trust", { path: filePath });
+    const key = normalizePathKey(filePath, process.platform);
+    dismissedUntrustedPaths.delete(key);
+    notifiedUntrustedPaths.delete(key);
+    if (!silentSuccess) {
+      void vscode.window.showInformationMessage(`vice: Trusted ${path.basename(filePath)}`);
+    }
+    return true;
+  } catch (err) {
+    void vscode.window.showErrorMessage(
+      `vice: Trust failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return false;
+  }
+}
+
+async function openTrustFileDialog(): Promise<void> {
+  const picked = await vscode.window.showOpenDialog({
+    canSelectMany: false,
+    openLabel: "Trust with vice",
+    filters: { "vice / compile DB": ["toml", "json"] },
+  });
+  if (!picked || picked.length === 0) {
+    return;
+  }
+  const ok = await trustFilePath(picked[0].fsPath);
+  if (ok) {
+    recompileActiveSourcePanes();
+  }
+}
+
+async function checkUntrustedConfigsForSource(
+  sourceUri: vscode.Uri,
+  sourcePath: string,
+): Promise<void> {
+  const sourceKey = normalizePathKey(sourcePath, process.platform);
+  if (checkedUntrustedSources.has(sourceKey) || inFlightUntrustedSources.has(sourceKey)) {
+    return;
+  }
+  inFlightUntrustedSources.add(sourceKey);
+  let raw: unknown;
+  try {
+    raw = await getOrCreateRpc().request<unknown>("discover_untrusted", { path: sourcePath });
+    checkedUntrustedSources.add(sourceKey);
+  } catch {
+    return;
+  } finally {
+    inFlightUntrustedSources.delete(sourceKey);
+  }
+  const discovery = parseUntrustedDiscoveryResponse(raw);
+  const freshUntrusted = discovery.untrusted.filter((p) => {
+    const key = normalizePathKey(p, process.platform);
+    return !dismissedUntrustedPaths.has(key) && !notifiedUntrustedPaths.has(key);
+  });
+  if (freshUntrusted.length === 0) {
+    return;
+  }
+  for (const p of freshUntrusted) {
+    notifiedUntrustedPaths.add(normalizePathKey(p, process.platform));
+  }
+  const baseDir =
+    vscode.workspace.getWorkspaceFolder(sourceUri)?.uri.fsPath ?? path.dirname(sourcePath);
+  const plan = buildUntrustedBannerPlan(freshUntrusted, baseDir, process.platform);
+  const ignoreBtn = "Ignore";
+
+  if (plan.requiresReview) {
+    void vscode.window
+      .showWarningMessage(plan.message, plan.primaryAction, ignoreBtn)
+      .then((choice) => {
+        if (choice === plan.primaryAction) {
+          void vscode.commands.executeCommand("vice.trustConfig");
+        } else {
+          for (const p of freshUntrusted) {
+            dismissedUntrustedPaths.add(normalizePathKey(p, process.platform));
+          }
+        }
+      });
+    return;
+  }
+
+  const pickBtn = "Pick Different Build";
+  void vscode.window
+    .showWarningMessage(plan.message, plan.primaryAction, pickBtn, ignoreBtn)
+    .then(async (choice) => {
+      if (choice === plan.primaryAction) {
+        let trustedCount = 0;
+        for (const filePath of freshUntrusted) {
+          if (await trustFilePath(filePath, true)) {
+            trustedCount += 1;
+          }
+        }
+        if (trustedCount > 0) {
+          void vscode.window.showInformationMessage(
+            `vice: Trusted ${trustedCount} project config file${trustedCount === 1 ? "" : "s"}.`,
+          );
+          recompileActiveSourcePanes();
+        }
+      } else if (choice === pickBtn) {
+        void vscode.commands.executeCommand("vice.trustConfig");
+      } else {
+        for (const p of freshUntrusted) {
+          dismissedUntrustedPaths.add(normalizePathKey(p, process.platform));
+        }
+      }
+    });
+}
+
+function getFlagHistory(): string[] {
+  return parseFlagHistory(extensionContext?.globalState.get(FLAG_HISTORY_STORAGE_KEY));
+}
+
+async function saveFlagHistoryEntry(rawFlags: string): Promise<void> {
+  if (!extensionContext) {
+    return;
+  }
+  const next = pushFlagHistory(getFlagHistory(), rawFlags);
+  await extensionContext.globalState.update(FLAG_HISTORY_STORAGE_KEY, next);
+}
+
+async function promptAndSetFlags(panes: readonly PaneState[]): Promise<void> {
+  if (panes.length === 0) {
+    return;
+  }
+  const current = formatFlagsForInput(panes[0].extraArgs);
+  const history = getFlagHistory();
+  let rawFlags: string | undefined;
+
+  if (history.length > 0) {
+    type FlagPick = vscode.QuickPickItem & { action: "custom" | "clear" | "history"; value?: string };
+    const picks: FlagPick[] = [
+      {
+        action: "custom",
+        label: "$(edit) Custom flags…",
+        description: current || "(none)",
+      },
+    ];
+    if (current) {
+      picks.push({
+        action: "clear",
+        label: "$(close) Clear all flags",
+        description: "Reset extra compiler flags to empty",
+      });
+    }
+    picks.push({
+      action: "custom",
+      kind: vscode.QuickPickItemKind.Separator,
+      label: "Recent Flag Sets",
+    });
+    for (const entry of history) {
+      picks.push({
+        action: "history",
+        label: entry,
+        description: entry === current ? "current" : undefined,
+        value: entry,
+      });
+    }
+    const picked = await vscode.window.showQuickPick(picks, {
+      title: "vice: Set Compiler Flags",
+      placeHolder: "Pick a recent flag set or enter custom flags",
+    });
+    if (!picked) {
+      return;
+    }
+    if (picked.action === "clear") {
+      rawFlags = "";
+    } else if (picked.action === "history") {
+      rawFlags = picked.value ?? "";
+    } else {
+      rawFlags = await vscode.window.showInputBox({
+        prompt: "Compiler flags (space-separated, e.g. -O3 -march=native)",
+        value: current,
+      });
+    }
+  } else {
+    rawFlags = await vscode.window.showInputBox({
+      prompt: "Compiler flags (space-separated, e.g. -O3 -march=native)",
+      value: current,
+    });
+  }
+
+  if (rawFlags === undefined) {
+    return;
+  }
+  const livePanes = panes.filter((pane) => panesByAsmUri.get(pane.asmUri.toString()) === pane);
+  if (livePanes.length === 0) {
+    return;
+  }
+  const nextArgs = splitCompilerFlags(rawFlags);
+  if (rawFlags.trim()) {
+    await saveFlagHistoryEntry(rawFlags);
+  }
+  for (const pane of livePanes) {
+    if (panesByAsmUri.get(pane.asmUri.toString()) !== pane) {
+      continue;
+    }
+    clearGitSnapshot(pane);
+    pane.extraArgs = [...nextArgs];
+    await compilePane(pane);
+  }
+}
+
+async function pickCompilerQuickPick(
+  title: string,
+  filetype: string,
+  currentCompilerId?: string,
+): Promise<CompilerDescriptor | null> {
+  const compilers = await fetchAvailableCompilers();
+  if (!compilers) {
+    return null;
+  }
+  const { matching, otherAvailable, unavailable } = sortCompilersForPicker(compilers, filetype);
+  type CompPick = vscode.QuickPickItem & { compiler?: CompilerDescriptor };
+  const items: CompPick[] = [];
+  const toPick = (c: CompilerDescriptor): CompPick => {
+    const isCurrent =
+      currentCompilerId !== undefined &&
+      c.id.toLowerCase() === currentCompilerId.trim().toLowerCase();
+    const tags: string[] = [];
+    if (isCurrent) {
+      tags.push("current");
+    }
+    if (!c.available) {
+      tags.push("not installed");
+    }
+    return {
+      label: `${c.available ? (isCurrent ? "$(check)" : "$(chip)") : "$(circle-slash)"} ${c.name}`,
+      description: tags.length > 0 ? `${c.id} (${tags.join(", ")})` : c.id,
+      detail: c.target || c.version || undefined,
+      compiler: c,
+    };
+  };
+
+  if (matching.length > 0) {
+    items.push({ kind: vscode.QuickPickItemKind.Separator, label: `Matching ${filetype} (Available)` });
+    items.push(...matching.map(toPick));
+  }
+  if (otherAvailable.length > 0) {
+    items.push({ kind: vscode.QuickPickItemKind.Separator, label: "Other Available Compilers" });
+    items.push(...otherAvailable.map(toPick));
+  }
+  if (unavailable.length > 0) {
+    items.push({ kind: vscode.QuickPickItemKind.Separator, label: "Not Installed" });
+    items.push(...unavailable.map(toPick));
+  }
+  if (items.length === 0) {
+    void vscode.window.showWarningMessage("vice: No compiler adapters were returned.");
+    return null;
+  }
+
+  const picked = await vscode.window.showQuickPick(items, {
+    title,
+    placeHolder: "Select a compiler adapter",
+    matchOnDescription: true,
+    matchOnDetail: true,
+  });
+  if (!picked?.compiler) {
+    return null;
+  }
+  if (!picked.compiler.available) {
+    notifyMissingCompiler(picked.compiler.id, filetype);
+    return null;
+  }
+  return picked.compiler;
+}
+
+async function applyCompareSides(
+  editor: vscode.TextEditor,
+  left: { compiler: string; args: string[] },
+  right: { compiler: string; args: string[] },
+): Promise<void> {
+  const srcKey = editor.document.uri.toString();
+  const existing = panesBySourceUri.get(srcKey) ?? [];
+  const plan = planComparePaneReuse(existing.length);
+
+  if (plan === "reuse_both") {
+    const [pLeft, pRight] = existing;
+    clearGitSnapshot(pLeft);
+    clearGitSnapshot(pRight);
+    pLeft.compilerId = left.compiler;
+    pLeft.extraArgs = [...left.args];
+    pRight.compilerId = right.compiler;
+    pRight.extraArgs = [...right.args];
+    await Promise.all([compilePane(pLeft), compilePane(pRight)]);
+    return;
+  }
+  if (plan === "reuse_left_open_right") {
+    const pLeft = existing[0];
+    clearGitSnapshot(pLeft);
+    pLeft.compilerId = left.compiler;
+    pLeft.extraArgs = [...left.args];
+    const leftEditor = findVisibleEditor(pLeft.asmUri.toString());
+    const rightCol =
+      typeof leftEditor?.viewColumn === "number" &&
+      leftEditor.viewColumn >= vscode.ViewColumn.One &&
+      leftEditor.viewColumn < vscode.ViewColumn.Nine
+        ? leftEditor.viewColumn + 1
+        : vscode.ViewColumn.Beside;
+    await Promise.all([
+      compilePane(pLeft),
+      openPane(editor, right.compiler, [...right.args], rightCol),
+    ]);
+    return;
+  }
+  await openPane(editor, left.compiler, [...left.args], vscode.ViewColumn.Two);
+  await openPane(editor, right.compiler, [...right.args], vscode.ViewColumn.Three);
+}
+
+async function rewriteArgsForLevel(
+  compilerId: string,
+  baseArgs: readonly string[],
+  level: string,
+): Promise<{ ok: boolean; args: string[]; supported: boolean }> {
+  const raw = await getOrCreateRpc().request<RewriteOptLevelResult>("rewrite_opt_level", {
+    compiler_id: compilerId,
+    args: [...baseArgs],
+    level,
+  });
+  if (!raw || !raw.ok || !Array.isArray(raw.args)) {
+    throw new Error(`Invalid response from rewrite_opt_level for ${compilerId}.`);
+  }
+  return { ok: true, args: raw.args, supported: raw.supported !== false };
+}
+
+function resolveActionHubTargetPane(): PaneState | undefined {
+  const active = vscode.window.activeTextEditor;
+  if (active) {
+    if (active.document.uri.scheme === VICE_SCHEME) {
+      return panesByAsmUri.get(active.document.uri.toString());
+    }
+    const panes = panesBySourceUri.get(active.document.uri.toString());
+    if (panes && panes.length > 0) {
+      return panes[0];
+    }
+  }
+  if (panesBySourceUri.size === 1) {
+    const only = panesBySourceUri.values().next().value;
+    if (only && only.length > 0) {
+      return only[0];
+    }
+  }
+  return undefined;
+}
+
+async function openActionHub(): Promise<void> {
+  const targetPane = resolveActionHubTargetPane();
+  if (!targetPane) {
+    void vscode.commands.executeCommand("vice.open");
+    return;
+  }
+  const cfg = vscode.workspace.getConfiguration("vice");
+  const syntax = cfg.get<string>("syntax", "intel");
+  const demangle = cfg.get<boolean>("demangle", true);
+  const showMetrics = codeLensProvider?.isEnabled() ?? cfg.get<boolean>("showMetrics", false);
+  const effectiveCompilerId = targetPane.lastResult?.compiler?.id ?? targetPane.compilerId;
+  const srcDoc = vscode.workspace.textDocuments.find(
+    (d) => d.uri.toString() === targetPane.sourceUri.toString(),
+  );
+  const filetype = srcDoc ? mapLanguageIdToFiletype(srcDoc.languageId, srcDoc.fileName) : "";
+
+  const rawItems = buildActionHubItems({
+    compilerId: effectiveCompilerId,
+    compilerTarget: targetPane.lastResult?.compiler?.target,
+    extraArgs: targetPane.extraArgs,
+    syntax,
+    demangle,
+    showMetrics,
+    remarksMode,
+    showSourceHeat,
+    hasError: Boolean(targetPane.lastError),
+  });
+
+  type HubPick = vscode.QuickPickItem & { actionId?: ActionHubActionId; level?: string };
+  const picks: HubPick[] = rawItems.map((item) => {
+    if (item.kind === "separator") {
+      return { kind: vscode.QuickPickItemKind.Separator, label: item.label };
+    }
+    return {
+      label: item.label,
+      description: item.description,
+      detail: item.detail,
+      actionId: item.id,
+      level: item.level,
+    };
+  });
+
+  const fileLabel = srcDoc ? path.basename(srcDoc.fileName || "untitled") : "buffer";
+  const picked = await vscode.window.showQuickPick(picks, {
+    title: `vice Action Hub — ${fileLabel}`,
+    placeHolder: `Configure ${effectiveCompilerId}, optimization level, flags, or overlays`,
+  });
+  if (!picked?.actionId) {
+    return;
+  }
+
+  switch (picked.actionId) {
+    case "optLevel": {
+      if (!picked.level) {
+        return;
+      }
+      try {
+        const rewrite = await rewriteArgsForLevel(
+          effectiveCompilerId,
+          targetPane.extraArgs,
+          picked.level,
+        );
+        if (panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane) {
+          return;
+        }
+        if (!rewrite.supported) {
+          void vscode.window.showInformationMessage(
+            `vice: ${effectiveCompilerId} does not support optimization-level flags.`,
+          );
+          return;
+        }
+        clearGitSnapshot(targetPane);
+        targetPane.extraArgs = rewrite.args;
+        await compilePane(targetPane);
+      } catch (err) {
+        void vscode.window.showWarningMessage(
+          `vice: Unable to rewrite optimization level: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return;
+    }
+    case "switchCompiler": {
+      const selected = await pickCompilerQuickPick(
+        `vice: Switch Compiler — ${fileLabel}`,
+        filetype,
+        effectiveCompilerId,
+      );
+      if (!selected || panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane) {
+        return;
+      }
+      clearGitSnapshot(targetPane);
+      targetPane.compilerId = selected.id;
+      await compilePane(targetPane);
+      return;
+    }
+    case "editFlags":
+      await promptAndSetFlags([targetPane]);
+      return;
+    case "toggleSyntax": {
+      const next = syntax === "att" ? "intel" : "att";
+      await cfg.update("syntax", next, configUpdateTargetForKey("syntax"));
+      return;
+    }
+    case "toggleDemangle":
+      await cfg.update("demangle", !demangle, configUpdateTargetForKey("demangle"));
+      return;
+    case "toggleMetrics":
+      await vscode.commands.executeCommand("vice.toggleMetrics");
+      return;
+    case "toggleRemarks":
+      await vscode.commands.executeCommand("vice.toggleRemarks");
+      return;
+    case "toggleSourceHeat":
+      await vscode.commands.executeCommand("vice.toggleSourceHeat");
+      return;
+    case "compare":
+      await vscode.commands.executeCommand("vice.compare");
+      return;
+    case "trustConfig":
+      await vscode.commands.executeCommand("vice.trustConfig");
+      return;
+    case "showOutput":
+      await vscode.commands.executeCommand(SHOW_OUTPUT_COMMAND);
+      return;
+  }
+}
+
 export function activate(context: vscode.ExtensionContext): void {
+  extensionContext = context;
   extensionPath = context.extensionPath;
   outputChannel = vscode.window.createOutputChannel("vice");
   decorations = new ViceDecorationManager();
@@ -1433,35 +2144,258 @@ export function activate(context: vscode.ExtensionContext): void {
         .get<string>("defaultCompiler", "auto");
       await openPane(editor, defaultCompiler, [], targetColumn);
     }),
+    vscode.commands.registerCommand(ACTION_HUB_COMMAND, async () => {
+      await openActionHub();
+    }),
     vscode.commands.registerCommand("vice.compare", async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor || editor.document.uri.scheme === VICE_SCHEME) {
         void vscode.window.showWarningMessage("vice: Open a source file first.");
         return;
       }
+      const doc = editor.document;
+      const srcKey = doc.uri.toString();
+      const myCompareSeq = nextCompareSeq++;
+      compareSeqBySourceUri.set(srcKey, myCompareSeq);
+      const isCurrentCompare = () =>
+        !doc.isClosed && compareSeqBySourceUri.get(srcKey) === myCompareSeq;
+
+      const isSavedFile = !doc.isUntitled && Boolean(doc.fileName);
+      const filetype = mapLanguageIdToFiletype(doc.languageId, doc.fileName);
+
+      const compilers = await fetchAvailableCompilers();
+      if (!isCurrentCompare()) {
+        return;
+      }
+      const existingBeforePick = panesBySourceUri.get(srcKey) ?? [];
+      const primaryBeforePick = existingBeforePick[0];
+      const primaryCompilerBeforePick =
+        primaryBeforePick?.lastResult?.compiler?.id ??
+        primaryBeforePick?.compilerId ??
+        vscode.workspace.getConfiguration("vice").get<string>("defaultCompiler", "auto");
+      const primaryExtraArgsBeforePick = primaryBeforePick?.extraArgs ?? [];
+
+      const availableSet = compilers
+        ? new Set(compilers.filter((c) => c.available).map((c) => c.id.toLowerCase()))
+        : undefined;
+      const presets = buildComparePresets({
+        compilerId: primaryCompilerBeforePick,
+        isSavedFile,
+        filetype,
+        hasExtraArgs: primaryExtraArgsBeforePick.length > 0,
+        availableCompilers: availableSet,
+      });
+
+      const picked = await vscode.window.showQuickPick(
+        presets.map((p) => ({
+          label: p.label,
+          description: p.description,
+          detail: p.detail,
+          presetId: p.id,
+        })),
+        {
+          title: "vice: Compare Two Compilers / Flags",
+          placeHolder: "Choose a comparison preset or custom compare",
+        },
+      );
+      if (!picked || !isCurrentCompare()) {
+        return;
+      }
+
+      // Re-read pane state after awaiting compiler discovery and QuickPick.
+      const existing = panesBySourceUri.get(srcKey) ?? [];
+      const primary = existing[0];
+      const primaryCompilerId =
+        primary?.lastResult?.compiler?.id ??
+        primary?.compilerId ??
+        vscode.workspace.getConfiguration("vice").get<string>("defaultCompiler", "auto");
+      const primaryExtraArgs = primary?.extraArgs ?? [];
+
+      if (picked.presetId === "preset:o0-o3" || picked.presetId === "preset:o0-o2") {
+        const rightLevel = picked.presetId === "preset:o0-o3" ? "3" : "2";
+        try {
+          const [leftRewrite, rightRewrite] = await Promise.all([
+            rewriteArgsForLevel(primaryCompilerId, primaryExtraArgs, "0"),
+            rewriteArgsForLevel(primaryCompilerId, primaryExtraArgs, rightLevel),
+          ]);
+          if (!isCurrentCompare()) {
+            return;
+          }
+          if (!leftRewrite.supported || !rightRewrite.supported) {
+            void vscode.window.showInformationMessage(
+              `vice: ${primaryCompilerId} does not support optimization-level flags.`,
+            );
+            return;
+          }
+          await applyCompareSides(
+            editor,
+            { compiler: primaryCompilerId, args: leftRewrite.args },
+            { compiler: primaryCompilerId, args: rightRewrite.args },
+          );
+        } catch (err) {
+          void vscode.window.showWarningMessage(
+            `vice: Unable to rewrite optimization level: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        return;
+      }
+
+      if (picked.presetId === "preset:clang-gcc") {
+        if (availableSet && (!availableSet.has("clang") || !availableSet.has("gcc"))) {
+          const missing = ["clang", "gcc"].filter((id) => !availableSet.has(id));
+          void vscode.window.showWarningMessage(
+            `vice: Cannot compare clang vs gcc (${missing.join(", ")} not installed).`,
+          );
+          return;
+        }
+        await applyCompareSides(
+          editor,
+          { compiler: "clang", args: [...primaryExtraArgs] },
+          { compiler: "gcc", args: [...primaryExtraArgs] },
+        );
+        return;
+      }
+
+      if (picked.presetId === "preset:git-head") {
+        if (!isSavedFile) {
+          void vscode.window.showWarningMessage("vice: Save the file before comparing with Git HEAD.");
+          return;
+        }
+        let primaryPane = existing[0];
+        if (!primaryPane) {
+          primaryPane = await openPane(
+            editor,
+            primaryCompilerId,
+            [...primaryExtraArgs],
+            vscode.ViewColumn.Two,
+          );
+          if (!isCurrentCompare()) {
+            return;
+          }
+        }
+        if (panesByAsmUri.get(primaryPane.asmUri.toString()) !== primaryPane) {
+          return;
+        }
+        const snapCompiler = primaryPane.lastResult?.compiler?.id ?? primaryPane.compilerId;
+        const snapArgs = [...primaryPane.extraArgs];
+        const snap = await fetchGitSnapshot(doc, snapCompiler, snapArgs, "HEAD");
+        if (
+          !isCurrentCompare() ||
+          panesByAsmUri.get(primaryPane.asmUri.toString()) !== primaryPane
+        ) {
+          return;
+        }
+        if (!snap.ok) {
+          const stderrFirst = snap.raw_stderr?.split(/\r?\n/)[0]?.trim();
+          const detail = stderrFirst ? `${snap.error ?? "failed"} (${stderrFirst})` : (snap.error ?? "failed");
+          void vscode.window.showWarningMessage(`vice: Git HEAD snapshot unavailable: ${detail}`);
+          return;
+        }
+        const currentPanes = panesBySourceUri.get(srcKey) ?? [];
+        if (currentPanes[0] !== primaryPane) {
+          return;
+        }
+        let snapPane: PaneState;
+        if (currentPanes.length >= 2) {
+          snapPane = currentPanes[1];
+          cancelPaneRpc(snapPane.paneId);
+          snapPane.gate.latestSeq += 1;
+          decorations?.clearEditor(findVisibleEditor(snapPane.asmUri.toString()));
+          snapPane.compilerId = snapCompiler;
+          snapPane.extraArgs = snapArgs;
+          applyGitSnapshotToPane(snapPane, "HEAD", snap);
+          await applyOutputLanguage(snapPane.asmUri, snapCompiler);
+          if (
+            !isCurrentCompare() ||
+            panesByAsmUri.get(snapPane.asmUri.toString()) !== snapPane
+          ) {
+            return;
+          }
+          await refreshCompareDiff(doc.uri);
+          refreshStatusBarForPane(primaryPane);
+          return;
+        }
+        const leftEditor = findVisibleEditor(primaryPane.asmUri.toString());
+        const rightCol =
+          typeof leftEditor?.viewColumn === "number" &&
+          leftEditor.viewColumn >= vscode.ViewColumn.One &&
+          leftEditor.viewColumn < vscode.ViewColumn.Nine
+            ? leftEditor.viewColumn + 1
+            : vscode.ViewColumn.Beside;
+        const paneId = `vscode_pane_${paneSeq++}`;
+        const asmUri = buildAsmUri(doc.uri, paneId, `${snapCompiler}.HEAD`);
+        const asmKey = asmUri.toString();
+        snapPane = {
+          paneId,
+          sourceUri: doc.uri,
+          asmUri,
+          compilerId: snapCompiler,
+          extraArgs: snapArgs,
+          lastResult: null,
+          lastError: null,
+          isStale: false,
+          gate: { latestSeq: 0, lastAppliedSeq: 0, lastAppliedTick: -1 },
+        };
+        panesByAsmUri.set(asmKey, snapPane);
+        currentPanes.push(snapPane);
+        panesBySourceUri.set(srcKey, currentPanes);
+        applyGitSnapshotToPane(snapPane, "HEAD", snap);
+        await vscode.workspace.openTextDocument(asmUri);
+        if (!isCurrentCompare() || panesByAsmUri.get(asmKey) !== snapPane) {
+          return;
+        }
+        const styledDoc = await applyOutputLanguage(asmUri, snapCompiler);
+        if (
+          !isCurrentCompare() ||
+          panesByAsmUri.get(asmKey) !== snapPane ||
+          !styledDoc ||
+          styledDoc.isClosed
+        ) {
+          return;
+        }
+        await vscode.window.showTextDocument(styledDoc, {
+          viewColumn: rightCol,
+          preserveFocus: true,
+          preview: false,
+        });
+        if (!isCurrentCompare() || panesByAsmUri.get(asmKey) !== snapPane) {
+          return;
+        }
+        await refreshCompareDiff(doc.uri);
+        refreshStatusBarForPane(primaryPane);
+        return;
+      }
+
+      if (picked.presetId === "custom-2step") {
+        const leftComp = await pickCompilerQuickPick("vice: Compare — Step 1: Left Compiler", filetype);
+        if (!leftComp || !isCurrentCompare()) {
+          return;
+        }
+        const rightComp = await pickCompilerQuickPick("vice: Compare — Step 2: Right Compiler", filetype);
+        if (!rightComp || !isCurrentCompare()) {
+          return;
+        }
+        await applyCompareSides(
+          editor,
+          { compiler: leftComp.id, args: [] },
+          { compiler: rightComp.id, args: [] },
+        );
+        return;
+      }
+
       const spec = await vscode.window.showInputBox({
         prompt: "Compare two compilers/flags (e.g. `clang -O2 vs gcc -O3` or `-O0 vs -O3`)",
         value: "-O0 vs -O2",
       });
-      if (!spec) {
+      if (!spec || !isCurrentCompare()) {
         return;
       }
-      const [leftRaw, rightRaw] = spec.split(/\s+vs\s+/i);
-      if (!leftRaw || !rightRaw) {
-        void vscode.window.showWarningMessage("vice: Use `<left> vs <right>` syntax.");
+      const parsed = parseCompareSpec(spec);
+      if (!parsed.ok) {
+        void vscode.window.showWarningMessage(`vice: ${parsed.error}`);
         return;
       }
-      const parseSide = (raw: string): { compiler: string; args: string[] } => {
-        const toks = raw.trim().split(/\s+/);
-        if (toks[0]?.startsWith("-") || toks[0]?.startsWith("/")) {
-          return { compiler: "auto", args: toks };
-        }
-        return { compiler: toks[0] || "auto", args: toks.slice(1) };
-      };
-      const left = parseSide(leftRaw);
-      const right = parseSide(rightRaw);
-      await openPane(editor, left.compiler, left.args, vscode.ViewColumn.Two);
-      await openPane(editor, right.compiler, right.args, vscode.ViewColumn.Three);
+      await applyCompareSides(editor, parsed.left, parsed.right);
     }),
     vscode.commands.registerCommand("vice.setFlags", async () => {
       const editor = vscode.window.activeTextEditor;
@@ -1478,35 +2412,74 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showWarningMessage("vice: No active compiler pane.");
         return;
       }
-      const rawFlags = await vscode.window.showInputBox({
-        prompt: "Compiler flags (space-separated, e.g. -O3 -march=native)",
-        value: panes[0].extraArgs.join(" "),
-      });
-      if (rawFlags === undefined) {
-        return;
-      }
-      const nextArgs = rawFlags.trim() ? rawFlags.trim().split(/\s+/) : [];
-      for (const pane of panes) {
-        pane.extraArgs = nextArgs;
-        await compilePane(pane);
-      }
+      await promptAndSetFlags(panes);
     }),
     vscode.commands.registerCommand("vice.trustConfig", async () => {
-      const picked = await vscode.window.showOpenDialog({
-        canSelectMany: false,
-        openLabel: "Trust with vice",
-        filters: { "vice / compile DB": ["toml", "json"] },
-      });
-      if (!picked || picked.length === 0) {
+      const activeDoc = vscode.window.activeTextEditor?.document;
+      const sourceUri =
+        activeDoc?.uri.scheme === VICE_SCHEME
+          ? panesByAsmUri.get(activeDoc.uri.toString())?.sourceUri
+          : activeDoc?.uri;
+      const sourceDoc =
+        sourceUri && sourceUri.toString() !== activeDoc?.uri.toString()
+          ? vscode.workspace.textDocuments.find((d) => d.uri.toString() === sourceUri.toString())
+          : activeDoc;
+      const folderUri = sourceUri ? vscode.workspace.getWorkspaceFolder(sourceUri)?.uri : undefined;
+      const targetPath =
+        sourceDoc &&
+        sourceDoc.uri.scheme === "file" &&
+        !sourceDoc.isUntitled &&
+        sourceDoc.fileName
+          ? sourceDoc.fileName
+          : folderUri?.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      if (!targetPath) {
+        await openTrustFileDialog();
         return;
       }
+      let discovery = { untrusted: [] as string[], candidates: [] as string[] };
       try {
-        await getOrCreateRpc().request("trust", { path: picked[0].fsPath });
-        void vscode.window.showInformationMessage(`vice: Trusted ${path.basename(picked[0].fsPath)}`);
-      } catch (err) {
-        void vscode.window.showErrorMessage(
-          `vice: Trust failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        const raw = await getOrCreateRpc().request<unknown>("discover_untrusted", {
+          path: targetPath,
+        });
+        discovery = parseUntrustedDiscoveryResponse(raw);
+      } catch {
+        // Fall through cleanly to browse dialog.
+      }
+      if (discovery.untrusted.length === 0 && discovery.candidates.length === 0) {
+        await openTrustFileDialog();
+        return;
+      }
+      const baseDir = folderUri?.fsPath ?? path.dirname(targetPath);
+      const quickItems = buildTrustQuickPickItems(discovery, baseDir, process.platform);
+      type TrustPick = vscode.QuickPickItem & { filePath?: string; browse?: boolean };
+      const picks: TrustPick[] = quickItems.map((item) => {
+        if (item.kind === "separator") {
+          return { kind: vscode.QuickPickItemKind.Separator, label: item.label };
+        }
+        if (item.kind === "browse") {
+          return { label: item.label, description: item.description, browse: true };
+        }
+        return {
+          label: item.label,
+          description: item.description,
+          detail: item.detail,
+          filePath: item.filePath,
+        };
+      });
+      const picked = await vscode.window.showQuickPick(picks, {
+        title: "vice: Trust Project Config",
+        placeHolder: "Select a .vice.toml or compile_commands.json file to trust",
+      });
+      if (!picked) {
+        return;
+      }
+      if (picked.browse || !picked.filePath) {
+        await openTrustFileDialog();
+        return;
+      }
+      const ok = await trustFilePath(picked.filePath);
+      if (ok) {
+        recompileActiveSourcePanes();
       }
     }),
     vscode.commands.registerCommand("vice.toggleMetrics", () => {
@@ -1736,6 +2709,7 @@ export function activate(context: vscode.ExtensionContext): void {
       paneSymbolsSeqBySourceUri.clear();
       lastDiffBySourceUri.clear();
       diffSeqBySourceUri.clear();
+      compareSeqBySourceUri.clear();
       colorBucketsBySourceUri.clear();
       asmLinesCache.clear();
       contentProvider?.clear();
@@ -1760,13 +2734,19 @@ export async function deactivate(): Promise<void> {
   paneSymbolsSeqBySourceUri.clear();
   lastDiffBySourceUri.clear();
   diffSeqBySourceUri.clear();
+  compareSeqBySourceUri.clear();
   colorBucketsBySourceUri.clear();
   asmLinesCache.clear();
   shownMissingCompilers.clear();
   switchingLanguageUris.clear();
+  checkedUntrustedSources.clear();
+  inFlightUntrustedSources.clear();
+  notifiedUntrustedPaths.clear();
+  dismissedUntrustedPaths.clear();
   shownEngineMissingKey = null;
   lastDiscoveryResult = null;
   cachedRpcCommand = null;
+  extensionContext = null;
   extensionPath = "";
   if (rpcClient) {
     const client = rpcClient;
