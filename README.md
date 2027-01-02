@@ -91,6 +91,8 @@ git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
 | `:ViceToggleJumps` | Toggle Unicode CFG jump-arrow lanes in assembly scratch panes (x86-64, ARM64, PTX, RISC-V). |
 | `:ViceMcaHeatmap` | Toggle inline per-instruction `llvm-mca` latency/RThroughput badges (`[3c · 1.0 RT]`) and 3-tier heat highlights. |
 | `:ViceSourceHeat` | Toggle source-side cost heatmap (`[N insns · Bc · Kc]` EOL badges, gutter/line heat, and buffer totals in `b:vice_status`). |
+| `:ViceToggleDeadLines` | Toggle opt-in soft dimming (`ViceDeadLine`) for source lines with no directly attributed code (possibly folded or elided). |
+| `:ViceBuildDir [path\|auto]` | Pick a workspace `compile_commands.json` database (or reset to `auto`) with explicit confirmation before trusting untrusted DBs. |
 | `:ViceMatrix [--preset NAME] [--discover] [--include-mca\|--mca] [compilers/flags...]` | Compile the buffer across multiple compilers/versions in parallel with best/worst highlights and `<CR>` jump-to-mirror. |
 | `:ViceShowInlined` (`gD`) | Toggle `// inlined from <file>:<line>` virtual-text annotations; press `gD` to jump directly to the inlined header line. |
 | `:ViceInspectBin {file} [symbol]` | List defined symbols in a compiled binary (`.o`/`.so`/ELF/Mach-O/PE) and press `<CR>` to disassemble with DWARF/PDB source mapping. |

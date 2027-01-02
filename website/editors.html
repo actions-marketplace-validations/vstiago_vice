@@ -616,6 +616,24 @@
                 <td class="no">CLI / Vim</td>
               </tr>
               <tr>
+                <td>Symbol navigation (def / refs / outline / folding)</td>
+                <td class="yes">Yes (<code>gd</code>, <code>gr</code>, <code>gO</code>)</td>
+                <td class="yes">Yes (F12, Shift+F12, Outline, Highlights, Folding)</td>
+                <td class="yes">Yes (<code>xref</code> <code>M-.</code>/<code>M-?</code>, Imenu, Outline)</td>
+              </tr>
+              <tr>
+                <td>Build DB picker (<code>compile_commands.json</code>)</td>
+                <td class="yes">Yes (<code>:ViceBuildDir</code>)</td>
+                <td class="yes">Yes (Action Hub QuickPick)</td>
+                <td class="yes">Yes (<code>M-x vice-select-build-db</code>)</td>
+              </tr>
+              <tr>
+                <td>Elided-line soft dimming (opt-in)</td>
+                <td class="yes">Yes (<code>:ViceToggleDeadLines</code>)</td>
+                <td class="yes">Yes (<code>vice.dimDeadLines</code>)</td>
+                <td class="yes">Yes (<code>vice-dim-dead-lines</code>)</td>
+              </tr>
+              <tr>
                 <td>Untrusted workspace &amp; config boundary</td>
                 <td class="yes"><code>:ViceTrust</code></td>
                 <td class="yes"><code>Vice: Trust Project Config</code> + <code>application</code> scope</td>
@@ -953,6 +971,16 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
             </div>
           </article>
 
+          <article class="doc-entry opt-entry" id="opt-vscode-dimdeadlines" data-search="vice.dimdeadlines elided folded dim lines">
+            <div class="entry-head">
+              <code class="entry-sig">vice.dimDeadLines</code>
+              <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>false</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>Opt-in soft dimming for source lines inside compiled functions with no directly attributed code (possibly folded or elided). Also toggled from the Status Bar Action Hub alongside <em>Select Build DB (compile_commands.json)…</em> and backed by <code>vice://</code> Definition, Reference, DocumentSymbol, DocumentHighlight, and FoldingRange providers.</p>
+            </div>
+          </article>
+
           <article class="doc-entry opt-entry" id="opt-vscode-remarks" data-search="vice.remarks optimization remarks off missed passed analysis all">
             <div class="entry-head">
               <code class="entry-sig">vice.remarks</code>
@@ -1101,6 +1129,26 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <p>Terminates the background <code>vice serve</code> subprocess, fails pending requests cleanly, and resets the crash backoff counter.</p>
             </div>
           </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-select-build-db" data-search="m-x vice-select-build-db emacs compile_commands.json build db trust">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-select-build-db</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-select-build-db">vice-select-build-db</a>
+            </div>
+            <div class="entry-body">
+              <p>Lists workspace <code>compile_commands.json</code> databases via <code>list_compile_dbs</code> (bound to <code>b</code> in <code>vice-command-map</code>) with trust/build-type/entry/error annotations and an <code>Auto (default)</code> reset option. Prompts with <code>yes-or-no-p</code> before trusting an untrusted database.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-toggle-dead-lines" data-search="m-x vice-toggle-dead-lines emacs elided folded dim lines">
+            <div class="entry-head">
+              <code class="entry-sig">M-x vice-toggle-dead-lines</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-toggle-dead-lines">vice-toggle-dead-lines</a>
+            </div>
+            <div class="entry-body">
+              <p>Toggles opt-in soft dimming (<code>vice-dead-line-face</code>) for source lines inside compiled functions with no directly attributed code — possibly folded or elided (bound to <code>e</code> in <code>vice-command-map</code>). <code>vice-asm-mode</code> also registers an <code>xref</code> backend (<code>M-.</code>, <code>M-?</code>, <code>M-,</code>) powered by cached <code>pane_symbols</code>.</p>
+            </div>
+          </article>
         </div>
 
         <div class="doc-subsection" id="emacs-options">
@@ -1153,6 +1201,16 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
             </div>
             <div class="entry-body">
               <p>When non-nil, requests symbol demangling from <code>vice-core</code>.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-dim-dead-lines" data-search="vice-dim-dead-lines emacs elided folded dim boolean">
+            <div class="entry-head">
+              <code class="entry-sig">vice-dim-dead-lines</code>
+              <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>nil</code></span></span>
+            </div>
+            <div class="entry-body">
+              <p>When non-nil, softly dims source lines with no directly attributed code (possibly folded or elided) using <code>vice-dead-line-face</code> and a truthful <code>help-echo</code> tooltip.</p>
             </div>
           </article>
 
