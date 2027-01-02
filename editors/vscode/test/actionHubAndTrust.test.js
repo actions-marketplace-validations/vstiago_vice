@@ -8,14 +8,18 @@ const path = require("node:path");
 const {
   ACTION_HUB_COMMAND,
   FLAG_HISTORY_STORAGE_KEY,
+  MAX_BANNER_UNTRUSTED_FILES,
   MAX_FLAG_HISTORY,
+  MAX_FLAG_HISTORY_ENTRY_LENGTH,
   OPT_LEVEL_CHOICES,
   buildActionHubItems,
   buildComparePresets,
   buildTrustQuickPickItems,
   buildUntrustedBannerMessage,
+  buildUntrustedBannerPlan,
   extractOptBadge,
   formatDisplayPath,
+  formatFlagsForInput,
   formatStatusBarSummary,
   normalizePathKey,
   parseCompareSpec,
@@ -25,6 +29,8 @@ const {
   parseUntrustedDiscoveryResponse,
   planComparePaneReuse,
   pushFlagHistory,
+  sanitizeSingleLineLabel,
+  shiftDiffCueLines,
   sortCompilersForPicker,
   splitCompilerFlags,
   supportsOptLevelClient,
@@ -386,4 +392,160 @@ test("new protocol regexes are linear-time and package.json invariants hold", ()
 
   const src = fs.readFileSync(PROTOCOL_TS, "utf8");
   assert.ok(!src.includes("node:"), "protocol.ts must remain free of node:* imports");
+});
+
+test("shiftDiffCueLines and sanitizeSingleLineLabel align Git snapshot header and block header injection", () => {
+  assert.equal(sanitizeSingleLineLabel("HEAD:demo.cpp\n; injected\r\nline"), "HEAD:demo.cpp ; injected line");
+  assert.equal(sanitizeSingleLineLabel("  \r\n ", "HEAD"), "HEAD");
+
+  assert.deepEqual(
+    shiftDiffCueLines({ "1": "added", "4": "changed", "0": "removed", bad: "added" }, 0),
+    [
+      { line0: 0, kind: "added" },
+      { line0: 3, kind: "changed" },
+    ],
+  );
+  // With a 1-line comment header at line 0, cue line 1 lands on editor line0=1.
+  assert.deepEqual(shiftDiffCueLines({ "1": "added", "4": "removed" }, 1), [
+    { line0: 1, kind: "added" },
+    { line0: 4, kind: "removed" },
+  ]);
+  assert.deepEqual(shiftDiffCueLines({ "2": "changed" }, -5), [{ line0: 1, kind: "changed" }]);
+});
+
+test("formatFlagsForInput round-trips paths with spaces cleanly through splitCompilerFlags", () => {
+  const args = ["-O2", "-IC:\\Program Files\\SDK\\include", "-DMSG=hello world", "-Wall"];
+  const formatted = formatFlagsForInput(args);
+  assert.equal(formatted, '-O2 "-IC:\\Program Files\\SDK\\include" "-DMSG=hello world" -Wall');
+  assert.deepEqual(splitCompilerFlags(formatted), args);
+  assert.equal(formatFlagsForInput([]), "");
+});
+
+test("parseFlagHistory and pushFlagHistory reject entries exceeding MAX_FLAG_HISTORY_ENTRY_LENGTH", () => {
+  assert.equal(MAX_FLAG_HISTORY_ENTRY_LENGTH, 1024);
+  const exact = "a".repeat(MAX_FLAG_HISTORY_ENTRY_LENGTH);
+  const tooLong = "b".repeat(MAX_FLAG_HISTORY_ENTRY_LENGTH + 1);
+  assert.deepEqual(parseFlagHistory([exact, tooLong, "-O2"]), [exact, "-O2"]);
+  assert.deepEqual(pushFlagHistory(["-O2"], tooLong), ["-O2"]);
+  assert.deepEqual(pushFlagHistory(["-O2"], exact), [exact, "-O2"]);
+});
+
+test("formatStatusBarSummary suffix keeps opt-flag extraction accurate for go/msvc/rustc", () => {
+  assert.deepEqual(
+    formatStatusBarSummary({ compilerId: "go", suffix: " (HEAD)", extraArgs: ["-O2"] }),
+    { text: "$(chip) go (HEAD)", isWarning: false, isError: false },
+  );
+  assert.deepEqual(
+    formatStatusBarSummary({ compilerId: "msvc", suffix: " (HEAD)", extraArgs: ["/Od"] }),
+    { text: "$(chip) msvc (HEAD) · /Od", isWarning: false, isError: false },
+  );
+  assert.deepEqual(
+    formatStatusBarSummary({
+      compilerId: "rustc",
+      suffix: " (HEAD)",
+      extraArgs: ["-C", "opt-level=3"],
+      isStale: true,
+    }),
+    { text: "$(warning) rustc (HEAD) · opt-level=3 (stale)", isWarning: true, isError: false },
+  );
+});
+
+test("buildComparePresets gates clang vs gcc and auto opt presets by filetype and notes preserved flags", () => {
+  const pyPresets = buildComparePresets({
+    compilerId: "auto",
+    isSavedFile: true,
+    filetype: "python",
+    availableCompilers: new Set(["clang", "gcc"]),
+  });
+  assert.equal(pyPresets.some((p) => p.id === "preset:clang-gcc"), false);
+  assert.equal(pyPresets.some((p) => p.id === "preset:o0-o3"), true);
+
+  const goPresets = buildComparePresets({
+    compilerId: "auto",
+    isSavedFile: true,
+    filetype: "go",
+    availableCompilers: new Set(["clang", "gcc"]),
+  });
+  assert.equal(goPresets.some((p) => p.id === "preset:clang-gcc"), false);
+  assert.equal(goPresets.some((p) => p.id === "preset:o0-o3"), false);
+
+  const cppPresets = buildComparePresets({
+    compilerId: "clang",
+    isSavedFile: true,
+    filetype: "cpp",
+    hasExtraArgs: true,
+    availableCompilers: new Set(["clang", "gcc"]),
+  });
+  const clangGcc = cppPresets.find((p) => p.id === "preset:clang-gcc");
+  assert.ok(clangGcc);
+  assert.match(clangGcc.description, /preserves current flags/);
+});
+
+test("formatDisplayPath is case-sensitive on POSIX and case-insensitive on Windows", () => {
+  assert.equal(formatDisplayPath("/Repo/build/compile_commands.json", "/repo", "linux"), "compile_commands.json");
+  assert.equal(formatDisplayPath("/repo/build/compile_commands.json", "/repo", "linux"), "build/compile_commands.json");
+  assert.equal(
+    formatDisplayPath("C:\\Repo\\Build\\compile_commands.json", "c:\\repo", "win32"),
+    "Build/compile_commands.json",
+  );
+});
+
+test("buildUntrustedBannerPlan requires Review & Trust when truncated past MAX_BANNER_UNTRUSTED_FILES", () => {
+  assert.equal(MAX_BANNER_UNTRUSTED_FILES, 3);
+  const three = buildUntrustedBannerPlan(["/r/a", "/r/b", "/r/c"], "/r", "linux");
+  assert.equal(three.requiresReview, false);
+  assert.equal(three.primaryAction, "Trust & Use");
+
+  const four = buildUntrustedBannerPlan(["/r/a", "/r/b", "/r/c", "/r/d"], "/r", "linux");
+  assert.equal(four.requiresReview, true);
+  assert.equal(four.primaryAction, "Review & Trust…");
+  assert.match(four.message, /\(\+1 more\)/);
+});
+
+test("buildTrustQuickPickItems deduplicates untrusted vs trusted using platform path normalization", () => {
+  const winItems = buildTrustQuickPickItems(
+    {
+      untrusted: ["C:\\Repo\\build\\compile_commands.json"],
+      candidates: ["c:\\repo\\build\\compile_commands.json", "C:\\Repo\\.vice.toml"],
+    },
+    "C:\\Repo",
+    "win32",
+  );
+  const fileItems = winItems.filter((i) => i.kind === "file");
+  assert.equal(fileItems.length, 2);
+  assert.equal(fileItems[0].untrusted, true);
+  assert.equal(fileItems[1].untrusted, false);
+});
+
+test("buildActionHubItems checks non-GNU optimization aliases accurately", () => {
+  const cases = [
+    ["msvc", ["/O2"], "2"],
+    ["msvc", ["/O1"], "1"],
+    ["zig", ["-OReleaseFast"], "2"],
+    ["zig", ["-OReleaseSafe"], "1"],
+    ["zig", ["-OReleaseSmall"], "s"],
+    ["swift", ["-O"], "2"],
+    ["swift", ["-Osize"], "s"],
+    ["python-dis", ["-OO"], "2"],
+    ["odin", ["-o:size"], "s"],
+    ["odin", ["-o:aggressive"], "3"],
+    ["nim", ["--opt:speed"], "2"],
+    ["nim", ["--opt:size"], "s"],
+  ];
+  for (const [compilerId, extraArgs, expectedLevel] of cases) {
+    const items = buildActionHubItems({
+      compilerId,
+      extraArgs,
+      syntax: "intel",
+      demangle: true,
+      showMetrics: false,
+      remarksMode: "off",
+      showSourceHeat: false,
+    });
+    const checked = items.filter(
+      (i) => i.kind === "action" && i.id === "optLevel" && i.label.includes("$(check)"),
+    );
+    assert.equal(checked.length, 1, `${compilerId} ${extraArgs.join(" ")} should check one level`);
+    assert.equal(checked[0].level, expectedLevel, `${compilerId} ${extraArgs.join(" ")}`);
+  }
 });
