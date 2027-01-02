@@ -16,7 +16,11 @@ const {
   computeBasicBlockCount,
   escapeMarkdownFence,
   escapeMarkdownText,
+  findAsmLineStartIndex,
+  formatOptRewriteLabel,
   isNonExecutableSourceLine,
+  isNonExecutableSourceLineAt,
+  planCompareVsO0Pane,
   validateCompareVsO0Args,
   validateRevealAsmArgs,
 } = require("../dist/protocol");
@@ -513,4 +517,252 @@ test("package.json keeps zero runtime dependencies, application-scoped pythonPat
   assert.ok(toggleCmd);
   assert.match(toggleCmd.title, /Function CodeLens/i);
   assert.match(pkg.contributes.configuration.properties["vice.showMetrics"].description, /function-level/i);
+});
+
+test("buildCommandUri percent-encodes RFC 3986 parens/quotes and escapeMarkdownText handles ~ and newlines", () => {
+  const spoofSrc = "file:///tmp/a)[spoof](command:vice.revealAsm?x)!*'().cpp";
+  const spoofAsm = "vice://output/p1/a)[spoof](command:vice.compareVsO0?y)!*'().s";
+  const revealUri = buildCommandUri(REVEAL_ASM_COMMAND, { asmUriStr: spoofAsm, asmLine1: 1 });
+  const compareUri = buildCommandUri(COMPARE_VS_O0_COMMAND, { sourceUriStr: spoofSrc });
+
+  for (const uri of [revealUri, compareUri]) {
+    assert.equal(/[()!'*]/.test(uri), false, `Unencoded RFC 3986 char left in URI: ${uri}`);
+    assert.ok(uri.includes("%28") && uri.includes("%29"));
+    assert.ok(uri.includes("%21") && uri.includes("%27") && uri.includes("%2A"));
+  }
+  assert.equal(escapeMarkdownText("line1\r\nline2\nline3 ~~strike~~"), "line1 line2 line3 \\~\\~strike\\~\\~");
+});
+
+test("findAsmLineStartIndex handles dense and sparse arrays and scales linearly for 500x10000", () => {
+  const sparse = [
+    { asm_line: 2, text: "a", kind: "instruction", source_file_id: 0, source_line: 1 },
+    { asm_line: 10, text: "b", kind: "instruction", source_file_id: 0, source_line: 2 },
+    { asm_line: 25, text: "c", kind: "instruction", source_file_id: 0, source_line: 3 },
+  ];
+  assert.equal(findAsmLineStartIndex(sparse, 1), 0);
+  assert.equal(findAsmLineStartIndex(sparse, 2), 0);
+  assert.equal(findAsmLineStartIndex(sparse, 9), 1);
+  assert.equal(findAsmLineStartIndex(sparse, 10), 1);
+  assert.equal(findAsmLineStartIndex(sparse, 30), 3);
+
+  // 500 functions x 20 lines = 10,000 lines
+  const lines = [];
+  const functions = [];
+  const fnCount = 500;
+  const fnSpan = 20;
+  for (let f = 0; f < fnCount; f += 1) {
+    const start = f * fnSpan + 1;
+    const end = start + fnSpan - 1;
+    lines.push({ asm_line: start, text: `fn_${f}:`, kind: "label", source_file_id: null, source_line: null });
+    for (let k = 1; k < fnSpan - 1; k += 1) {
+      lines.push({
+        asm_line: start + k,
+        text: "  nop",
+        kind: "instruction",
+        source_file_id: 0,
+        source_line: f * 10 + 1 + (k === fnSpan - 2 ? 4 : 0),
+      });
+    }
+    lines.push({ asm_line: end, text: ".LBB_end:", kind: "label", source_file_id: null, source_line: null });
+    functions.push({
+      name: `fn_${f}`,
+      asm_start: start,
+      asm_end: end,
+      source_line: f * 10 + 1,
+      source_line_kind: "first_insn",
+      insn_count: fnSpan - 2,
+      byte_count: 0,
+      labels: { ".LBB_end": { def_line: end, ref_lines: [start + 1] } },
+    });
+  }
+  const bigResult = makeResult({ lines });
+  const bigSymbols = { ok: true, functions, labels: {} };
+
+  const t0 = Date.now();
+  const hover = buildSourceHoverContent({
+    sourceUriStr: "file:///tmp/big.c",
+    asmUriStr: "vice://output/p1/big.c.clang.s",
+    line1: 250 * 10 + 3,
+    sourceLineText: "  int dead = 1;",
+    result: bigResult,
+    symbols: bigSymbols,
+  });
+  const elapsedMs = Date.now() - t0;
+  assert.ok(hover && hover.kind === "elided");
+  assert.ok(elapsedMs < 200, `Expected fast hover on 500x10000 input, took ${elapsedMs}ms`);
+  assert.equal(computeBasicBlockCount(functions[250], bigResult), 2);
+});
+
+test("isNonExecutableSourceLine and isNonExecutableSourceLineAt filter comments, docstrings, and glue lines", () => {
+  // Single-line glue lines
+  for (const glue of [
+    "else {",
+    "} else {",
+    "else:",
+    "try {",
+    "try:",
+    "finally:",
+    "finally {",
+    "do {",
+    "catch (const std::exception& e) {",
+    "default:",
+    "case ns::Kind::A:",
+    "struct Foo {",
+    "enum class E {",
+    "using T = int;",
+    "typedef int MyInt;",
+    "static_assert(sizeof(int) == 4);",
+    "[[fallthrough]];",
+    "@staticmethod",
+    "pass",
+    "import os",
+    "from sys import exit",
+    '"""One-line docstring."""',
+    "'''Single-quoted docstring.'''",
+  ]) {
+    assert.equal(isNonExecutableSourceLine(glue), true, `Expected non-executable: ${glue}`);
+  }
+
+  // Executable statements that must NOT be suppressed
+  for (const exec of [
+    "  *ptr = 1;",
+    "  int dead = a * 2;",
+    "  return -1;",
+    "  let dead = 42;",
+    "  x = 1",
+    "  do_work();",
+    "  try_parse();",
+    "  pass_check();",
+    "  import_data();",
+  ]) {
+    assert.equal(isNonExecutableSourceLine(exec), false, `Expected executable: ${exec}`);
+  }
+
+  // C/C++ multi-line block comment
+  const cppLines = [
+    "int f(int x) {",
+    "  /* header",
+    "   * middle comment",
+    "   */",
+    "  *ptr = 1;",
+    "  int y = x + 1;",
+    "  return y;",
+    "}",
+  ];
+  assert.equal(isNonExecutableSourceLineAt(cppLines, 1, "cpp"), true);
+  assert.equal(isNonExecutableSourceLineAt(cppLines, 2, "cpp"), true);
+  assert.equal(isNonExecutableSourceLineAt(cppLines, 3, "cpp"), true);
+  assert.equal(isNonExecutableSourceLineAt(cppLines, 4, "cpp"), false);
+  assert.equal(isNonExecutableSourceLineAt(cppLines, 5, "cpp"), false);
+
+  // Rust nested block comment
+  const rustLines = [
+    "fn f() {",
+    "  /* outer",
+    "     /* inner */",
+    "     still commented */",
+    "  let dead = 42;",
+    "}",
+  ];
+  assert.equal(isNonExecutableSourceLineAt(rustLines, 2, "rust"), true);
+  assert.equal(isNonExecutableSourceLineAt(rustLines, 3, "rust"), true);
+  assert.equal(isNonExecutableSourceLineAt(rustLines, 4, "rust"), false);
+
+  // Python multi-line docstring
+  const pyLines = [
+    "def f(x):",
+    '    """Compute sum.',
+    "    Returns x.",
+    '    """',
+    "    dead = x + 0",
+    "    return x",
+  ];
+  assert.equal(isNonExecutableSourceLineAt(pyLines, 1, "python"), true);
+  assert.equal(isNonExecutableSourceLineAt(pyLines, 2, "python"), true);
+  assert.equal(isNonExecutableSourceLineAt(pyLines, 3, "python"), true);
+  assert.equal(isNonExecutableSourceLineAt(pyLines, 4, "python"), false);
+});
+
+test("validators reject unsafe integers and inherited prototype properties", () => {
+  const knownAsm = new Set(["vice://output/p1/a.s"]);
+  const knownSrc = new Set(["file:///tmp/a.c"]);
+  assert.equal(
+    validateRevealAsmArgs({ asmUriStr: "vice://output/p1/a.s", asmLine1: Number.MAX_SAFE_INTEGER + 1 }, knownAsm),
+    null,
+  );
+  const protoAsm = Object.create({ asmUriStr: "vice://output/p1/a.s", asmLine1: 1 });
+  assert.equal(validateRevealAsmArgs(protoAsm, knownAsm), null);
+  const protoSrc = Object.create({ sourceUriStr: "file:///tmp/a.c" });
+  assert.equal(validateCompareVsO0Args(protoSrc, knownSrc), null);
+});
+
+test("mapped hover ignores directive-only lines and marks stale results", () => {
+  const directiveOnly = makeResult({
+    lines: [
+      { asm_line: 1, text: "  # comment", kind: "comment", source_file_id: 0, source_line: 3 },
+    ],
+    mappings: { source_to_asm: { "3": [1] }, asm_to_source: {} },
+  });
+  assert.equal(
+    buildSourceHoverContent({
+      sourceUriStr: "file:///tmp/a.c",
+      asmUriStr: "vice://output/p1/a.c.clang.s",
+      line1: 3,
+      sourceLineText: "  int x;",
+      result: directiveOnly,
+    }),
+    null,
+  );
+
+  const staleRes = makeResult({
+    lines: [
+      { asm_line: 1, text: "  ret", kind: "instruction", source_file_id: 0, source_line: 3 },
+    ],
+    mappings: { source_to_asm: { "3": [1] }, asm_to_source: {} },
+  });
+  const hover = buildSourceHoverContent({
+    sourceUriStr: "file:///tmp/a.c",
+    asmUriStr: "vice://output/p1/a.c.clang.s",
+    line1: 3,
+    sourceLineText: "  return 0;",
+    result: staleRes,
+    isStale: true,
+  });
+  assert.ok(hover);
+  assert.equal(hover.detailText, "clang · stale");
+});
+
+test("planCompareVsO0Pane deduplicates/replaces secondary and formatOptRewriteLabel is toolchain-aware", () => {
+  assert.deepEqual(
+    planCompareVsO0Pane([{ compilerId: "auto", resolvedCompilerId: "clang", extraArgs: ["-O2"] }], "clang", ["-O0"]),
+    { action: "open" },
+  );
+  assert.deepEqual(
+    planCompareVsO0Pane(
+      [
+        { compilerId: "auto", resolvedCompilerId: "clang", extraArgs: ["-O2"] },
+        { compilerId: "clang", resolvedCompilerId: "clang", extraArgs: ["-O0"] },
+      ],
+      "clang",
+      ["-O0"],
+    ),
+    { action: "focus", index: 1 },
+  );
+  assert.deepEqual(
+    planCompareVsO0Pane(
+      [
+        { compilerId: "clang", resolvedCompilerId: "clang", extraArgs: ["-O3"] },
+        { compilerId: "gcc", resolvedCompilerId: "gcc", extraArgs: ["-O2"] },
+      ],
+      "clang",
+      ["-O0"],
+    ),
+    { action: "replace_secondary", index: 1 },
+  );
+
+  assert.equal(formatOptRewriteLabel(["/O2"], ["/Od"]), "/Od");
+  assert.equal(formatOptRewriteLabel(["-OReleaseFast"], ["-ODebug"]), "-ODebug");
+  assert.equal(formatOptRewriteLabel(["-O"], ["-Onone"]), "-Onone");
+  assert.equal(formatOptRewriteLabel(["-OO"], []), "default (no -O flag)");
+  assert.equal(formatOptRewriteLabel(["-O3", "-Wall"], ["-O0", "-Wall"]), "-O0");
 });
