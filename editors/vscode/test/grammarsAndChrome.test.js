@@ -270,6 +270,12 @@ test("TextMate grammars are valid JSON, compile cleanly, avoid nested quantifier
   assert.equal(tabMatch[1], "2:");
   assert.equal(tabMatch[2], "imul");
 
+  // Real parsers/objdump.py output uses spaces after bytes while keeping internal operand tabs.
+  const x86ObjdumpLine = "     2: 0f af c7                 imul\teax, edi";
+  const arm64ObjdumpLine = "     0: 0b010000                 add\tw0, w0, w1";
+  assert.equal(new RegExp(objdumpTab.match).test(x86ObjdumpLine), false);
+  assert.equal(new RegExp(objdumpTab.match).test(arm64ObjdumpLine), false);
+
   const objdumpSpaced = asm.repository["objdump-header"].patterns.find(
     (p) => p.name === "meta.instruction.objdump.spaced.vice-asm",
   );
@@ -277,6 +283,14 @@ test("TextMate grammars are valid JSON, compile cleanly, avoid nested quantifier
   assert.ok(spacedMatch);
   assert.equal(spacedMatch[1], "0:");
   assert.equal(spacedMatch[2], "mov");
+  const x86SpacedMatch = new RegExp(objdumpSpaced.match).exec(x86ObjdumpLine);
+  assert.ok(x86SpacedMatch);
+  assert.equal(x86SpacedMatch[1], "2:");
+  assert.equal(x86SpacedMatch[2], "imul");
+  const arm64SpacedMatch = new RegExp(objdumpSpaced.match).exec(arm64ObjdumpLine);
+  assert.ok(arm64SpacedMatch);
+  assert.equal(arm64SpacedMatch[1], "0:");
+  assert.equal(arm64SpacedMatch[2], "add");
 
   const objdumpLong = asm.repository["objdump-header"].patterns.find(
     (p) => p.name === "meta.instruction.objdump.long.vice-asm",

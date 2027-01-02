@@ -1186,7 +1186,9 @@ export function activate(context: vscode.ExtensionContext): void {
           editor = existing;
           if (
             existing !== vscode.window.activeTextEditor &&
-            typeof existing.viewColumn === "number"
+            typeof existing.viewColumn === "number" &&
+            existing.viewColumn >= vscode.ViewColumn.One &&
+            existing.viewColumn < vscode.ViewColumn.Nine
           ) {
             targetColumn = existing.viewColumn + 1;
           }

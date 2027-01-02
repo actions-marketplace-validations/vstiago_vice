@@ -69,14 +69,6 @@
           "match": "^[0-9a-fA-F]{8,16}\\s+<[^>]+>:"
         },
         {
-          "name": "meta.instruction.objdump.vice-asm",
-          "match": "^\\s*([0-9a-fA-F]{1,16}:)[^\\t\\n]*\\t([a-zA-Z][a-zA-Z0-9_.]*)",
-          "captures": {
-            "1": { "name": "constant.numeric.address.objdump.vice-asm" },
-            "2": { "name": "support.function.mnemonic.vice-asm" }
-          }
-        },
-        {
           "name": "meta.instruction.objdump.spaced.vice-asm",
           "match": "^\\s*([0-9a-fA-F]{1,16}:) .{24} ([a-zA-Z][a-zA-Z0-9_.]*)",
           "captures": {
@@ -87,6 +79,14 @@
         {
           "name": "meta.instruction.objdump.long.vice-asm",
           "match": "^\\s*([0-9a-fA-F]{1,16}:) (?:[0-9a-fA-F][0-9a-fA-F] ){9,15}([a-zA-Z][a-zA-Z0-9_.]*)",
+          "captures": {
+            "1": { "name": "constant.numeric.address.objdump.vice-asm" },
+            "2": { "name": "support.function.mnemonic.vice-asm" }
+          }
+        },
+        {
+          "name": "meta.instruction.objdump.vice-asm",
+          "match": "^\\s*([0-9a-fA-F]{1,16}:)[0-9a-fA-F ]* (?:[0-9a-fA-F]{2}|[0-9a-fA-F]{4}|[0-9a-fA-F]{8}| )\\t([a-zA-Z][a-zA-Z0-9_.]*)",
           "captures": {
             "1": { "name": "constant.numeric.address.objdump.vice-asm" },
             "2": { "name": "support.function.mnemonic.vice-asm" }
