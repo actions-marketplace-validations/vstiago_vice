@@ -2982,6 +2982,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!isCurrentCompare() || panesByAsmUri.get(asmKey) !== snapPane) {
           if (panesByAsmUri.get(asmKey) === snapPane) {
             closeAsmPane(asmKey);
+            closeTabsForUris(new Set([asmKey]));
           }
           return;
         }
