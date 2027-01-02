@@ -364,10 +364,18 @@
       "BB12:\n"
       "$Ltmp0:\n"
       "main:\n"
+      "bar:\n"
+      "len:\n"
+      "loop:\n"
+      "bool_fn:\n"
+      "load:\n"
       "  ret\n"
+      "BB0_1:\n"
+      "BB1.exit:\n"
+      "BB2$tmp:\n"
       "0000000000001120 <foo>:\n"
       "  1120: add eax, edi\n"
-      "define i32 @bar(i32 %0) {\n"
+      "define i32 @bar_ir(i32 %0) {\n"
       "func.func @baz(%arg0: i32) {\n"
       "Disassembly of compute:\n"))
     (vice-asm-mode)
@@ -395,26 +403,31 @@
     (search-forward "\"hello; world\"")
     (should (eq (get-text-property (1+ (match-beginning 0)) 'face)
                 'font-lock-string-face))
-    ;; imenu includes top-level symbols and skips local labels.
-    (let* ((idx (funcall imenu-create-index-function))
-           (flat (cl-labels ((collect (items)
-                               (cl-loop for item in items
-                                        if (imenu--subalist-p item)
-                                        append (collect (cdr item))
-                                        else collect (car item))))
-                   (collect idx))))
-      (dolist (expected '("add" "main" "foo" "bar" "baz" "compute"))
-        (should (member expected flat)))
-      (dolist (local '(".LBB0_1" "LBB0_2" "BB12" "$Ltmp0"))
-        (should-not (member local flat))))
-    ;; outline-regexp matches headers and rejects local labels.
-    (dolist (hdr '("add:" "main:" "0000000000001120 <foo>:"
-                   "define i32 @bar(i32 %0) {"
-                   "func.func @baz(%arg0: i32) {"
-                   "Disassembly of compute:"))
-      (should (string-match-p (concat "\\`" outline-regexp) hdr)))
-    (dolist (local '(".LBB0_1:" "LBB0_2:" "BB12:" "$Ltmp0:"))
-      (should-not (string-match-p (concat "\\`" outline-regexp) local)))))
+    ;; imenu and outline include top-level labels and skip local labels
+    ;; under both `case-fold-search' = t and nil.
+    (dolist (fold '(t nil))
+      (let ((case-fold-search fold))
+        (let* ((idx (funcall imenu-create-index-function))
+               (flat (cl-labels ((collect (items)
+                                   (cl-loop for item in items
+                                            if (imenu--subalist-p item)
+                                            append (collect (cdr item))
+                                            else collect (car item))))
+                       (collect idx))))
+          (dolist (expected '("add" "main" "bar" "len" "loop" "bool_fn" "load"
+                              "foo" "bar_ir" "baz" "compute"))
+            (should (member expected flat)))
+          (dolist (local '(".LBB0_1" "LBB0_2" "BB12" "BB0_1" "BB1.exit" "BB2$tmp" "$Ltmp0"))
+            (should-not (member local flat))))
+        (dolist (hdr '("add:" "main:" "bar:" "len:" "loop:" "bool_fn:" "load:"
+                       "0000000000001120 <foo>:"
+                       "define i32 @bar_ir(i32 %0) {"
+                       "func.func @baz(%arg0: i32) {"
+                       "Disassembly of compute:"))
+          (should (string-match-p (concat "\\`" outline-regexp) hdr)))
+        (dolist (local '(".L1:" ".LBB0_1:" "LBB0_2:" "BB12:" "BB0_1:"
+                         "BB1.exit:" "BB2$tmp:" "$L3:" "$Ltmp0:"))
+          (should-not (string-match-p (concat "\\`" outline-regexp) local)))))))
 
 (ert-deftest vice-test-eldoc-source-summary ()
   "Source-buffer `eldoc' summarizes mapped cost, elided lines, and skips noise."
@@ -495,10 +508,50 @@
         (should (string= delivered "mov [x86-64]: Move data"))
         ;; Subsequent lookup is a synchronous cache hit with zero RPC calls.
         (should (string= (vice--eldoc-function nil) "mov [x86-64]: Move data"))
-        (should (= rpc-calls 1))))
+        (should (= rpc-calls 1)))
+      ;; Returning nil from vice--rpc-request must not return t to eldoc.
+      (let ((vice--opcode-cache (make-hash-table :test 'equal))
+            (vice--opcode-inflight (make-hash-table :test 'equal)))
+        (cl-letf (((symbol-function 'process-live-p) (lambda (_p) t))
+                  ((symbol-function 'vice--rpc-request) (lambda (_m _p _cb) nil)))
+          (should-not (vice--eldoc-function (lambda (s) (setq delivered s))))))
+      ;; Resolved compiler.id and target partition cache keys and params.
+      (let ((src-buf (generate-new-buffer " *vice-test-eldoc-target*"))
+            (seen-params nil))
+        (unwind-protect
+            (progn
+              (with-current-buffer src-buf
+                (setq vice--compiler-id "auto"
+                      vice--last-result '((compiler . ((id . "clang")
+                                                       (target . "aarch64-linux-gnu"))))))
+              (setq vice--source-buffer src-buf)
+              (let ((vice--opcode-cache (make-hash-table :test 'equal))
+                    (vice--opcode-inflight (make-hash-table :test 'equal)))
+                (cl-letf (((symbol-function 'process-live-p) (lambda (_p) t))
+                          ((symbol-function 'vice--rpc-request)
+                           (lambda (_m params _cb)
+                             (setq seen-params params)
+                             1)))
+                  (should (eq (vice--eldoc-function (lambda (_s) nil)) t))
+                  (should (string= (alist-get 'compiler_id seen-params) "clang"))
+                  (should (string= (alist-get 'target seen-params) "aarch64-linux-gnu")))))
+          (when (buffer-live-p src-buf) (kill-buffer src-buf))))
+      ;; Oversized mnemonics and comment/string faces are ignored.
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (make-string 70 ?a) "\n"))
+      (goto-char (point-min))
+      (should-not (vice--asm-mnemonic-at-point))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert "  ; mov comment\n"))
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "mo")
+      (should-not (vice--asm-mnemonic-at-point)))
     ;; Cache stays bounded at vice--opcode-cache-max.
     (dotimes (i (+ vice--opcode-cache-max 40))
-      (vice--cache-opcode-summary (cons "auto" (format "op%d" i)) "summary"))
+      (vice--cache-opcode-summary (list "auto" "" (format "op%d" i)) "summary"))
     (should (<= (hash-table-count vice--opcode-cache) vice--opcode-cache-max))))
 
 (ert-deftest vice-test-cursor-sync-and-cleanup ()
@@ -591,14 +644,43 @@
             (should (string= mode-name "Vice-Asm"))
             (should (null header-line-format))
             (should (string-match-p "nop" (buffer-string))))
-          ;; RPC error callback also dims retained output.
+          ;; RPC error callback also dims retained output and escapes % / newlines.
           (with-current-buffer src-buf
             (vice-compile)
-            (funcall saved-cb nil '((code . -32000) (message . "worker timeout"))))
+            (funcall saved-cb nil '((code . -32000) (message . "bad %d and %b\nline2"))))
           (with-current-buffer asm-buf
             (should vice--is-stale)
-            (should (string-match-p "worker timeout" header-line-format))
+            (should (string-match-p "bad %%d and %%b line2" header-line-format))
+            (should-not (string-match-p "\n" header-line-format))
             (should (string-match-p "nop" (buffer-string)))))
+      (when (buffer-live-p src-buf) (kill-buffer src-buf))
+      (when (buffer-live-p asm-buf) (kill-buffer asm-buf)))))
+
+(ert-deftest vice-test-reopen-clears-orphaned-overlays ()
+  "Re-opening `vice-open' clears stale and sync overlays before mode reset."
+  (let* ((src-buf (generate-new-buffer " *vice-test-reopen-src*"))
+         (asm-name (format "*vice: %s*" (buffer-name src-buf)))
+         (asm-buf (get-buffer-create asm-name)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'display-buffer-in-side-window)
+                   (lambda (_buf _alist) nil))
+                  ((symbol-function 'vice-compile) (lambda () nil)))
+          (with-current-buffer asm-buf
+            (vice-asm-mode)
+            (let ((inhibit-read-only t))
+              (insert "  ret\n"))
+            (vice--make-line-overlay 1 'vice-sync-face-1)
+            (vice--make-cursor-sync-overlay 1)
+            (vice--set-stale asm-buf t "transient error")
+            (should (overlays-in (point-min) (point-max))))
+          (with-current-buffer src-buf
+            (vice-open "clang"))
+          (with-current-buffer asm-buf
+            (should (null (overlays-in (point-min) (point-max))))
+            (should-not vice--is-stale)
+            (should (null vice--stale-overlay))
+            (should (string= mode-name "Vice-Asm"))
+            (should (null header-line-format))))
       (when (buffer-live-p src-buf) (kill-buffer src-buf))
       (when (buffer-live-p asm-buf) (kill-buffer asm-buf)))))
 
@@ -637,11 +719,17 @@
                  '("-O2" "-IC:\\dev\\inc")))
   (should (equal (vice--split-flags "-I\"C:\\Program Files\\Inc\" -DFOO='a b'")
                  '("-IC:\\Program Files\\Inc" "-DFOO=a b")))
-  (let ((sample '("-O2" "-IC:\\Program Files\\Inc" "-DEND=C:\\dir\\")))
+  (let ((sample '("-O2"
+                  "-IC:\\Program Files\\Inc"
+                  "-DEND=C:\\dir\\\\"
+                  "-DMSG=\"hi\""
+                  "-DMIX=a\\\"b"
+                  "")))
     (should (equal (vice--split-flags (vice--join-flags sample)) sample)))
   (let ((seen-init nil)
         (seen-hist nil)
-        (vice-flags-history nil))
+        (vice-flags-history (cons (make-string 5000 ?x)
+                                  (cl-loop for i from 1 to 60 collect (format "-DF%d" i)))))
     (with-temp-buffer
       (setq vice--extra-args '("-O2" "-Wall"))
       (cl-letf (((symbol-function 'read-string)
@@ -652,7 +740,11 @@
         (let ((args (eval (cadr (interactive-form 'vice-set-flags)))))
           (should (equal args '("-O3")))
           (should (string= seen-init "-O2 -Wall"))
-          (should (eq seen-hist 'vice-flags-history)))))))
+          (should (eq seen-hist 'vice-flags-history))
+          (vice-set-flags (car args))
+          (should (<= (length vice-flags-history) vice--flags-history-max))
+          (should (cl-every (lambda (s) (<= (length s) vice--flags-history-entry-max))
+                            vice-flags-history)))))))
 
 (ert-deftest vice-test-python-fallback-and-windowsapps-stub ()
   "Python fallback skips WindowsApps stubs and keeps `vice-command' risky."
