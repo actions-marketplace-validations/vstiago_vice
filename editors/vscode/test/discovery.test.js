@@ -7,15 +7,18 @@ const os = require("node:os");
 const path = require("node:path");
 
 const {
+  PYTHON_INFO_PROBE_ARGS,
   buildEnvWithPythonPath,
   buildMissingCompilerPrompt,
   buildMissingEngineMessage,
+  buildSafePythonEnv,
   discoverRpcEngine,
   findBundledCoreDir,
   formatHealthReport,
   getViceInstallCommand,
   isSpawnNotFoundError,
   isSupportedPythonVersion,
+  isUntrustedPythonPathIgnored,
   isWindowsStorePythonStub,
   parsePythonProbeOutput,
   resolveExecutableOnPath,
@@ -39,8 +42,11 @@ test("discoverRpcEngine enforces exact priority order and application-scope trus
   });
   assert.equal(resGlobalInstalled.candidate.source, "pythonPath");
   assert.equal(resGlobalInstalled.candidate.command, "/opt/venv/bin/python");
-  assert.equal(resGlobalInstalled.candidate.env, undefined);
+  assert.deepEqual(resGlobalInstalled.candidate.args, ["-P", "-m", "vice_core", "serve"]);
+  assert.equal(resGlobalInstalled.candidate.env.PYTHONSAFEPATH, "1");
+  assert.equal(resGlobalInstalled.candidate.env.PYTHONPATH, undefined);
   assert.equal(calls.length, 1);
+  assert.equal(PYTHON_INFO_PROBE_ARGS.includes("-P"), false);
 
   // 1b. Global vice.pythonPath without vice_core falls back to bundled core via PYTHONPATH.
   const baseEnv = { PATH: "/usr/bin" };
@@ -53,8 +59,11 @@ test("discoverRpcEngine enforces exact priority order and application-scope trus
     probe: () => ({ status: 0, stdout: "3.11|0|/opt/venv/bin/python\n" }),
   });
   assert.equal(resGlobalBundled.candidate.source, "pythonPath+bundled");
+  assert.deepEqual(resGlobalBundled.candidate.args, ["-P", "-m", "vice_core", "serve"]);
+  assert.equal(resGlobalBundled.candidate.env.PYTHONSAFEPATH, "1");
   assert.equal(resGlobalBundled.candidate.env.PYTHONPATH, bundled);
   assert.equal(baseEnv.PYTHONPATH, undefined, "baseEnv must never be mutated");
+  assert.equal(baseEnv.PYTHONSAFEPATH, undefined, "baseEnv must never be mutated");
 
   // 1c. Invalid explicit vice.pythonPath does NOT fall through to `vice` or system Python.
   const triedAfterInvalid = [];
@@ -115,7 +124,10 @@ test("discoverRpcEngine enforces exact priority order and application-scope trus
   });
   assert.equal(resUntrusted.candidate.source, "system-python+bundled");
   assert.equal(resUntrusted.candidate.command, "python3");
+  assert.deepEqual(resUntrusted.candidate.args, ["-P", "-m", "vice_core", "serve"]);
+  assert.equal(resUntrusted.candidate.env.PYTHONSAFEPATH, "1");
   assert.equal(resUntrusted.candidate.env.PYTHONPATH, bundled);
+  assert.equal(isUntrustedPythonPathIgnored(resUntrusted), true);
   assert.ok(resUntrusted.notes.some((n) => n.includes("untrusted workspace")));
 });
 
@@ -148,14 +160,17 @@ test("Windows Store WindowsApps stubs are filtered before and after probing", ()
   assert.equal(resStubCfg.candidate, null);
   assert.equal(resStubCfg.reason, "configured_python_invalid");
 
-  // PATH scanner skips WindowsApps stub and picks real Python later on PATH.
+  // PATH scanner skips relative entries, .cmd/.bat scripts, and WindowsApps stubs.
   const existing = new Set([
+    ".\\python.exe",
+    "c:\\batch\\python.cmd",
+    "c:\\batch\\python.bat",
     "c:\\mock\\local\\microsoft\\windowsapps\\python.exe",
     "c:\\python312\\python.exe",
   ]);
   const winEnv = {
-    Path: "C:\\Mock\\Local\\Microsoft\\WindowsApps;C:\\Python312",
-    pathext: ".EXE;.CMD",
+    Path: ".;C:\\Batch;C:\\Mock\\Local\\Microsoft\\WindowsApps;C:\\Python312",
+    pathext: ".CMD;.BAT;.EXE",
   };
   const resolved = resolveExecutableOnPath(
     "python",
@@ -164,13 +179,23 @@ test("Windows Store WindowsApps stubs are filtered before and after probing", ()
     (p) => existing.has(p.toLowerCase()),
   );
   assert.equal(resolved.toLowerCase(), "c:\\python312\\python.exe");
+  assert.equal(
+    resolveExecutableOnPath("python.cmd", winEnv, "win32", () => true),
+    null,
+  );
+  assert.equal(
+    resolveExecutableOnPath("python3", { PATH: ".:relative/bin:/usr/bin" }, "linux", (p) =>
+      p === "/usr/bin/python3",
+    ),
+    "/usr/bin/python3",
+  );
 
   // Windows candidate order tries `py -3`, skipping it if sys.executable is a WindowsApps stub.
   const probed = [];
   const resWin = discoverRpcEngine({
     globalPythonPath: "",
     platform: "win32",
-    baseEnv: { pythonpath: "C:\\Extra" },
+    baseEnv: { pythonpath: "C:\\Extra", pythonsafepath: "0" },
     bundledDir: "C:\\Ext\\bundled",
     resolveOnPath: (cmd) => {
       if (cmd === "vice") {
@@ -198,8 +223,11 @@ test("Windows Store WindowsApps stubs are filtered before and after probing", ()
   ]);
   assert.equal(resWin.candidate.source, "system-python+bundled");
   assert.equal(resWin.candidate.command, "C:\\Python312\\python.exe");
+  assert.deepEqual(resWin.candidate.args, ["-P", "-m", "vice_core", "serve"]);
   assert.equal(resWin.candidate.env.PYTHONPATH, "C:\\Ext\\bundled;C:\\Extra");
+  assert.equal(resWin.candidate.env.PYTHONSAFEPATH, "1");
   assert.equal(resWin.candidate.env.pythonpath, undefined);
+  assert.equal(resWin.candidate.env.pythonsafepath, undefined);
 });
 
 test("Python version gating rejects 3.10 and accepts 3.11+ and reports vice_core_missing", () => {
@@ -251,17 +279,28 @@ test("Python version gating rejects 3.10 and accepts 3.11+ and reports vice_core
 });
 
 test("buildEnvWithPythonPath, parsePythonProbeOutput, and findBundledCoreDir handle edge cases", () => {
-  const posixBase = { PYTHONPATH: "/a:/ext/bundled:/b" };
+  const safeWin = buildSafePythonEnv({ pythonsafepath: "0", PATH: "C:\\Bin" }, "win32");
+  assert.equal(safeWin.PYTHONSAFEPATH, "1");
+  assert.equal(safeWin.pythonsafepath, undefined);
+
+  const posixBase = { PYTHONPATH: "/a:/ext/bundled:/b:/a" };
   const posixEnv = buildEnvWithPythonPath(posixBase, "/ext/bundled", "linux");
   assert.equal(posixEnv.PYTHONPATH, "/ext/bundled:/a:/b");
-  assert.equal(posixBase.PYTHONPATH, "/a:/ext/bundled:/b");
+  assert.equal(posixEnv.PYTHONSAFEPATH, "1");
+  assert.equal(posixBase.PYTHONPATH, "/a:/ext/bundled:/b:/a");
 
-  const winBase = { pythonpath: "C:\\Existing", PythonPath: "C:\\Dup" };
+  const winBase = {
+    pythonpath: "C:\\ext\\bundled;C:\\Existing;c:\\existing",
+    PythonPath: "C:\\Dup",
+    pythonsafepath: "0",
+  };
   const winEnv = buildEnvWithPythonPath(winBase, "C:\\Ext\\bundled", "win32");
   assert.equal(winEnv.PYTHONPATH, "C:\\Ext\\bundled;C:\\Existing");
+  assert.equal(winEnv.PYTHONSAFEPATH, "1");
   assert.equal(winEnv.pythonpath, undefined);
   assert.equal(winEnv.PythonPath, undefined);
-  assert.equal(winBase.pythonpath, "C:\\Existing");
+  assert.equal(winEnv.pythonsafepath, undefined);
+  assert.equal(winBase.pythonpath, "C:\\ext\\bundled;C:\\Existing;c:\\existing");
 
   assert.deepEqual(parsePythonProbeOutput("warning noise\n3.12|0|/usr/bin/python3\n"), {
     major: 3,
@@ -318,6 +357,8 @@ test("recovery helpers format platform install commands, prompts, ENOENT detecti
   assert.match(buildMissingEngineMessage("python_too_old"), /3\.11\+/);
   assert.match(buildMissingEngineMessage("vice_core_missing"), /vice-core/);
   assert.match(buildMissingEngineMessage("python_missing"), /Python 3\.11\+/);
+  assert.match(buildMissingEngineMessage("python_missing", "", true), /untrusted workspaces/);
+  assert.match(buildMissingEngineMessage("vice_core_missing", "", true), /untrusted workspaces/);
 
   const p1 = buildMissingCompilerPrompt("auto", "rust", "No available compiler for 'rust'");
   assert.equal(p1.key, "auto|rust");
