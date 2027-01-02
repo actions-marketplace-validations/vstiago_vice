@@ -288,9 +288,136 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defvar-local vice--sync-overlays nil
   "List of bidirectional sync overlays owned by vice in this buffer.")
 
+(defconst vice--asm-nonlocal-label-re
+  (concat
+   "\\(?:"
+   "[AC-KM-Za-z_][A-Za-z0-9_.$@]*"
+   "\\|L\\(?:[AC-Za-z0-9_.$@][A-Za-z0-9_.$@]*\\|B\\(?:[AC-Za-z0-9_.$@][A-Za-z0-9_.$@]*\\)?\\)?"
+   "\\|B\\(?:[AC-Za-z0-9_.$@][A-Za-z0-9_.$@]*\\|B[0-9]*[A-Za-z_.$@][A-Za-z0-9_.$@]*\\)?"
+   "\\)")
+  "Regexp matching top-level labels while skipping local labels.")
+
+(defvar vice--asm-font-lock-keywords
+  (let ((reg-re
+         (concat
+          "\\_<"
+          (regexp-opt
+           '("rax" "rbx" "rcx" "rdx" "rsi" "rdi" "rbp" "rsp" "rip"
+             "eax" "ebx" "ecx" "edx" "esi" "edi" "ebp" "esp" "eip"
+             "ax" "bx" "cx" "dx" "si" "di" "bp" "sp"
+             "al" "ah" "bl" "bh" "cl" "ch" "dl" "dh"
+             "sil" "dil" "bpl" "spl"
+             "r8" "r9" "r10" "r11" "r12" "r13" "r14" "r15"
+             "r8d" "r9d" "r10d" "r11d" "r12d" "r13d" "r14d" "r15d"
+             "r8w" "r9w" "r10w" "r11w" "r12w" "r13w" "r14w" "r15w"
+             "r8b" "r9b" "r10b" "r11b" "r12b" "r13b" "r14b" "r15b"
+             "lr" "fp" "xzr" "wzr"
+             "a0" "a1" "a2" "a3" "a4" "a5" "a6" "a7"
+             "t0" "t1" "t2" "t3" "t4" "t5" "t6"
+             "s0" "s1" "s2" "s3" "s4" "s5" "s6" "s7" "s8" "s9" "s10" "s11"))
+          "\\_>")))
+    `(;; String literals first so embedded delimiters stay intact.
+      ("\"[^\"\\\\\n]*\\(?:\\\\.[^\"\\\\\n]*\\)*\"" . font-lock-string-face)
+      ;; Line comments (`#', `;', `//', `--') and inline comments (`;', `//', `--').
+      ("^[ \t]*#.*$" . font-lock-comment-face)
+      ("\\(?:;\\|//\\|--\\).*$" . font-lock-comment-face)
+      ;; Objdump function header and address prefix.
+      ("^[ \t]*[0-9a-fA-F]+[ \t]+\\(<[^>\n]+>\\):"
+       (1 font-lock-function-name-face))
+      ("^[ \t]*[0-9a-fA-F]+:" . font-lock-constant-face)
+      ;; Local labels (before top-level labels).
+      ("^[ \t]*\\(?:\\.L\\|LBB\\|BB[0-9]+\\|\\$L\\)[A-Za-z0-9_.$@]*:"
+       . font-lock-preprocessor-face)
+      ;; Top-level labels.
+      ("^[ \t]*\\([A-Za-z_.$@][A-Za-z0-9_.$@]*\\):"
+       (1 font-lock-function-name-face))
+      ;; LLVM IR, MLIR, and Python disassembly headers.
+      ("^\\(define\\|declare\\)\\_>" (1 font-lock-keyword-face))
+      ("^[ \t]*\\(func\\.func\\)\\_>" (1 font-lock-keyword-face))
+      ("^Disassembly of .*:$" . font-lock-function-name-face)
+      ;; Assembler directives.
+      ("^[ \t]*\\.[A-Za-z_][A-Za-z0-9_.]*\\_>" . font-lock-preprocessor-face)
+      ;; Instruction mnemonics (indented or following objdump address prefix).
+      ("^[ \t]*[0-9a-fA-F]+:[ \t]+\\([A-Za-z][A-Za-z0-9_.]*\\)\\_>"
+       (1 font-lock-keyword-face))
+      ("^[ \t]+\\([A-Za-z][A-Za-z0-9_.]*\\)\\_>"
+       (1 font-lock-keyword-face))
+      ;; AT&T / LLVM IR / MLIR registers and SSA values (`%rax', `%0', `%foo').
+      ("\\(?:^\\|[^A-Za-z0-9_]\\)\\(%[A-Za-z0-9_.]+\\)"
+       (1 font-lock-variable-name-face))
+      ;; ARM64 / vector / named registers.
+      ("\\_<\\(?:[xw][0-9]\\|[xw][12][0-9]\\|[xw]30\\)\\_>" . font-lock-variable-name-face)
+      ("\\_<[xyz]mm\\(?:[0-9]\\|[12][0-9]\\|3[01]\\)\\_>" . font-lock-variable-name-face)
+      ("\\_<v\\(?:[0-9]\\|[12][0-9]\\|3[01]\\)\\_>" . font-lock-variable-name-face)
+      (,reg-re . font-lock-variable-name-face)
+      ;; Hex and decimal immediates (optional `#` or `$` prefix).
+      ("\\(?:^\\|[^A-Za-z0-9_.]\\)\\([#$]?-?0[xX][0-9a-fA-F]+\\|-?[0-9]+\\)\\_>"
+       (1 font-lock-constant-face))))
+  "Linear-time `font-lock-keywords' for `vice-asm-mode'.")
+
+(defvar vice--asm-imenu-generic-expression
+  `(("LLVM IR" "^define[ \t]+[^@\n]*@\\(\"[^\"]+\"\\|[-A-Za-z0-9_.$]+\\)" 1)
+    ("MLIR" "^[ \t]*func\\.func[ \t]+\\(?:private[ \t]+\\|public[ \t]+\\)?@\\(\"[^\"]+\"\\|[-A-Za-z0-9_.$]+\\)" 1)
+    ("Python" "^Disassembly of \\([^:\n]+\\):" 1)
+    ("JVM" "^[ \t]*\\(?:public\\|private\\|protected\\|static\\|final\\)\\b[^(\n]*[ \t]\\([A-Za-z0-9_$<>]+\\)(" 1)
+    ("Objdump" "^[ \t]*[0-9a-fA-F]+[ \t]+<\\([^>\n]+\\)>:" 1)
+    (nil ,(concat "^\\(" vice--asm-nonlocal-label-re "\\):") 1))
+  "`imenu-generic-expression' matching top-level symbols in `vice-asm-mode'.")
+
+(defvar vice--asm-outline-regexp
+  (concat
+   "\\(?:"
+   "define[ \t]+[^@\n]*@"
+   "\\|[ \t]*func\\.func[ \t]+"
+   "\\|Disassembly of [^\n]+:"
+   "\\|[ \t]*[0-9a-fA-F]+[ \t]+<[^>\n]+>:"
+   "\\|" vice--asm-nonlocal-label-re ":"
+   "\\)")
+  "`outline-regexp' matching top-level function headers in `vice-asm-mode'.")
+
 (define-derived-mode vice-asm-mode special-mode "Vice-Asm"
   "Major mode for read-only `vice' compiler output buffers."
-  (setq-local truncate-lines t))
+  (setq-local truncate-lines t)
+  (setq-local font-lock-defaults '(vice--asm-font-lock-keywords t))
+  (setq-local imenu-generic-expression vice--asm-imenu-generic-expression)
+  (setq-local outline-regexp vice--asm-outline-regexp)
+  (setq-local outline-level (lambda () 1)))
+
+(defvar vice-command-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "o") #'vice-open)
+    (define-key map (kbd "c") #'vice-compile)
+    (define-key map (kbd "f") #'vice-set-flags)
+    (define-key map (kbd "d") #'vice-explain-opcode)
+    (define-key map (kbd "R") #'vice-refresh-compilers)
+    (define-key map (kbd "q") #'vice-close)
+    (define-key map (kbd "s") #'vice-stop)
+    map)
+  "User-bindable prefix keymap for `vice' commands.
+Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
+`(global-set-key (kbd \"C-c v\") vice-command-map)'.")
+
+;;;###autoload
+(define-minor-mode vice-mode
+  "Minor mode enabled in source buffers with an active `vice' pane."
+  :init-value nil
+  :lighter " vice"
+  :keymap nil
+  :group 'vice
+  (if vice-mode
+      (progn
+        (add-hook 'after-change-functions #'vice--schedule-compile nil t)
+        (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t))
+    (remove-hook 'after-change-functions #'vice--schedule-compile t)
+    (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
+    (when (timerp vice--debounce-timer)
+      (cancel-timer vice--debounce-timer)
+      (setq vice--debounce-timer nil))
+    (vice--clear-overlays (current-buffer))
+    (when (and (not vice--closing)
+               vice--asm-buffer
+               (buffer-live-p vice--asm-buffer))
+      (vice-close))))
 
 (defun vice--line-color (source-line)
   "Return theme-appropriate sync overlay hex color for 1-based SOURCE-LINE."
@@ -631,8 +758,7 @@ With optional COMPILER-ID, select that compiler adapter."
       (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t))
     (setq vice--compiler-id cid)
     (setq vice--asm-buffer asm-buf)
-    (add-hook 'after-change-functions #'vice--schedule-compile nil t)
-    (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t)
+    (vice-mode 1)
     (display-buffer-in-side-window asm-buf '((side . right) (slot . 0) (window-width . 0.5)))
     (vice-compile)))
 
@@ -691,7 +817,9 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
                 (remove-hook 'after-change-functions #'vice--schedule-compile t)
                 (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
                 (vice--clear-overlays src-buf)
-                (setq vice--asm-buffer nil))
+                (setq vice--asm-buffer nil)
+                (when (bound-and-true-p vice-mode)
+                  (vice-mode -1)))
             (setq vice--closing nil)))))
     (when (buffer-live-p asm-buf)
       (with-current-buffer asm-buf
