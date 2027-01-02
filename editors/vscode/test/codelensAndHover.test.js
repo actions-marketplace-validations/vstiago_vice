@@ -638,6 +638,10 @@ test("isNonExecutableSourceLine and isNonExecutableSourceLineAt filter comments,
     assert.equal(isNonExecutableSourceLine(exec), false, `Expected executable: ${exec}`);
   }
 
+  // Adversarial polynomial-ReDoS inputs (must finish in milliseconds)
+  assert.equal(isNonExecutableSourceLine("catch" + " ".repeat(50_000) + "x"), false);
+  assert.equal(isNonExecutableSourceLine("case" + " ".repeat(50_000) + "x"), false);
+
   // C/C++ multi-line block comment
   const cppLines = [
     "int f(int x) {",

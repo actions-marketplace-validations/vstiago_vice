@@ -1692,8 +1692,8 @@ export function buildFunctionCodeLensItems(
 const PUNCT_ONLY_CHARS = new Set(["{", "}", "[", "]", "(", ")", ";", ",", ":", " ", "\t"]);
 
 const GLUE_CTRL_RE = /^(?:\}\s*)?(?:else|do|try|finally)\s*[:{]?$/;
-const GLUE_CATCH_RE = /^(?:\}\s*)?catch\s*(?:\([^)]*\))?\s*\{?$/;
-const GLUE_CASE_RE = /^(?:default|case\s+[^;]*):$/;
+const GLUE_CATCH_RE = /^(?:\}\s*)?catch\s*(?:\([^)]*\)\s*)?\{?$/;
+const GLUE_CASE_RE = /^(?:default|case\s+[^;\s][^;]*):$/;
 const GLUE_AGGREGATE_RE = /^(?:struct|class|union|namespace|enum(?:\s+(?:class|struct))?)\b[^;=]*\{$/;
 const GLUE_DECL_STMT_RE = /^(?:typedef|using|static_assert|_Static_assert)\b[^;]*;$/;
 const GLUE_PY_RE = /^(?:pass\b|@[A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?$|import\s+\S|from\s+\S+\s+import\s+)/;
@@ -2202,9 +2202,6 @@ export function formatOptRewriteLabel(
     if (!prevArgs.includes(tok)) {
       return tok;
     }
-  }
-  if (nextArgs.length < prevArgs.length) {
-    return nextArgs.join(" ");
   }
   return nextArgs.join(" ");
 }
