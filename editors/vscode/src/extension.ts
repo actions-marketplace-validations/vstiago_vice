@@ -4,6 +4,8 @@
  */
 
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { ViceDecorationManager } from "./decorations";
@@ -11,21 +13,36 @@ import {
   CompilationResult,
   CompileResponseGate,
   DiffResult,
+  EngineDiscoveryResult,
+  HealthResult,
+  PYTHON_DOWNLOAD_URL,
   RemarksMode,
-  RpcCommandCandidate,
+  ResolvedRpcCommand,
   SourceCostReport,
-  buildRpcCommandCandidates,
+  buildMissingCompilerPrompt,
+  buildMissingEngineMessage,
+  buildSafePythonEnv,
+  classifyOpenTargetUri,
   computeRemarkDecorations,
   computeSourceHeatDecorations,
+  discoverRpcEngine,
+  findBundledCoreDir,
   findRegisterOrSsaSpans,
+  formatHealthReport,
+  getViceInstallCommand,
+  inferAutoOutputLanguageId,
   isRemarksMode,
+  isSpawnNotFoundError,
+  isUntrustedPythonPathIgnored,
   mapAsmLineToSourceLine,
   mapLanguageIdToFiletype,
   mapSourceLineToAsmLines,
   nextRemarksMode,
+  resolveExecutableOnPath,
   resolveGlobalPythonPath,
-  selectRpcCommandCandidate,
+  selectOutputLanguageId,
   shouldApplyCompileResult,
+  withLanguageSwitchGuard,
 } from "./protocol";
 import {
   VICE_SCHEME,
@@ -64,15 +81,128 @@ const diffSeqBySourceUri = new Map<string, number>();
 const colorBucketsBySourceUri = new Map<string, Map<number, number>>();
 const asmLinesCache = new Map<string, { version: number; lines: string[] }>();
 const debounceTimers = new Map<string, NodeJS.Timeout>();
+const shownMissingCompilers = new Set<string>();
+const switchingLanguageUris = new Map<string, number>();
+let extensionPath = "";
 let paneSeq = 1;
 let rpcRestartSeq = 0;
-let cachedRpcCommand: RpcCommandCandidate | null = null;
+let cachedRpcCommand: ResolvedRpcCommand | null = null;
+let lastDiscoveryResult: EngineDiscoveryResult | null = null;
+let shownEngineMissingKey: string | null = null;
 let remarksMode: RemarksMode = "off";
 let showSourceHeat = false;
 let activeGlobalPythonPath = "";
+let activeWorkspaceTrusted = true;
 let isSyncingReveal = false;
 
 const SHOW_OUTPUT_COMMAND = "vice.showOutput";
+const HEALTH_CHECK_COMMAND = "vice.healthCheck";
+const SETUP_TERMINAL_NAME = "vice setup";
+
+class EngineUnavailableError extends Error {
+  public readonly discovery: EngineDiscoveryResult;
+
+  constructor(message: string, discovery: EngineDiscoveryResult) {
+    super(message);
+    this.name = "EngineUnavailableError";
+    this.discovery = discovery;
+  }
+}
+
+function isRegularFileNoFollow(filePath: string): boolean {
+  try {
+    const stat = fs.lstatSync(filePath);
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isExistingFile(filePath: string): boolean {
+  try {
+    if (!fs.statSync(filePath).isFile()) {
+      return false;
+    }
+    if (process.platform !== "win32") {
+      fs.accessSync(filePath, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function openSetupTerminalWithCommand(cmd: string): void {
+  const existing = vscode.window.terminals.find(
+    (t) => t.name === SETUP_TERMINAL_NAME && t.exitStatus === undefined,
+  );
+  const term = existing ?? vscode.window.createTerminal(SETUP_TERMINAL_NAME);
+  term.show(false);
+  // Pre-type only; never auto-execute commands in the user's terminal.
+  term.sendText(cmd, false);
+}
+
+function notifyMissingEngine(
+  discovery: EngineDiscoveryResult | null,
+  configuredPythonPath: string,
+  force = false,
+): void {
+  const reason = discovery?.reason ?? "python_missing";
+  const untrustedIgnored = isUntrustedPythonPathIgnored(discovery);
+  const key = `${reason}|${configuredPythonPath}|${untrustedIgnored ? "1" : "0"}`;
+  if (!force && shownEngineMissingKey === key) {
+    return;
+  }
+  shownEngineMissingKey = key;
+  const message = buildMissingEngineMessage(reason, configuredPythonPath, untrustedIgnored);
+  const pipBtn = "Open Terminal with Install Command";
+  const pythonBtn = "Install Python 3.11+";
+  const configureBtn = "Configure vice.pythonPath";
+  const outputBtn = "Show Output";
+
+  let buttons: string[];
+  if (reason === "vice_core_missing") {
+    buttons = [pipBtn, configureBtn, outputBtn];
+  } else if (reason === "configured_python_invalid") {
+    buttons = [configureBtn, outputBtn];
+  } else {
+    buttons = [pythonBtn, configureBtn, outputBtn];
+  }
+
+  void vscode.window.showErrorMessage(message, ...buttons).then((choice) => {
+    if (choice === pipBtn) {
+      openSetupTerminalWithCommand(getViceInstallCommand(process.platform));
+    } else if (choice === pythonBtn) {
+      void vscode.env.openExternal(vscode.Uri.parse(PYTHON_DOWNLOAD_URL));
+    } else if (choice === configureBtn) {
+      void vscode.commands.executeCommand("workbench.action.openSettings", "@id:vice.pythonPath");
+    } else if (choice === outputBtn) {
+      outputChannel?.show(true);
+    }
+  });
+}
+
+function notifyMissingCompiler(compilerId: string, filetype: string, rawStderr?: string): void {
+  const prompt = buildMissingCompilerPrompt(compilerId, filetype, rawStderr);
+  if (shownMissingCompilers.has(prompt.key)) {
+    return;
+  }
+  shownMissingCompilers.add(prompt.key);
+  const docsBtn = "Open Install Guide";
+  const healthBtn = "Check Health";
+  const outputBtn = "Show Output";
+  void vscode.window
+    .showWarningMessage(prompt.message, docsBtn, healthBtn, outputBtn)
+    .then((choice) => {
+      if (choice === docsBtn) {
+        void vscode.env.openExternal(vscode.Uri.parse(prompt.docsUrl));
+      } else if (choice === healthBtn) {
+        void vscode.commands.executeCommand(HEALTH_CHECK_COMMAND);
+      } else if (choice === outputBtn) {
+        outputChannel?.show(true);
+      }
+    });
+}
 
 function findVisibleEditor(uriStr: string): vscode.TextEditor | undefined {
   return vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uriStr);
@@ -275,44 +405,96 @@ function reapplyVisibleDecorations(): void {
   }
 }
 
+function runEngineDiscovery(): EngineDiscoveryResult {
+  const cfg = vscode.workspace.getConfiguration("vice");
+  const inspected = cfg.inspect<string>("pythonPath");
+  const rawGlobal = resolveGlobalPythonPath(inspected, true);
+  const isTrusted = vscode.workspace.isTrusted;
+  const bundledDir = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform);
+  const safeCwd = bundledDir ?? os.tmpdir();
+  const safeEnv = buildSafePythonEnv(process.env, process.platform);
+
+  const discovery = discoverRpcEngine({
+    globalPythonPath: rawGlobal,
+    workspaceTrusted: isTrusted,
+    platform: process.platform,
+    baseEnv: process.env,
+    bundledDir,
+    resolveOnPath: (cmd) => resolveExecutableOnPath(cmd, process.env, process.platform, isExistingFile),
+    probe: (command, args) => {
+      try {
+        const probe = spawnSync(command, args, {
+          cwd: safeCwd,
+          env: safeEnv,
+          shell: false,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+          windowsHide: true,
+          timeout: 3000,
+        });
+        return {
+          status: probe.status,
+          stdout: typeof probe.stdout === "string" ? probe.stdout : "",
+          error: probe.error ? probe.error.message : undefined,
+        };
+      } catch (err) {
+        return {
+          status: null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  });
+
+  for (const note of discovery.notes) {
+    outputChannel?.appendLine(`[probe] ${note}`);
+  }
+  if (discovery.candidate) {
+    const c = discovery.candidate;
+    const pyInfo = c.pythonVersion ? ` (Python ${c.pythonVersion})` : "";
+    const ppInfo = c.env?.PYTHONPATH ? " [bundled PYTHONPATH]" : "";
+    outputChannel?.appendLine(
+      `[rpc] selected [${c.source}] '${c.command} ${c.args.join(" ")}'${pyInfo}${ppInfo}`,
+    );
+  } else {
+    outputChannel?.appendLine(`[rpc] no engine available (${discovery.reason ?? "unknown"})`);
+  }
+  lastDiscoveryResult = discovery;
+  return discovery;
+}
+
 function createRpcClient(): ViceRpcClient {
   const cfg = vscode.workspace.getConfiguration("vice");
-  const pythonPath = resolveGlobalPythonPath(cfg.inspect<string>("pythonPath"));
-  if (pythonPath !== activeGlobalPythonPath) {
+  const isTrusted = vscode.workspace.isTrusted;
+  const pythonPath = resolveGlobalPythonPath(cfg.inspect<string>("pythonPath"), isTrusted);
+  if (pythonPath !== activeGlobalPythonPath || isTrusted !== activeWorkspaceTrusted) {
     cachedRpcCommand = null;
+    lastDiscoveryResult = null;
+    shownEngineMissingKey = null;
   }
   activeGlobalPythonPath = pythonPath;
+  activeWorkspaceTrusted = isTrusted;
   if (!cachedRpcCommand) {
-    const candidates = buildRpcCommandCandidates(pythonPath, process.platform);
-    cachedRpcCommand = selectRpcCommandCandidate(candidates, (candidate) => {
-      try {
-        const probe = spawnSync(candidate.command, candidate.probeArgs, {
-          shell: false,
-          stdio: "ignore",
-          windowsHide: true,
-          timeout: 2000,
-        });
-        if (probe.status !== 0) {
-          outputChannel?.appendLine(
-            `[probe] skipped '${candidate.command}' (status=${String(probe.status)})`,
-          );
-          return false;
-        }
-        return true;
-      } catch (err) {
-        outputChannel?.appendLine(
-          `[probe] failed '${candidate.command}': ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return false;
-      }
-    });
-    outputChannel?.appendLine(
-      `[rpc] selected '${cachedRpcCommand.command} ${cachedRpcCommand.args.join(" ")}'`,
-    );
+    const discovery = runEngineDiscovery();
+    if (!discovery.candidate) {
+      notifyMissingEngine(discovery, pythonPath);
+      throw new EngineUnavailableError(
+        buildMissingEngineMessage(
+          discovery.reason,
+          pythonPath,
+          isUntrustedPythonPathIgnored(discovery),
+        ),
+        discovery,
+      );
+    }
+    cachedRpcCommand = discovery.candidate;
   }
+  const safeCwd = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform) ?? os.tmpdir();
   return new ViceRpcClient({
     command: cachedRpcCommand.command,
     args: cachedRpcCommand.args,
+    cwd: safeCwd,
+    env: cachedRpcCommand.env,
     onStderr: (chunk) => {
       outputChannel?.append(chunk);
     },
@@ -326,9 +508,12 @@ function getOrCreateRpc(): ViceRpcClient {
   return rpcClient;
 }
 
-async function restartRpcClient(): Promise<void> {
+function invalidateInFlightRequests(): number {
   const myRestartSeq = ++rpcRestartSeq;
   cachedRpcCommand = null;
+  lastDiscoveryResult = null;
+  shownEngineMissingKey = null;
+  shownMissingCompilers.clear();
   // Invalidate in-flight requests BEFORE shutdown so expected shutdown errors never flash stale/error.
   for (const [srcKey, panes] of panesBySourceUri) {
     diffSeqBySourceUri.set(srcKey, (diffSeqBySourceUri.get(srcKey) ?? 0) + 1);
@@ -337,6 +522,11 @@ async function restartRpcClient(): Promise<void> {
       pane.gate.latestSeq += 1;
     }
   }
+  return myRestartSeq;
+}
+
+async function restartRpcClient(): Promise<void> {
+  const myRestartSeq = invalidateInFlightRequests();
   const old = rpcClient;
   rpcClient = null;
   if (old) {
@@ -424,46 +614,54 @@ function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
   }
 }
 
+function closeAsmPane(uriStr: string): void {
+  const pane = panesByAsmUri.get(uriStr);
+  if (!pane) {
+    return;
+  }
+  panesByAsmUri.delete(uriStr);
+  asmLinesCache.delete(uriStr);
+  cancelPaneRpc(pane.paneId);
+  contentProvider?.delete(pane.asmUri);
+
+  const srcKey = pane.sourceUri.toString();
+  const prevPanes = panesBySourceUri.get(srcKey) ?? [];
+  const closedPrimary = prevPanes[0] === pane;
+  const remaining = prevPanes.filter((p) => p !== pane);
+  if (remaining.length === 0) {
+    clearSourceSession(srcKey, pane.sourceUri);
+    return;
+  }
+  panesBySourceUri.set(srcKey, remaining);
+  lastDiffBySourceUri.delete(srcKey);
+  diffSeqBySourceUri.set(srcKey, (diffSeqBySourceUri.get(srcKey) ?? 0) + 1);
+  const remainingEditor = findVisibleEditor(remaining[0].asmUri.toString());
+  decorations?.applyDiffCues(remainingEditor, {});
+  applyPaneHighlights(remaining[0], true);
+  codeLensProvider?.setResult(pane.sourceUri, remaining[0].lastResult);
+  if (closedPrimary) {
+    lastSourceCostByUri.delete(srcKey);
+    if (remaining[0].lastResult) {
+      updateDiagnostics(pane.sourceUri, remaining[0].lastResult);
+    } else {
+      diagCollection?.delete(pane.sourceUri);
+    }
+    void refreshSourceHeat(pane.sourceUri, true);
+  } else {
+    void refreshSourceHeat(pane.sourceUri, false);
+  }
+  refreshRemarks(pane.sourceUri);
+  refreshStatusBarForPane(remaining[0]);
+}
+
 function handleDocumentClosed(doc: vscode.TextDocument): void {
   const uriStr = doc.uri.toString();
   if (doc.uri.scheme === VICE_SCHEME) {
-    const pane = panesByAsmUri.get(uriStr);
-    if (!pane) {
+    // VS Code may emit close+open while changing a virtual document's language ID.
+    if (switchingLanguageUris.has(uriStr)) {
       return;
     }
-    panesByAsmUri.delete(uriStr);
-    asmLinesCache.delete(uriStr);
-    cancelPaneRpc(pane.paneId);
-    contentProvider?.delete(pane.asmUri);
-
-    const srcKey = pane.sourceUri.toString();
-    const prevPanes = panesBySourceUri.get(srcKey) ?? [];
-    const closedPrimary = prevPanes[0] === pane;
-    const remaining = prevPanes.filter((p) => p !== pane);
-    if (remaining.length === 0) {
-      clearSourceSession(srcKey, pane.sourceUri);
-      return;
-    }
-    panesBySourceUri.set(srcKey, remaining);
-    lastDiffBySourceUri.delete(srcKey);
-    diffSeqBySourceUri.set(srcKey, (diffSeqBySourceUri.get(srcKey) ?? 0) + 1);
-    const remainingEditor = findVisibleEditor(remaining[0].asmUri.toString());
-    decorations?.applyDiffCues(remainingEditor, {});
-    applyPaneHighlights(remaining[0], true);
-    codeLensProvider?.setResult(pane.sourceUri, remaining[0].lastResult);
-    if (closedPrimary) {
-      lastSourceCostByUri.delete(srcKey);
-      if (remaining[0].lastResult) {
-        updateDiagnostics(pane.sourceUri, remaining[0].lastResult);
-      } else {
-        diagCollection?.delete(pane.sourceUri);
-      }
-      void refreshSourceHeat(pane.sourceUri, true);
-    } else {
-      void refreshSourceHeat(pane.sourceUri, false);
-    }
-    refreshRemarks(pane.sourceUri);
-    refreshStatusBarForPane(remaining[0]);
+    closeAsmPane(uriStr);
     return;
   }
 
@@ -494,7 +692,7 @@ async function compilePane(pane: PaneState): Promise<void> {
   const cfg = vscode.workspace.getConfiguration("vice");
   const syntax = cfg.get<string>("syntax", "intel");
   const demangle = cfg.get<boolean>("demangle", true);
-  const rpc = getOrCreateRpc();
+  const filetype = mapLanguageIdToFiletype(doc.languageId, doc.fileName);
   const requestSeq = ++pane.gate.latestSeq;
 
   updateStatusBar(
@@ -504,11 +702,12 @@ async function compilePane(pane: PaneState): Promise<void> {
   );
 
   try {
+    const rpc = getOrCreateRpc();
     const result = await rpc.request<CompilationResult>("compile", {
       pane_id: pane.paneId,
       source_text: doc.getText(),
       source_path: doc.isUntitled ? null : doc.fileName,
-      filetype: mapLanguageIdToFiletype(doc.languageId, doc.fileName),
+      filetype,
       compiler_id: pane.compilerId,
       extra_args: pane.extraArgs,
       syntax,
@@ -536,6 +735,14 @@ async function compilePane(pane: PaneState): Promise<void> {
       pane.isStale = false;
       const text = result.lines.map((ln) => ln.text).join("\n");
       contentProvider.update(pane.asmUri, text || "; (empty assembly output)");
+      await applyOutputLanguage(
+        pane.asmUri,
+        result.compiler?.id ?? pane.compilerId,
+        result.compiler?.target,
+      );
+      if (panesByAsmUri.get(asmKey) !== pane || requestSeq !== pane.gate.latestSeq) {
+        return;
+      }
       const panes = panesBySourceUri.get(srcKey) ?? [];
       if (codeLensProvider && panes[0] === pane) {
         codeLensProvider.setResult(pane.sourceUri, result);
@@ -572,6 +779,9 @@ async function compilePane(pane: PaneState): Promise<void> {
         refreshStatusBarForPane(pane);
         void refreshSourceHeat(pane.sourceUri, false);
       }
+      if (errKind === "compiler_not_found") {
+        notifyMissingCompiler(pane.compilerId, filetype, result.raw_stderr);
+      }
     }
 
     await refreshCompareDiff(pane.sourceUri);
@@ -580,6 +790,23 @@ async function compilePane(pane: PaneState): Promise<void> {
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof EngineUnavailableError) {
+      notifyMissingEngine(err.discovery, activeGlobalPythonPath);
+    } else if (isSpawnNotFoundError(err)) {
+      const dead = rpcClient;
+      rpcClient = null;
+      void dead?.shutdown();
+      const prevDiscovery = lastDiscoveryResult;
+      cachedRpcCommand = null;
+      lastDiscoveryResult = null;
+      const fallbackReason = activeGlobalPythonPath
+        ? "configured_python_invalid"
+        : (prevDiscovery?.reason ?? "python_missing");
+      notifyMissingEngine(
+        { candidate: null, reason: fallbackReason, notes: prevDiscovery?.notes ?? [] },
+        activeGlobalPythonPath,
+      );
+    }
     pane.lastError = message;
     if (pane.lastResult?.ok) {
       pane.isStale = true;
@@ -761,6 +988,44 @@ function handleCursorSelection(e: vscode.TextEditorSelectionChangeEvent): void {
   decorations.applyCursorSyncLines(e.textEditor, anyMapped ? [pos.line] : []);
 }
 
+async function applyOutputLanguage(
+  asmUri: vscode.Uri,
+  compilerId?: string,
+  target?: string,
+  explicitLangId?: string,
+): Promise<vscode.TextDocument | undefined> {
+  const asmKey = asmUri.toString();
+  const asmDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === asmKey);
+  if (!asmDoc || asmDoc.isClosed) {
+    return undefined;
+  }
+  const nextLang = explicitLangId ?? selectOutputLanguageId(compilerId, target);
+  if (asmDoc.languageId === nextLang) {
+    return asmDoc;
+  }
+  let switched: vscode.TextDocument | undefined;
+  try {
+    switched = await withLanguageSwitchGuard(asmKey, switchingLanguageUris, () =>
+      Promise.resolve(vscode.languages.setTextDocumentLanguage(asmDoc, nextLang)),
+    );
+  } catch {
+    // Document may have closed concurrently while switching grammar.
+    switched = undefined;
+  }
+  if (!switchingLanguageUris.has(asmKey)) {
+    const stillOpen = vscode.workspace.textDocuments.find(
+      (d) => d.uri.toString() === asmKey && !d.isClosed,
+    );
+    if (!stillOpen) {
+      // A genuine close fired while switching was suppressed; clean up the pane now.
+      closeAsmPane(asmKey);
+      return undefined;
+    }
+    return switched ?? stillOpen;
+  }
+  return switched;
+}
+
 async function openPane(
   sourceEditor: vscode.TextEditor,
   compilerId: string,
@@ -769,6 +1034,7 @@ async function openPane(
 ): Promise<PaneState> {
   const paneId = `vscode_pane_${paneSeq++}`;
   const asmUri = buildAsmUri(sourceEditor.document.uri, paneId, compilerId);
+  const asmKey = asmUri.toString();
   const pane: PaneState = {
     paneId,
     sourceUri: sourceEditor.document.uri,
@@ -780,15 +1046,26 @@ async function openPane(
     isStale: false,
     gate: { latestSeq: 0, lastAppliedSeq: 0, lastAppliedTick: -1 },
   };
-  panesByAsmUri.set(asmUri.toString(), pane);
+  panesByAsmUri.set(asmKey, pane);
   const key = sourceEditor.document.uri.toString();
   const list = panesBySourceUri.get(key) ?? [];
   list.push(pane);
   panesBySourceUri.set(key, list);
 
   contentProvider?.update(asmUri, `; Compiling with ${compilerId}...\n`);
-  const asmDoc = await vscode.workspace.openTextDocument(asmUri);
-  await vscode.window.showTextDocument(asmDoc, {
+  await vscode.workspace.openTextDocument(asmUri);
+  const initialLang =
+    compilerId === "auto"
+      ? inferAutoOutputLanguageId(
+          mapLanguageIdToFiletype(sourceEditor.document.languageId, sourceEditor.document.fileName),
+        )
+      : undefined;
+  const styledDoc = await applyOutputLanguage(asmUri, compilerId, undefined, initialLang);
+  if (!styledDoc || styledDoc.isClosed || panesByAsmUri.get(asmKey) !== pane) {
+    closeAsmPane(asmKey);
+    return pane;
+  }
+  await vscode.window.showTextDocument(styledDoc, {
     viewColumn: column,
     preserveFocus: true,
     preview: false,
@@ -798,6 +1075,7 @@ async function openPane(
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  extensionPath = context.extensionPath;
   outputChannel = vscode.window.createOutputChannel("vice");
   decorations = new ViceDecorationManager();
   contentProvider = new ViceContentProvider();
@@ -809,8 +1087,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
   remarksMode = configuredRemarksMode("remarks", "off");
   showSourceHeat = vscode.workspace.getConfiguration("vice").get<boolean>("showSourceHeat", false);
+  activeWorkspaceTrusted = vscode.workspace.isTrusted;
   activeGlobalPythonPath = resolveGlobalPythonPath(
     vscode.workspace.getConfiguration("vice").inspect<string>("pythonPath"),
+    activeWorkspaceTrusted,
   );
   const showMetrics = vscode.workspace.getConfiguration("vice").get<boolean>("showMetrics", false);
   codeLensProvider.setEnabled(showMetrics);
@@ -845,13 +1125,27 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeTextDocument((e) => scheduleCompile(e.document.uri)),
     vscode.workspace.onDidCloseTextDocument((doc) => handleDocumentClosed(doc)),
     vscode.window.onDidChangeVisibleTextEditors(() => reapplyVisibleDecorations()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      const nextTrusted = vscode.workspace.isTrusted;
+      const nextPython = resolveGlobalPythonPath(
+        vscode.workspace.getConfiguration("vice").inspect<string>("pythonPath"),
+        nextTrusted,
+      );
+      if (nextTrusted !== activeWorkspaceTrusted || nextPython !== activeGlobalPythonPath) {
+        activeWorkspaceTrusted = nextTrusted;
+        activeGlobalPythonPath = nextPython;
+        void restartRpcClient();
+      }
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       const cfg = vscode.workspace.getConfiguration("vice");
       if (e.affectsConfiguration("vice.pythonPath")) {
-        const nextPython = resolveGlobalPythonPath(cfg.inspect<string>("pythonPath"));
+        const nextPython = resolveGlobalPythonPath(
+          cfg.inspect<string>("pythonPath"),
+          vscode.workspace.isTrusted,
+        );
         if (nextPython !== activeGlobalPythonPath) {
           activeGlobalPythonPath = nextPython;
-          cachedRpcCommand = null;
           void restartRpcClient();
         }
       }
@@ -876,16 +1170,73 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.window.onDidChangeTextEditorSelection((e) => handleCursorSelection(e)),
-    vscode.commands.registerCommand("vice.open", async () => {
-      const editor = vscode.window.activeTextEditor;
+    vscode.commands.registerCommand("vice.open", async (targetUri?: unknown) => {
+      let editor: vscode.TextEditor | undefined;
+      let targetColumn = vscode.ViewColumn.Beside;
+      if (targetUri instanceof vscode.Uri) {
+        const kind = classifyOpenTargetUri(targetUri.scheme);
+        if (kind === "reject") {
+          void vscode.window.showWarningMessage(
+            `vice: Unsupported URI scheme '${targetUri.scheme}:' for Vice: Open.`,
+          );
+          return;
+        }
+        const existing = findVisibleEditor(targetUri.toString());
+        if (existing) {
+          editor = existing;
+          if (
+            existing !== vscode.window.activeTextEditor &&
+            typeof existing.viewColumn === "number" &&
+            existing.viewColumn >= vscode.ViewColumn.One &&
+            existing.viewColumn < vscode.ViewColumn.Nine
+          ) {
+            targetColumn = existing.viewColumn + 1;
+          }
+        } else if (kind === "untitled") {
+          const openDoc = vscode.workspace.textDocuments.find(
+            (d) => d.uri.toString() === targetUri.toString() && !d.isClosed,
+          );
+          if (!openDoc) {
+            void vscode.window.showWarningMessage("vice: Open a source file before running Vice: Open.");
+            return;
+          }
+          try {
+            editor = await vscode.window.showTextDocument(openDoc, {
+              viewColumn: vscode.ViewColumn.Active,
+              preview: false,
+            });
+          } catch (err) {
+            void vscode.window.showWarningMessage(
+              `vice: Unable to open document: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            return;
+          }
+        } else {
+          try {
+            const doc = await vscode.workspace.openTextDocument(targetUri);
+            editor = await vscode.window.showTextDocument(doc, {
+              viewColumn: vscode.ViewColumn.Active,
+              preview: false,
+            });
+          } catch (err) {
+            void vscode.window.showWarningMessage(
+              `vice: Unable to open file: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            return;
+          }
+        }
+      } else {
+        editor = vscode.window.activeTextEditor;
+      }
       if (!editor || editor.document.uri.scheme === VICE_SCHEME) {
         void vscode.window.showWarningMessage("vice: Open a source file before running Vice: Open.");
         return;
       }
+      shownEngineMissingKey = null;
       const defaultCompiler = vscode.workspace
         .getConfiguration("vice")
         .get<string>("defaultCompiler", "auto");
-      await openPane(editor, defaultCompiler, [], vscode.ViewColumn.Beside);
+      await openPane(editor, defaultCompiler, [], targetColumn);
     }),
     vscode.commands.registerCommand("vice.compare", async () => {
       const editor = vscode.window.activeTextEditor;
@@ -995,6 +1346,70 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(SHOW_OUTPUT_COMMAND, () => {
       outputChannel?.show(true);
     }),
+    vscode.commands.registerCommand(HEALTH_CHECK_COMMAND, async () => {
+      const myRestartSeq = invalidateInFlightRequests();
+      const old = rpcClient;
+      rpcClient = null;
+      if (old) {
+        await old.shutdown();
+      }
+      if (myRestartSeq !== rpcRestartSeq) {
+        return;
+      }
+      const cfg = vscode.workspace.getConfiguration("vice");
+      const effectivePython = resolveGlobalPythonPath(
+        cfg.inspect<string>("pythonPath"),
+        vscode.workspace.isTrusted,
+      );
+      activeWorkspaceTrusted = vscode.workspace.isTrusted;
+      activeGlobalPythonPath = effectivePython;
+
+      const discovery = runEngineDiscovery();
+      let health: HealthResult | null = null;
+      let rpcErr: string | undefined;
+      if (discovery.candidate) {
+        cachedRpcCommand = discovery.candidate;
+        try {
+          health = await getOrCreateRpc().request<HealthResult>("health");
+        } catch (err) {
+          rpcErr = err instanceof Error ? err.message : String(err);
+        }
+      }
+      if (myRestartSeq !== rpcRestartSeq) {
+        return;
+      }
+      for (const line of formatHealthReport(discovery, health, rpcErr)) {
+        outputChannel?.appendLine(line);
+      }
+      outputChannel?.show(true);
+      if (!discovery.candidate) {
+        notifyMissingEngine(discovery, effectivePython, true);
+        return;
+      }
+      const outputBtn = "Show Output";
+      if (rpcErr || !health) {
+        void vscode.window
+          .showErrorMessage(`vice: Health check failed: ${rpcErr ?? "no response"}`, outputBtn)
+          .then((choice) => {
+            if (choice === outputBtn) {
+              outputChannel?.show(true);
+            }
+          });
+        return;
+      }
+      const avail = health.compilers.filter((c) => c.available).length;
+      const total = health.compilers.length;
+      void vscode.window
+        .showInformationMessage(
+          `vice: Healthy — vice-core ${health.version} (${avail}/${total} compilers available).`,
+          outputBtn,
+        )
+        .then((choice) => {
+          if (choice === outputBtn) {
+            outputChannel?.show(true);
+          }
+        });
+    }),
     vscode.commands.registerCommand("vice.close", () => {
       for (const timer of debounceTimers.values()) {
         clearTimeout(timer);
@@ -1038,7 +1453,12 @@ export async function deactivate(): Promise<void> {
   diffSeqBySourceUri.clear();
   colorBucketsBySourceUri.clear();
   asmLinesCache.clear();
+  shownMissingCompilers.clear();
+  switchingLanguageUris.clear();
+  shownEngineMissingKey = null;
+  lastDiscoveryResult = null;
   cachedRpcCommand = null;
+  extensionPath = "";
   if (rpcClient) {
     const client = rpcClient;
     rpcClient = null;

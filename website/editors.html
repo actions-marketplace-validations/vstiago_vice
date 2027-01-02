@@ -515,7 +515,7 @@
         <li><a class="toc-sub" href="#vscode-install">Install &amp; Prerequisites</a></li>
         <li><a class="toc-sub" href="#vscode-quickstart">Quick Start &amp; Previews</a></li>
         <li><a class="toc-sub" href="#vscode-languages">Supported Languages</a></li>
-        <li><a class="toc-sub" href="#vscode-commands">Commands (8)</a></li>
+        <li><a class="toc-sub" href="#vscode-commands">Commands (9)</a></li>
         <li><a class="toc-sub" href="#vscode-settings">Settings (9)</a></li>
         <li><a class="toc-sub" href="#vscode-security">Security &amp; Trust</a></li>
         <li><a href="#emacs">3. Emacs (27.1+)</a></li>
@@ -635,10 +635,11 @@
 
         <div class="doc-subsection" id="vscode-install">
           <h3>Prerequisites &amp; Installation</h3>
-          <p>First install the stdlib-only <code>vice-core</code> engine (Python 3.11+):</p>
+          <p>Requires <strong>Python 3.11+</strong> (or <code>vice</code> on <code>PATH</code>). The published <code>.vsix</code> bundles the stdlib-only <code>vice_core</code> engine, so installing <code>vice-core</code> globally is optional:</p>
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
-            <pre class="vimdoc-code"><code>pip install vice-core
+            <pre class="vimdoc-code"><code># Optional: install the CLI globally (not required for the .vsix)
+pip install vice-core
 # Or from source:
 # pipx install git+https://github.com/vstiago/vice</code></pre>
           </div>
@@ -657,7 +658,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
           <p>Direct links: <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a> &middot; <a href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX Registry</a> &middot; <a href="https://github.com/vstiago/vice/releases">GitHub Releases</a> &middot; <a href="https://github.com/vstiago/vice/blob/main/editors/vscode/README.md">editors/vscode/README.md</a>.</p>
 
           <div class="callout">
-            <strong>Python &amp; Remote SSH / WSL discovery:</strong> When <code>vice.pythonPath</code> is left empty, the extension tries <code>vice</code> on <code>PATH</code> first, then platform-ordered Python interpreters (<code>python</code> first on Windows, <code>python3</code> first on POSIX). Because <code>vice.pythonPath</code> has <code>"scope": "application"</code>, untrusted workspaces cannot redirect the worker executable via <code>.vscode/settings.json</code>. On Remote SSH or WSL, put <code>vice</code> or <code>python3</code> on the remote <code>PATH</code> (recommended) or set <code>vice.pythonPath</code> in User/Application settings.
+            <strong>Python &amp; zero-install discovery:</strong> The published <code>.vsix</code> bundles the stdlib-only <code>vice_core</code> package. When <code>vice.pythonPath</code> is left empty, the extension tries <code>vice</code> on <code>PATH</code> first, then system Python 3.11+ (<code>py -3</code>, <code>python</code>, <code>python3</code> on Windows; <code>python3</code>, <code>python</code> on POSIX, skipping Windows Store <code>WindowsApps</code> alias stubs), using preinstalled <code>vice_core</code> if importable or the bundled core via <code>PYTHONPATH</code> otherwise. Because <code>vice.pythonPath</code> has <code>"scope": "application"</code>, untrusted workspaces and workspace settings cannot redirect the worker executable. On Remote SSH or WSL, put <code>vice</code> or <code>python3</code> on the remote <code>PATH</code> (recommended) or set <code>vice.pythonPath</code> in User/Application settings.
           </div>
         </div>
 
@@ -665,17 +666,83 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
           <h3>Quick Start &amp; Previews</h3>
           <ol>
             <li>Open any supported source file (<code>.c</code>, <code>.cpp</code>, <code>.rs</code>, <code>.go</code>, <code>.zig</code>, <code>.py</code>, <code>.java</code>, <code>.js</code>, <code>.lua</code>, <code>.sql</code>, <code>.cu</code>, <code>.mlir</code>, etc.).</li>
-            <li>Open the Command Palette (<code>Ctrl+Shift+P</code> / <code>Cmd+Shift+P</code>) and run <strong><code>Vice: Open Compiler Output</code></strong>.</li>
-            <li>A read-only <code>vice://</code> pane opens beside your source and recompiles automatically as you type (400 ms default debounce):
+            <li>Launch <code>vice</code> from the <strong>chip icon</strong> in the editor title bar, press <code>Ctrl+K V</code> (<code>Cmd+K V</code> on macOS), right-click &rarr; <strong><code>vice</code></strong> &rarr; <strong>Open Compiler Output</strong>, right-click a supported file in the Explorer, or run <strong><code>Vice: Open Compiler Output</code></strong> from the Command Palette.</li>
+            <li>A read-only <code>vice://</code> pane opens beside your source with built-in TextMate syntax highlighting (<code>vice-asm</code>, <code>vice-ir</code>, or <code>vice-bytecode</code> — no extra assembly extension needed) and recompiles automatically as you type (400 ms default debounce):
               <ul class="vimdoc-list">
                 <li>Move the cursor in either pane to highlight matching source and assembly lines.</li>
                 <li>Hover any opcode (e.g. <code>imul</code>, <code>lea</code>, <code>vaddps</code>) for offline ISA docs (326 opcodes across 9 ISAs).</li>
                 <li>Click any register or SSA value (e.g. <code>eax</code>, <code>r8d</code>, <code>%0</code>) to highlight all occurrences.</li>
-                <li>Run <strong><code>Vice: Set Compiler Flags</code></strong> or <strong><code>Vice: Compare Two Compilers / Flags</code></strong> (e.g. <code>-O0 vs -O3</code> or <code>clang -O2 vs gcc -O2</code>).</li>
+                <li>Press <code>Ctrl+K Alt+F</code> (<code>Cmd+K Alt+F</code>) for <strong><code>Vice: Set Compiler Flags</code></strong> or <code>Ctrl+K Shift+V</code> (<code>Cmd+K Shift+V</code>) for <strong><code>Vice: Compare Two Compilers / Flags</code></strong> (e.g. <code>-O0 vs -O3</code> or <code>clang -O2 vs gcc -O2</code>).</li>
                 <li>Toggle inline overlays with <strong><code>Vice: Toggle Instruction Count CodeLens</code></strong>, <strong><code>Vice: Toggle Source Cost Heatmap</code></strong>, and <strong><code>Vice: Toggle Remarks</code></strong>.</li>
               </ul>
             </li>
           </ol>
+
+          <p>First-time users can also open the 3-step <strong>Get Started with vice</strong> walkthrough from VS Code&rsquo;s Getting Started page to verify Python 3.11+ / compilers, open live output, and run a side-by-side comparison. Toolbar icons, context menus, and chord keybindings are statically gated to supported languages (no eager activation, and Markdown Preview&rsquo;s <code>Ctrl+K V</code> shortcut stays untouched).</p>
+
+          <h4>Keybindings</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Windows / Linux</th>
+                  <th>macOS</th>
+                  <th>Scope</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>Vice: Open Compiler Output</code></td>
+                  <td><code>Ctrl+K V</code></td>
+                  <td><code>Cmd+K V</code></td>
+                  <td>Supported source languages (leaves Markdown Preview untouched)</td>
+                </tr>
+                <tr>
+                  <td><code>Vice: Compare Two Compilers / Flags</code></td>
+                  <td><code>Ctrl+K Shift+V</code></td>
+                  <td><code>Cmd+K Shift+V</code></td>
+                  <td>Supported source languages</td>
+                </tr>
+                <tr>
+                  <td><code>Vice: Set Compiler Flags</code></td>
+                  <td><code>Ctrl+K Alt+F</code></td>
+                  <td><code>Cmd+K Alt+F</code></td>
+                  <td>Supported source languages or <code>vice://</code> panes</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h4>Built-in Syntax Tiers</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Grammar Language ID</th>
+                  <th>TextMate Scope</th>
+                  <th>Covered Outputs</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>vice-asm</code></td>
+                  <td><code>source.vice-asm</code></td>
+                  <td>x86-64, ARM64, RISC-V, PTX, AMDGPU, SASS, objdump, <code>llvm-mca</code></td>
+                </tr>
+                <tr>
+                  <td><code>vice-ir</code></td>
+                  <td><code>source.vice-ir</code></td>
+                  <td>LLVM IR, MLIR, SPIR-V, WAT/WASM, GHC Core</td>
+                </tr>
+                <tr>
+                  <td><code>vice-bytecode</code></td>
+                  <td><code>source.vice-bytecode</code></td>
+                  <td>Python <code>dis</code>/AST, JVM <code>javap</code>, Node/V8, LuaJIT, SQLite VDBE</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
           <figure class="shot">
             <img src="assets/vscode-live-sync.png" alt="vice live side-by-side disassembly, 16-color sync, source cost heatmap, optimization remarks, and offline opcode hover in VS Code" width="1280" height="610" loading="lazy">
@@ -791,6 +858,16 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
             </div>
           </article>
 
+          <article class="doc-entry cmd-entry" id="cmd-vice-health-check" data-search="vice.healthcheck vice: check health python compilers diagnostics">
+            <div class="entry-head">
+              <code class="entry-sig">Vice: Check Health</code>
+              <a class="vimdoc-tag" href="#cmd-vice-health-check">vice.healthCheck</a>
+            </div>
+            <div class="entry-body">
+              <p>Re-runs engine discovery (checking <code>vice.pythonPath</code>, <code>vice</code> on <code>PATH</code>, and system Python 3.11+ with the bundled <code>vice_core</code>), queries detected compilers and demanglers, and prints the report to the <code>vice</code> Output channel.</p>
+            </div>
+          </article>
+
           <article class="doc-entry cmd-entry" id="cmd-vice-close" data-search="vice.close vice: close compiler output cleanup">
             <div class="entry-head">
               <code class="entry-sig">Vice: Close Compiler Output</code>
@@ -811,7 +888,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <span class="opt-meta"><span class="scope-badge">scope: application</span><span>type: <code>string</code></span><span>default: <code>""</code></span></span>
             </div>
             <div class="entry-body">
-              <p>Path to a Python 3.11+ interpreter with <code>vice-core</code> installed. Leave empty to auto-detect <code>vice</code> on <code>PATH</code>, then <code>python</code> (Windows) or <code>python3</code> (POSIX). Ignored in workspace settings and untrusted workspaces.</p>
+              <p>Path to a Python 3.11+ interpreter. Leave empty to auto-detect <code>vice</code> on <code>PATH</code>, then system Python 3.11+ (<code>py -3</code> / <code>python</code> / <code>python3</code> on Windows; <code>python3</code> / <code>python</code> on POSIX) using the bundled <code>vice_core</code> engine. Ignored in workspace settings and untrusted workspaces.</p>
             </div>
           </article>
 

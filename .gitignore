@@ -133,3 +133,6 @@ doc/tags
 
 # Pycharm settings
 .idea/
+
+# Staged VS Code bundled core
+editors/vscode/bundled/
