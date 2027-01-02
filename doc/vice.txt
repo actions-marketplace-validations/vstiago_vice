@@ -15,7 +15,7 @@ CONTENTS                                                       *vice-contents*
 1. INTRODUCTION                                                   *vice-intro*
 
 `vice` is a fast, local-first live Compiler Explorer for both Vim (8.2+/9+)
-and Neovim (0.10+) on Linux and Windows.
+and Neovim (0.10+) on Linux, Windows, and macOS.
 
 `vice` requires zero embedded `+python3` support in your editor and zero
 third-party Python packages: it launches the bundled Python 3.11+ `vice-core`
@@ -212,9 +212,6 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
         `vim.ui.select()` in Neovim or `inputlist()` in Vim, displaying trust
         status, build-type hint, entry indicator, and errors. Always requires
         explicit confirmation before trusting an untrusted database.
-        Inside `vice://` mirror panes, buffer-local `gr` lists label
-        definition/references and `gO` lists functions and top-level labels
-        in the location list from cached `pane_symbols`.
 
 :ViceMatrix [flags...] [compilers...]                            *:ViceMatrix*
         Compile the current buffer across multiple compilers/versions in
@@ -331,8 +328,14 @@ Available `<Plug>` targets:
 
 Buffer-local mappings inside `vice://` output panes:
     `K`          Show offline opcode explanation (`:ViceExplain`)
-    `gd` / `<CR>` Jump to branch/call target label (adds to jumplist; `<C-o>` returns)
-    `gD`         Jump to inlined source header file & line for the current instruction
+    `gd` / `<CR>` Jump to branch/call target label (adds to jumplist;
+                 `<C-o>` returns)
+    `gD`         Jump to inlined source header file & line for the current
+                 instruction
+    `gr`         List label definition and references in the location list
+                 (from cached `pane_symbols`)
+    `gO`         List functions and top-level labels in the location list
+                 (from cached `pane_symbols`)
     `q`          Close the pane (`:bwipeout!`)
 
 Buffer-local mappings in the source buffer while `:ViceRemarks` is active
@@ -515,7 +518,9 @@ Linked default highlight groups (override via `:highlight! link`):
     `ViceDiffChange` -> `DiffChange` (changed diff cues)
     `ViceMetric`     -> `Comment`    (inline `[N insns]` badges)
     `ViceJumpArrow`  -> `Special`    (Unicode CFG jump-arrow lanes)
-    `ViceInlined`    -> `Comment`    (`// inlined from <file>:<line>` annotations)
+    `ViceInlined`    -> `Comment`    (`// inlined from <file>:<line>`
+                                      annotations)
+    `ViceDeadLine`   -> `Comment`    (opt-in soft dimming for elided lines)
 
 ==============================================================================
 6. NEOVIM LUA API                                                  *vice-lua*
