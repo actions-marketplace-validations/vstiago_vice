@@ -824,7 +824,7 @@
     (should (member ".Ltop" (xref-backend-identifier-completion-table 'vice)))))
 
 (ert-deftest vice-test-build-db-annotation-trust-and-auto-reset ()
-  "Build DB picker formats annotations, resets to Auto, and gates trust."
+  "Build DB picker formats annotations, defers UI, resets Auto, and gates trust."
   (should (string= (vice--format-build-db-annotation
                     '((trusted . t)
                       (build_type_hint . "Release")
@@ -838,6 +838,7 @@
                       (error . "invalid_json")))
                    "  [untrusted] · Debug · error: invalid_json"))
   (let ((calls nil)
+        (deferred nil)
         (fake-list '((ok . t)
                      (databases . (((path . "/repo/build-u/compile_commands.json")
                                     (rel_path . "build-u/compile_commands.json")
@@ -855,17 +856,24 @@
                    (cond
                     ((string= method "list_compile_dbs") (funcall cb fake-list nil))
                     ((string= method "trust") (funcall cb '((trusted . t)) nil)))))
+                ((symbol-function 'run-at-time)
+                 (lambda (_time _repeat fn &rest args)
+                   (push (lambda () (apply fn args)) deferred)
+                   nil))
                 ((symbol-function 'completing-read)
                  (lambda (&rest _args) choice))
                 ((symbol-function 'yes-or-no-p)
                  (lambda (_prompt) answer-yes)))
         ;; Answering no must NOT invoke trust or set vice--compile-db-path.
         (vice-select-build-db)
+        (should deferred)
+        (funcall (pop deferred))
         (should-not (assoc "trust" calls))
         (should (null vice--compile-db-path))
         ;; Answering yes trusts exact entry.path and stores it.
         (setq answer-yes t)
         (vice-select-build-db)
+        (funcall (pop deferred))
         (let ((trust-call (assoc "trust" calls)))
           (should trust-call)
           (should (string= (alist-get 'path (cdr trust-call))
@@ -876,7 +884,60 @@
         ;; Choosing Auto resets override to nil.
         (setq choice "Auto (default)")
         (vice-select-build-db)
+        (funcall (pop deferred))
         (should (null vice--compile-db-path))))))
+
+(ert-deftest vice-test-build-db-empty-broken-and-stale ()
+  "Build DB picker skips empty list, refuses broken untrusted DB, drops stale."
+  (let ((calls nil)
+        (deferred nil)
+        (prompted nil)
+        (msgs nil)
+        (fake-list '((ok . t) (databases . ()))))
+    (with-temp-buffer
+      (setq buffer-file-name "/repo/src/main.c")
+      (cl-letf (((symbol-function 'vice--rpc-request)
+                 (lambda (method params cb)
+                   (push (cons method params) calls)
+                   (when (string= method "list_compile_dbs")
+                     (funcall cb fake-list nil))))
+                ((symbol-function 'run-at-time)
+                 (lambda (_time _repeat fn &rest args)
+                   (push (lambda () (apply fn args)) deferred)
+                   nil))
+                ((symbol-function 'completing-read)
+                 (lambda (&rest _args)
+                   (setq prompted t)
+                   "build-bad/compile_commands.json"))
+                ((symbol-function 'yes-or-no-p)
+                 (lambda (_prompt)
+                   (error "yes-or-no-p must not be called for broken DB")))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (push (apply #'format fmt args) msgs))))
+        ;; Empty databases list shows message instead of lone Auto prompt.
+        (vice-select-build-db)
+        (should-not deferred)
+        (should-not prompted)
+        (should (cl-some (lambda (m) (string-match-p "No compile_commands.json" m)) msgs))
+        ;; Broken untrusted DB refuses trust prompt and reports error.
+        (setq fake-list
+              '((ok . t)
+                (databases . (((path . "/repo/build-bad/compile_commands.json")
+                               (rel_path . "build-bad/compile_commands.json")
+                               (trusted . :false)
+                               (has_entry_for_file . nil)
+                               (build_type_hint . "")
+                               (error . "unreadable"))))))
+        (vice-select-build-db)
+        (funcall (pop deferred))
+        (should-not (assoc "trust" calls))
+        (should (cl-some (lambda (m) (string-match-p "unreadable" m)) msgs))
+        ;; Stale vice--build-db-seq callback is dropped before prompting.
+        (setq prompted nil)
+        (vice-select-build-db)
+        (setq vice--build-db-seq (1+ vice--build-db-seq))
+        (funcall (pop deferred))
+        (should-not prompted)))))
 
 (ert-deftest vice-test-dead-lines-opt-in-overlays-and-cleanup ()
   "Elided-line dimming is default off, shows truthful help-echo, and cleans up."

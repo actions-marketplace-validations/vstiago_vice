@@ -376,6 +376,9 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defvar-local vice--compile-db-path nil
   "Explicitly selected `compile_commands.json' path, or nil for auto.")
 
+(defvar-local vice--build-db-seq 0
+  "Monotonic per-buffer sequence rejecting stale `list_compile_dbs' replies.")
+
 (defvar-local vice--source-cost-cache nil
   "Cached `source_cost' tables (`lines' and `elided') for the source buffer.")
 
@@ -537,7 +540,8 @@ Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
     (vice--clear-cursor-sync-overlays (current-buffer))
     (vice--clear-dead-line-overlays (current-buffer))
     (vice--clear-overlays (current-buffer))
-    (setq vice--pane-symbols nil)
+    (setq vice--pane-symbols nil
+          vice--build-db-seq (1+ vice--build-db-seq))
     (when (and (not vice--closing)
                vice--asm-buffer
                (buffer-live-p vice--asm-buffer))
@@ -590,17 +594,19 @@ Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
                            (push ln lines)))
                        elided-tbl)
               (save-excursion
-                (dolist (ln (sort lines #'<))
-                  (goto-char (point-min))
-                  (when (zerop (forward-line (1- ln)))
-                    (let* ((beg (line-beginning-position))
-                           (end (min (point-max) (1+ (line-end-position))))
-                           (ov (make-overlay beg end src-buf)))
-                      (overlay-put ov 'face 'vice-dead-line-face)
-                      (overlay-put ov 'help-echo vice--dead-line-help-echo)
-                      (overlay-put ov 'priority 5)
-                      (overlay-put ov 'vice-dead-line t)
-                      (push ov vice--dead-line-overlays))))))))))))
+                (goto-char (point-min))
+                (let ((prev-line 1))
+                  (dolist (ln (sort lines #'<))
+                    (when (zerop (forward-line (- ln prev-line)))
+                      (setq prev-line ln)
+                      (let* ((beg (line-beginning-position))
+                             (end (min (point-max) (1+ (line-end-position))))
+                             (ov (make-overlay beg end src-buf)))
+                        (overlay-put ov 'face 'vice-dead-line-face)
+                        (overlay-put ov 'help-echo vice--dead-line-help-echo)
+                        (overlay-put ov 'priority 5)
+                        (overlay-put ov 'vice-dead-line t)
+                        (push ov vice--dead-line-overlays)))))))))))))
 
 (defun vice--make-cursor-sync-overlay (line)
   "Create a cursor-sync highlight overlay at 1-based LINE."
@@ -931,9 +937,13 @@ returns cached instruction/cost or elided-line summaries synchronously."
                    (buffer-substring-no-properties (point-min) (point-max))))
            (lang (with-current-buffer src-buf
                    (symbol-name major-mode)))
+           (utf8-bytes (condition-case nil
+                           (encode-coding-string text 'utf-8 t)
+                         (error nil)))
            (params `((pane_id . ,pane-id)
                      (file_id . 0)
-                     ,@(when (<= (string-bytes text) vice--max-elided-source-bytes)
+                     ,@(when (and utf8-bytes
+                                  (<= (string-bytes utf8-bytes) vice--max-elided-source-bytes))
                          `((source_text . ,text)
                            (language . ,lang))))))
       (vice--rpc-request
@@ -1645,6 +1655,89 @@ availability and target annotations."
         (push (format "error: %s" err) parts))
       (concat "  " (mapconcat #'identity (nreverse parts) " · ")))))
 
+(defun vice--build-db-still-valid-p (src-buf asm-buf seq)
+  "Return non-nil when SRC-BUF, ASM-BUF, and build-DB SEQ remain current."
+  (and (buffer-live-p src-buf)
+       (= seq (buffer-local-value 'vice--build-db-seq src-buf))
+       (eq asm-buf (buffer-local-value 'vice--asm-buffer src-buf))))
+
+(defun vice--present-build-db-picker (src-buf asm-buf seq dbs)
+  "Prompt user outside the process filter to choose a build DB or Auto."
+  (when (vice--build-db-still-valid-p src-buf asm-buf seq)
+    (condition-case nil
+        (let* ((auto-label "Auto (default)")
+               (by-label (make-hash-table :test 'equal))
+               (choices (list auto-label)))
+          (dolist (db dbs)
+            (when (and (listp db) (consp (car-safe db)))
+              (let ((rel (or (alist-get 'rel_path db) (alist-get 'path db))))
+                (when (and (stringp rel) (not (string-empty-p rel)))
+                  (let ((label rel)
+                        (n 2))
+                    (while (gethash label by-label)
+                      (setq label (format "%s (%d)" rel n))
+                      (setq n (1+ n)))
+                    (puthash label db by-label)
+                    (push label choices))))))
+          (setq choices (nreverse choices))
+          (if (<= (length choices) 1)
+              (message "vice: No compile_commands.json found in workspace")
+            (let* ((table (lambda (str pred action)
+                            (if (eq action 'metadata)
+                                `(metadata
+                                  (annotation-function
+                                   . ,(lambda (cand)
+                                        (if (string= cand auto-label)
+                                            "  [clear override]"
+                                          (or (vice--format-build-db-annotation
+                                               (gethash cand by-label))
+                                              "")))))
+                              (complete-with-action action choices str pred))))
+                   (picked (completing-read "Build DB: " table nil t nil nil auto-label)))
+              (when (vice--build-db-still-valid-p src-buf asm-buf seq)
+                (cond
+                 ((string= picked auto-label)
+                  (with-current-buffer src-buf
+                    (setq vice--compile-db-path nil)
+                    (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+                      (vice-compile)))
+                  (message "vice: Build DB reset to Auto (default)."))
+                 (t
+                  (let* ((entry (gethash picked by-label))
+                         (exact-path (and entry (alist-get 'path entry)))
+                         (is-trusted (and entry (eq (alist-get 'trusted entry) t)))
+                         (err-str (and entry (alist-get 'error entry)))
+                         (has-err (and (stringp err-str) (not (string-empty-p err-str)))))
+                    (when (and (stringp exact-path) (not (string-empty-p exact-path)))
+                      (cond
+                       ((and (not is-trusted) has-err)
+                        (message "vice: Cannot trust build DB '%s' (error: %s)"
+                                 picked err-str))
+                       (is-trusted
+                        (with-current-buffer src-buf
+                          (setq vice--compile-db-path exact-path)
+                          (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+                            (vice-compile)))
+                        (message "vice: Using build DB %s" picked))
+                       ((yes-or-no-p
+                         (format "Trust and use untrusted build DB '%s'? " exact-path))
+                        (when (vice--build-db-still-valid-p src-buf asm-buf seq)
+                          (vice--rpc-request
+                           "trust"
+                           `((path . ,exact-path))
+                           (lambda (_tres terr)
+                             (cond
+                              (terr
+                               (message "vice trust error: %s"
+                                        (or (alist-get 'message terr) terr)))
+                              ((vice--build-db-still-valid-p src-buf asm-buf seq)
+                               (with-current-buffer src-buf
+                                 (setq vice--compile-db-path exact-path)
+                                 (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+                                   (vice-compile)))
+                               (message "vice: Trusted and using %s" picked))))))))))))))))
+      (quit (message "vice: Build DB selection cancelled.")))))
+
 ;;;###autoload
 (defun vice-select-build-db ()
   "Select a `compile_commands.json' database for the active buffer.
@@ -1657,7 +1750,10 @@ trusting an untrusted compilation database."
          (src-path (and (buffer-live-p src-buf) (buffer-file-name src-buf))))
     (unless src-path
       (user-error "Save the source file before selecting a compile_commands.json database"))
-    (let* ((ws-root (or (locate-dominating-file src-path ".git")
+    (let* ((asm-buf (buffer-local-value 'vice--asm-buffer src-buf))
+           (seq (with-current-buffer src-buf
+                  (setq vice--build-db-seq (1+ vice--build-db-seq))))
+           (ws-root (or (locate-dominating-file src-path ".git")
                         (file-name-directory src-path)))
            (params `((source_path . ,src-path)
                      ,@(when (and ws-root (stringp ws-root))
@@ -1669,69 +1765,18 @@ trusting an untrusted compilation database."
          (cond
           (err
            (message "vice list_compile_dbs error: %s" (or (alist-get 'message err) err)))
-          ((not (buffer-live-p src-buf)) nil)
+          ((not (vice--build-db-still-valid-p src-buf asm-buf seq)) nil)
           (t
-           (let* ((dbs (alist-get 'databases result))
-                  (auto-label "Auto (default)")
-                  (by-label (make-hash-table :test 'equal))
-                  (choices (list auto-label)))
-             (dolist (db dbs)
-               (let ((rel (or (alist-get 'rel_path db) (alist-get 'path db))))
-                 (when (and (stringp rel) (not (string-empty-p rel)))
-                   (let ((label rel)
-                         (n 2))
-                     (while (gethash label by-label)
-                       (setq label (format "%s (%d)" rel n))
-                       (setq n (1+ n)))
-                     (puthash label db by-label)
-                     (push label choices)))))
-             (setq choices (nreverse choices))
-             (let* ((table (lambda (str pred action)
-                             (if (eq action 'metadata)
-                                 `(metadata
-                                   (annotation-function
-                                    . ,(lambda (cand)
-                                         (if (string= cand auto-label)
-                                             "  [clear override]"
-                                           (or (vice--format-build-db-annotation
-                                                (gethash cand by-label))
-                                               "")))))
-                               (complete-with-action action choices str pred))))
-                    (picked (completing-read "Build DB: " table nil t nil nil auto-label)))
-               (cond
-                ((string= picked auto-label)
-                 (with-current-buffer src-buf
-                   (setq vice--compile-db-path nil)
-                   (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
-                     (vice-compile)))
-                 (message "vice: Build DB reset to Auto (default)."))
-                (t
-                 (let* ((entry (gethash picked by-label))
-                        (exact-path (and entry (alist-get 'path entry)))
-                        (is-trusted (and entry (eq (alist-get 'trusted entry) t))))
-                   (when (and (stringp exact-path) (not (string-empty-p exact-path)))
-                     (if is-trusted
-                         (progn
-                           (with-current-buffer src-buf
-                             (setq vice--compile-db-path exact-path)
-                             (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
-                               (vice-compile)))
-                           (message "vice: Using build DB %s" picked))
-                       (when (yes-or-no-p
-                              (format "Trust and use untrusted build DB '%s'? " exact-path))
-                         (vice--rpc-request
-                          "trust"
-                          `((path . ,exact-path))
-                          (lambda (_tres terr)
-                            (if terr
-                                (message "vice trust error: %s"
-                                         (or (alist-get 'message terr) terr))
-                              (when (buffer-live-p src-buf)
-                                (with-current-buffer src-buf
-                                  (setq vice--compile-db-path exact-path)
-                                  (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
-                                    (vice-compile))))
-                              (message "vice: Trusted and using %s" picked)))))))))))))))))))
+           (let ((dbs (alist-get 'databases result)))
+             (cond
+              ((or (not (listp dbs)) (null dbs))
+               (message "vice: No compile_commands.json found in workspace"))
+              (t
+               ;; Defer interactive prompts out of `vice--process-filter'.
+               (run-at-time 0 nil
+                            (lambda ()
+                              (vice--present-build-db-picker
+                               src-buf asm-buf seq dbs)))))))))))))
 
 ;;;###autoload
 (defun vice-toggle-dead-lines ()
@@ -1793,7 +1838,8 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
           (setq vice--closing t)
           (unwind-protect
               (progn
-                (setq vice--compile-seq (1+ vice--compile-seq))
+                (setq vice--compile-seq (1+ vice--compile-seq)
+                      vice--build-db-seq (1+ vice--build-db-seq))
                 (when (timerp vice--debounce-timer)
                   (cancel-timer vice--debounce-timer)
                   (setq vice--debounce-timer nil))
