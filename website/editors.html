@@ -795,7 +795,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-vice-open">vice.open</a>
             </div>
             <div class="entry-body">
-              <p>Opens a read-only <code>vice://</code> side pane in a deterministic adjacent column using <code>vice.defaultCompiler</code>, recompiling asynchronously on edits with debounce, 16-color sync highlights, diagnostics, and opcode hover. Active panes carry across file/directory renames, untitled-to-saved transitions, and window reloads without stealing focus.</p>
+              <p>Opens a read-only <code>vice://</code> side pane in a deterministic adjacent column using <code>vice.defaultCompiler</code>, recompiling asynchronously on edits with debounce, 16-color sync highlights, diagnostics, and opcode hover. Active panes carry across file/directory renames and untitled-to-saved transitions, and silently re-attach open <code>vice://</code> tabs without stealing focus when <code>vice</code> activates after a window reload (command-only <code>activationEvents</code>, no eager startup).</p>
             </div>
           </article>
 
