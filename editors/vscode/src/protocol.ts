@@ -1460,11 +1460,15 @@ export interface BuildSourceHoverParams {
   result: CompilationResult | null | undefined;
   costReport?: SourceCostReport | null;
   symbols?: PaneSymbolsResult | null;
+  isStale?: boolean;
   maxPreviewLines?: number;
+  getSourceContext?: () =>
+    | { lines: readonly string[]; lineIndex0: number; languageId?: string }
+    | undefined;
 }
 
 function isPositiveInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 1;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
 /** Validate arguments passed to the internal `vice.revealAsm` command. */
@@ -1476,6 +1480,9 @@ export function validateRevealAsmArgs(
     return null;
   }
   const obj = raw as Record<string, unknown>;
+  if (!Object.hasOwn(obj, "asmUriStr") || !Object.hasOwn(obj, "asmLine1")) {
+    return null;
+  }
   const asmUriStr = obj.asmUriStr;
   const asmLine1 = obj.asmLine1;
   if (typeof asmUriStr !== "string" || !asmUriStr || !knownAsmUris.has(asmUriStr)) {
@@ -1496,6 +1503,9 @@ export function validateCompareVsO0Args(
     return null;
   }
   const obj = raw as Record<string, unknown>;
+  if (!Object.hasOwn(obj, "sourceUriStr")) {
+    return null;
+  }
   const sourceUriStr = obj.sourceUriStr;
   if (typeof sourceUriStr !== "string" || !sourceUriStr || !knownSourceUris.has(sourceUriStr)) {
     return null;
@@ -1503,12 +1513,16 @@ export function validateCompareVsO0Args(
   return { sourceUriStr };
 }
 
-/** Build a VS Code `command:` URI with JSON-encoded single-object argument array. */
+/** Build a VS Code `command:` URI with RFC 3986 percent-encoding (including `[!'()*]`). */
 export function buildCommandUri(
   command: typeof REVEAL_ASM_COMMAND | typeof COMPARE_VS_O0_COMMAND,
   args: RevealAsmArgs | CompareVsO0Args,
 ): string {
-  return `command:${command}?${encodeURIComponent(JSON.stringify([args]))}`;
+  const encoded = encodeURIComponent(JSON.stringify([args])).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `command:${command}?${encoded}`;
 }
 
 /**
@@ -1531,9 +1545,38 @@ export function escapeMarkdownFence(code: string): string {
   return "`".repeat(Math.max(3, maxRun + 1));
 }
 
-/** Escape Markdown control characters in untrusted prose segments. */
+/** Escape Markdown control characters in untrusted prose segments and collapse line breaks. */
 export function escapeMarkdownText(text: string): string {
-  return text.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, "\\$&");
+  return text.replace(/[\r\n]+/g, " ").replace(/[\\`*_{}[\]()#+\-.!|<>~]/g, "\\$&");
+}
+
+/**
+ * Find the first index in `lines` whose `asm_line >= targetAsmLine` in O(1) for
+ * dense 1-based arrays, falling back to O(log L) binary search for sparse arrays.
+ */
+export function findAsmLineStartIndex(
+  lines: readonly AsmLine[],
+  targetAsmLine: number,
+): number {
+  const len = lines.length;
+  if (len === 0) {
+    return 0;
+  }
+  const guess = targetAsmLine - 1;
+  if (guess >= 0 && guess < len && lines[guess].asm_line === targetAsmLine) {
+    return guess;
+  }
+  let lo = 0;
+  let hi = len;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (lines[mid].asm_line < targetAsmLine) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
 }
 
 /**
@@ -1568,7 +1611,9 @@ export function computeBasicBlockCount(
   }
   let hasImplicitEntry = false;
   if (result && Array.isArray(result.lines)) {
-    for (const ln of result.lines) {
+    const startIdx = findAsmLineStartIndex(result.lines, fn.asm_start);
+    for (let i = startIdx; i < result.lines.length; i += 1) {
+      const ln = result.lines[i];
       if (ln.asm_line >= minDefLine) {
         break;
       }
@@ -1646,9 +1691,27 @@ export function buildFunctionCodeLensItems(
 
 const PUNCT_ONLY_CHARS = new Set(["{", "}", "[", "]", "(", ")", ";", ",", ":", " ", "\t"]);
 
+const GLUE_CTRL_RE = /^(?:\}\s*)?(?:else|do|try|finally)\s*[:{]?$/;
+const GLUE_CATCH_RE = /^(?:\}\s*)?catch\s*(?:\([^)]*\))?\s*\{?$/;
+const GLUE_CASE_RE = /^(?:default|case\s+[^;]*):$/;
+const GLUE_AGGREGATE_RE = /^(?:struct|class|union|namespace|enum(?:\s+(?:class|struct))?)\b[^;=]*\{$/;
+const GLUE_DECL_STMT_RE = /^(?:typedef|using|static_assert|_Static_assert)\b[^;]*;$/;
+const GLUE_PY_RE = /^(?:pass\b|@[A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?$|import\s+\S|from\s+\S+\s+import\s+)/;
+const PYTHON_LANG_IDS = new Set(["python", "py", "python3", "pyi", "pyw"]);
+const RUST_LANG_IDS = new Set(["rust", "rs"]);
+const MAX_ELIDED_SCAN_LOOKBACK = 200;
+
+function isPythonLang(languageId?: string): boolean {
+  return Boolean(languageId && PYTHON_LANG_IDS.has(languageId.trim().toLowerCase()));
+}
+
+function isRustLang(languageId?: string): boolean {
+  return Boolean(languageId && RUST_LANG_IDS.has(languageId.trim().toLowerCase()));
+}
+
 /**
- * Conservative linear-time check for blank, punctuation/brace-only, or comment lines
- * that should never trigger an "elided" source hover card.
+ * Conservative linear-time check for blank, punctuation/brace-only, comment, or
+ * non-executable control/declaration glue lines that should not trigger an "elided" hover.
  */
 export function isNonExecutableSourceLine(lineText: string): boolean {
   const trimmed = lineText.trim();
@@ -1679,6 +1742,176 @@ export function isNonExecutableSourceLine(lineText: string): boolean {
   if (trimmed === '"""' || trimmed === "'''") {
     return true;
   }
+  if (
+    (trimmed.startsWith('"""') && trimmed.length >= 6 && trimmed.endsWith('"""')) ||
+    (trimmed.startsWith("'''") && trimmed.length >= 6 && trimmed.endsWith("'''"))
+  ) {
+    return true;
+  }
+  if (trimmed.startsWith("[[") && (trimmed.endsWith("]];") || trimmed.endsWith("]]"))) {
+    return true;
+  }
+  if (
+    GLUE_CTRL_RE.test(trimmed) ||
+    GLUE_CATCH_RE.test(trimmed) ||
+    GLUE_CASE_RE.test(trimmed) ||
+    GLUE_AGGREGATE_RE.test(trimmed) ||
+    GLUE_DECL_STMT_RE.test(trimmed) ||
+    GLUE_PY_RE.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Bounded, strictly linear-time multi-line check for non-executable lines inside
+ * block comments (`/* ... *\/`, nested for Rust) and Python triple-quoted docstrings.
+ */
+export function isNonExecutableSourceLineAt(
+  lines: readonly string[],
+  lineIndex0: number,
+  languageId?: string,
+): boolean {
+  if (lineIndex0 < 0 || lineIndex0 >= lines.length) {
+    return true;
+  }
+  const py = isPythonLang(languageId);
+  const rust = isRustLang(languageId);
+  const start = Math.max(0, lineIndex0 - MAX_ELIDED_SCAN_LOOKBACK);
+
+  let blockCommentDepth = 0;
+  let pyTriple: '"""' | "'''" | null = null;
+
+  for (let row = start; row <= lineIndex0; row += 1) {
+    const line = lines[row] ?? "";
+    const isTarget = row === lineIndex0;
+    const outside: string[] = [];
+    let i = 0;
+    const n = line.length;
+    while (i < n) {
+      if (py && pyTriple !== null) {
+        if (line[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (line.startsWith(pyTriple, i)) {
+          pyTriple = null;
+          i += 3;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      if (!py && blockCommentDepth > 0) {
+        if (rust && line.startsWith("/*", i)) {
+          blockCommentDepth += 1;
+          i += 2;
+          continue;
+        }
+        if (line.startsWith("*/", i)) {
+          blockCommentDepth -= 1;
+          i += 2;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      if (py) {
+        if (line[i] === "#") {
+          break;
+        }
+        if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+          const quote = line.slice(i, i + 3) as '"""' | "'''";
+          pyTriple = quote;
+          i += 3;
+          continue;
+        }
+        if (line[i] === '"' || line[i] === "'") {
+          const q = line[i];
+          const strStart = i;
+          i += 1;
+          while (i < n) {
+            if (line[i] === "\\") {
+              i += 2;
+              continue;
+            }
+            if (line[i] === q) {
+              i += 1;
+              break;
+            }
+            i += 1;
+          }
+          if (isTarget) {
+            outside.push(line.slice(strStart, i));
+          }
+          continue;
+        }
+        if (isTarget) {
+          outside.push(line[i]);
+        }
+        i += 1;
+        continue;
+      }
+
+      // C/C++/Rust/JS/Java/Go/etc.
+      if (line.startsWith("//", i)) {
+        break;
+      }
+      if (line.startsWith("/*", i)) {
+        blockCommentDepth = 1;
+        i += 2;
+        continue;
+      }
+      if (line[i] === '"') {
+        const strStart = i;
+        i += 1;
+        while (i < n) {
+          if (line[i] === "\\") {
+            i += 2;
+            continue;
+          }
+          if (line[i] === '"') {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        if (isTarget) {
+          outside.push(line.slice(strStart, i));
+        }
+        continue;
+      }
+      if (line[i] === "'" && i + 2 < n) {
+        if (line[i + 1] !== "\\" && line[i + 2] === "'") {
+          if (isTarget) {
+            outside.push(line.slice(i, i + 3));
+          }
+          i += 3;
+          continue;
+        }
+        if (line[i + 1] === "\\") {
+          const end = line.indexOf("'", i + 3);
+          if (end !== -1 && end - i <= 14) {
+            if (isTarget) {
+              outside.push(line.slice(i, end + 1));
+            }
+            i = end + 1;
+            continue;
+          }
+        }
+      }
+      if (isTarget) {
+        outside.push(line[i]);
+      }
+      i += 1;
+    }
+
+    if (isTarget) {
+      const remainder = outside.join("");
+      return isNonExecutableSourceLine(remainder);
+    }
+  }
   return false;
 }
 
@@ -1702,10 +1935,9 @@ function computeFunctionSourceBounds(
         lo = Math.min(lo, fn.source_line);
         hi = Math.max(hi, fn.source_line);
       }
-      for (const ln of lines) {
-        if (ln.asm_line < fn.asm_start) {
-          continue;
-        }
+      const startIdx = findAsmLineStartIndex(lines, fn.asm_start);
+      for (let i = startIdx; i < lines.length; i += 1) {
+        const ln = lines[i];
         if (ln.asm_line > fn.asm_end) {
           break;
         }
@@ -1762,15 +1994,12 @@ function collectMappedAsmLines(result: CompilationResult, line1: number): AsmLin
   const mapped0 = mapSourceLineToAsmLines(result, line1 - 1);
   const allLines = result.lines ?? [];
   if (mapped0.length > 0) {
-    const byLineNo = new Map<number, AsmLine>();
-    for (const ln of allLines) {
-      byLineNo.set(ln.asm_line, ln);
-    }
     const found: AsmLine[] = [];
     for (const line0 of mapped0) {
-      const asmLine = byLineNo.get(line0 + 1);
-      if (asmLine) {
-        found.push(asmLine);
+      const target = line0 + 1;
+      const idx = findAsmLineStartIndex(allLines, target);
+      if (idx < allLines.length && allLines[idx].asm_line === target) {
+        found.push(allLines[idx]);
       }
     }
     if (found.length > 0) {
@@ -1791,7 +2020,17 @@ function collectMappedAsmLines(result: CompilationResult, line1: number): AsmLin
  * Returns `null` when the pane is inactive/failed or the line is unmapped outside elided code.
  */
 export function buildSourceHoverContent(params: BuildSourceHoverParams): SourceHoverContent | null {
-  const { sourceUriStr, asmUriStr, line1, sourceLineText, result, costReport, symbols } = params;
+  const {
+    sourceUriStr,
+    asmUriStr,
+    line1,
+    sourceLineText,
+    result,
+    costReport,
+    symbols,
+    isStale,
+    getSourceContext,
+  } = params;
   if (!result || !result.ok || !isPositiveInt(line1) || !sourceUriStr || !asmUriStr) {
     return null;
   }
@@ -1810,17 +2049,18 @@ export function buildSourceHoverContent(params: BuildSourceHoverParams): SourceH
 
   const mappedLines = collectMappedAsmLines(result, line1);
   if (mappedLines.length > 0) {
+    const insnLines = mappedLines.filter((ln) => ln.kind === "instruction");
+    if (insnLines.length === 0) {
+      return null;
+    }
     const costEntry =
       costReport && costReport.ok && Array.isArray(costReport.lines)
         ? costReport.lines.find((item) => item.file_id === 0 && item.line === line1)
         : undefined;
-    const rawInsnCount = mappedLines.filter((ln) => ln.kind === "instruction").length;
     const insnCount =
       costEntry && costEntry.instruction_count > 0
         ? costEntry.instruction_count
-        : rawInsnCount > 0
-          ? rawInsnCount
-          : mappedLines.length;
+        : insnLines.length;
     const unit = insnCount === 1 ? "insn" : "insns";
     const headerParts = [`${insnCount} ${unit}`];
     if (costEntry?.byte_count && costEntry.byte_count > 0) {
@@ -1839,15 +2079,18 @@ export function buildSourceHoverContent(params: BuildSourceHoverParams): SourceH
     if (costEntry?.heat) {
       detailParts.push(costEntry.heat);
     }
+    if (isStale) {
+      detailParts.push("stale");
+    }
 
-    const previewSlice = mappedLines.slice(0, maxPreview).map((ln) => ln.text);
-    const truncatedCount = Math.max(0, mappedLines.length - previewSlice.length);
+    const previewSlice = insnLines.slice(0, maxPreview).map((ln) => ln.text);
+    const truncatedCount = Math.max(0, insnLines.length - previewSlice.length);
     if (truncatedCount > 0) {
       previewSlice.push(`… (+${truncatedCount} more)`);
     }
     const preview = previewSlice.join("\n");
     const previewLanguage = selectOutputLanguageId(result.compiler?.id, result.compiler?.target);
-    const firstAsmLine1 = mappedLines[0].asm_line;
+    const firstAsmLine1 = insnLines[0].asm_line;
     const revealArgs: RevealAsmArgs = { asmUriStr, asmLine1: firstAsmLine1 };
     const revealLink: SourceHoverLink = {
       label: "Reveal in Assembly",
@@ -1875,12 +2118,18 @@ export function buildSourceHoverContent(params: BuildSourceHoverParams): SourceH
     Array.isArray(costReport.elided_lines) &&
     costReport.elided_lines.includes(line1);
   let showElided = Boolean(serverElided);
-  if (!showElided && !isNonExecutableSourceLine(sourceLineText)) {
-    const bounds = computeFunctionSourceBounds(result, symbols);
-    for (const [lo, hi] of bounds) {
-      if (lo < line1 && line1 < hi) {
-        showElided = true;
-        break;
+  if (!showElided) {
+    const ctx = getSourceContext?.();
+    const isNonExec = ctx
+      ? isNonExecutableSourceLineAt(ctx.lines, ctx.lineIndex0, ctx.languageId)
+      : isNonExecutableSourceLine(sourceLineText);
+    if (!isNonExec) {
+      const bounds = computeFunctionSourceBounds(result, symbols);
+      for (const [lo, hi] of bounds) {
+        if (lo < line1 && line1 < hi) {
+          showElided = true;
+          break;
+        }
       }
     }
   }
@@ -1890,6 +2139,72 @@ export function buildSourceHoverContent(params: BuildSourceHoverParams): SourceH
   return {
     kind: "elided",
     headerText: "No direct emitted code (0 insns — possibly folded or elided)",
+    detailText: isStale ? "stale" : undefined,
     links: [compareLink],
   };
+}
+
+export interface ComparePaneSummary {
+  compilerId: string;
+  resolvedCompilerId?: string | null;
+  extraArgs: readonly string[];
+}
+
+export type CompareVsO0Plan =
+  | { action: "focus"; index: number }
+  | { action: "replace_secondary"; index: number }
+  | { action: "open" };
+
+function argsEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Decide whether `[Compare vs -O0]` should focus an existing matching pane,
+ * update the secondary compare pane (preserving 2-pane semantic diff), or open a new pane.
+ */
+export function planCompareVsO0Pane(
+  panes: readonly ComparePaneSummary[],
+  compilerId: string,
+  nextArgs: readonly string[],
+): CompareVsO0Plan {
+  const target = compilerId.trim().toLowerCase();
+  for (let i = 0; i < panes.length; i += 1) {
+    const p = panes[i];
+    const effective = (p.resolvedCompilerId || p.compilerId).trim().toLowerCase();
+    if (effective === target && argsEqual(p.extraArgs, nextArgs)) {
+      return { action: "focus", index: i };
+    }
+  }
+  if (panes.length >= 2) {
+    return { action: "replace_secondary", index: 1 };
+  }
+  return { action: "open" };
+}
+
+/** Produce a truthful user-facing label for a `rewrite_opt_level` result across toolchains. */
+export function formatOptRewriteLabel(
+  prevArgs: readonly string[],
+  nextArgs: readonly string[],
+): string {
+  if (nextArgs.length === 0) {
+    return "default (no -O flag)";
+  }
+  for (const tok of nextArgs) {
+    if (!prevArgs.includes(tok)) {
+      return tok;
+    }
+  }
+  if (nextArgs.length < prevArgs.length) {
+    return nextArgs.join(" ");
+  }
+  return nextArgs.join(" ");
 }
