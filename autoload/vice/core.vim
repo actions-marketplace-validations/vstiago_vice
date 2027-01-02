@@ -1199,7 +1199,9 @@ function! s:on_build_db_trusted(src_bufnr, pane_id, exact_path, err, res) abort
     call vice#compat#notify('Trust failed: ' . get(a:err, 'message', ''), 'error')
     return 0
   endif
-  call s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, a:exact_path)
+  if s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, a:exact_path) <= 0
+    return 0
+  endif
   call vice#compat#notify('Trusted and using build DB: ' . a:exact_path, 'info')
   return 1
 endfunction
@@ -1219,8 +1221,17 @@ function! vice#core#_on_build_db_picked(src_bufnr, pane_id, entry) abort
     call vice#compat#notify('Using build DB: ' . get(a:entry, 'rel_path', l:exact_path), 'info')
     return 1
   endif
+  let l:db_err = get(a:entry, 'error', '')
+  if type(l:db_err) == v:t_string && !empty(trim(l:db_err))
+    call vice#compat#notify('Cannot trust build DB "' . l:exact_path . '" (error: ' . l:db_err . ').', 'warn')
+    return 0
+  endif
   " Require explicit user confirmation before trusting an untrusted database.
-  let l:ans = trim(input("Trust and use untrusted compile_commands.json?\n" . l:exact_path . " [y/N]: "))
+  try
+    let l:ans = trim(input("Trust and use untrusted compile_commands.json?\n" . l:exact_path . " [y/N]: "))
+  catch /^Vim:Interrupt$/
+    let l:ans = ''
+  endtry
   if l:ans !=? 'y' && l:ans !=? 'yes'
     call vice#compat#notify('Cancelled trusting build DB.', 'info')
     return 0
@@ -1264,6 +1275,10 @@ endfunction
 function! s:on_list_compile_dbs(src_bufnr, pane_id, requested, err, res) abort
   if type(a:err) == v:t_dict
     call vice#compat#notify('list_compile_dbs failed: ' . get(a:err, 'message', ''), 'error')
+    return 0
+  endif
+  let l:sess = vice#core#get_session(a:src_bufnr)
+  if empty(l:sess) || (!empty(a:pane_id) && !has_key(l:sess.mirrors, a:pane_id))
     return 0
   endif
   let l:dbs = type(a:res) == v:t_dict ? get(a:res, 'databases', []) : []

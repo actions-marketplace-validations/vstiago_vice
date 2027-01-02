@@ -1160,6 +1160,8 @@ function! vice#view#on_compile_response(src_bufnr, pane_id, sent_tick, err, res,
         endfor
       endif
       call s:write_scratch_lines(l:pane.dst_bufnr, l:err_lines)
+      let l:pane.symbols = {}
+      let l:pane.symbols_seq = get(l:pane, 'symbols_seq', 0) + 1
       call vice#compat#set_stale_dim(l:pane.dst_bufnr, 1)
     endif
   endif

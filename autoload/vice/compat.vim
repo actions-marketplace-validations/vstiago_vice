@@ -18,6 +18,7 @@ let s:nvim_dead_line_ns = has('nvim') ? nvim_create_namespace('vice_dead_lines')
 let s:nvim_profile_ns = has('nvim') ? nvim_create_namespace('vice_profile') : 0
 let s:nvim_debug_pc_ns = has('nvim') ? nvim_create_namespace('vice_debug_pc') : 0
 let s:vim_reg_matches = {}
+let s:dead_line_matches = {}
 let s:signs_defined = 0
 let s:jump_prop_defined = 0
 let s:heat_prop_defined = 0
@@ -149,7 +150,6 @@ function! vice#compat#ensure_signs_defined() abort
   call sign_define('ViceHeatCoolSign', {'linehl': 'ViceHeatCool'})
   call sign_define('ViceHeatWarmSign', {'linehl': 'ViceHeatWarm'})
   call sign_define('ViceHeatHotSign', {'linehl': 'ViceHeatHot'})
-  call sign_define('ViceDeadLineSign', {'linehl': 'ViceDeadLine'})
   call sign_define('ViceDebugPCSign', {'text': '=>', 'texthl': 'ViceDebugPC', 'linehl': 'ViceDebugPC'})
   for [l:kind, l:hl] in items(s:remark_hl)
     call sign_define(l:hl . 'Sign', {'text': s:remark_sign_text[l:kind], 'texthl': l:hl})
@@ -1249,13 +1249,20 @@ function! vice#compat#set_source_heat(bufnr, items) abort
 endfunction
 
 function! vice#compat#clear_dead_lines(bufnr) abort
-  if !bufexists(a:bufnr)
+  if has('nvim')
+    if bufexists(a:bufnr)
+      call nvim_buf_clear_namespace(a:bufnr, s:nvim_dead_line_ns, 0, -1)
+    endif
     return
   endif
-  if has('nvim')
-    call nvim_buf_clear_namespace(a:bufnr, s:nvim_dead_line_ns, 0, -1)
-  else
-    call sign_unplace('vice_dead_lines', {'buffer': a:bufnr})
+  let l:key = string(a:bufnr)
+  if has_key(s:dead_line_matches, l:key)
+    for l:entry in remove(s:dead_line_matches, l:key)
+      try
+        call matchdelete(l:entry[1], l:entry[0])
+      catch
+      endtry
+    endfor
   endif
 endfunction
 
@@ -1276,37 +1283,46 @@ function! vice#compat#set_dead_lines(bufnr, lines) abort
         continue
       endif
       let l:seen[l:raw] = 1
+      " Priority 150 sits above Tree-sitter (100) and LSP semantic tokens (125).
       call nvim_buf_set_extmark(a:bufnr, s:nvim_dead_line_ns, l:raw - 1, 0, {
             \ 'end_row': l:raw,
             \ 'hl_group': 'ViceDeadLine',
             \ 'hl_eol': v:true,
-            \ 'priority': 5,
+            \ 'priority': 150,
             \ })
       let l:count += 1
     endfor
-  else
-    call vice#compat#ensure_signs_defined()
-    let l:signs = []
-    for l:raw in a:lines
-      if type(l:raw) != v:t_number || l:raw < 1 || l:raw > l:max_ln || has_key(l:seen, l:raw)
-        continue
-      endif
-      let l:seen[l:raw] = 1
-      call add(l:signs, {
-            \ 'id': 0,
-            \ 'group': 'vice_dead_lines',
-            \ 'name': 'ViceDeadLineSign',
-            \ 'buffer': a:bufnr,
-            \ 'lnum': l:raw,
-            \ 'priority': 5,
-            \ })
-      let l:count += 1
-    endfor
-    if !empty(l:signs)
-      call sign_placelist(l:signs)
-    endif
+    return l:count
   endif
-  return l:count
+  let l:valid = []
+  for l:raw in a:lines
+    if type(l:raw) != v:t_number || l:raw < 1 || l:raw > l:max_ln || has_key(l:seen, l:raw)
+      continue
+    endif
+    let l:seen[l:raw] = 1
+    call add(l:valid, [l:raw])
+  endfor
+  if empty(l:valid)
+    return 0
+  endif
+  let l:key = string(a:bufnr)
+  let s:dead_line_matches[l:key] = []
+  let l:wins = win_findbuf(a:bufnr)
+  for l:wid in l:wins
+    let l:idx = 0
+    while l:idx < len(l:valid)
+      let l:chunk = l:valid[l:idx : l:idx + 7]
+      try
+        let l:mid = matchaddpos('ViceDeadLine', l:chunk, 50, -1, {'window': l:wid})
+        if l:mid > 0
+          call add(s:dead_line_matches[l:key], [l:wid, l:mid])
+        endif
+      catch
+      endtry
+      let l:idx += 8
+    endwhile
+  endfor
+  return len(l:valid)
 endfunction
 
 function! vice#compat#clear_profile_eol(bufnr) abort
