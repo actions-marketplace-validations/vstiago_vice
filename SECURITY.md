@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| `0.9.x` / `main` | Yes |
-| `< 0.9.0` | No — upgrade to the latest release |
+| `0.10.x` / `main` | Yes |
+| `< 0.10.0` | No — upgrade to the latest release |
 
 ## Security Architecture & Boundaries
 
