@@ -592,9 +592,9 @@
                 <td class="no">—</td>
               </tr>
               <tr>
-                <td>Instruction counts (CodeLens / virtual text)</td>
+                <td>Instruction counts &amp; source hover</td>
                 <td class="yes">Yes</td>
-                <td class="yes">Yes (CodeLens)</td>
+                <td class="yes">Yes (function CodeLens + 0 ms hover)</td>
                 <td class="no">—</td>
               </tr>
               <tr>
@@ -673,7 +673,8 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
                 <li>Hover any opcode (e.g. <code>imul</code>, <code>lea</code>, <code>vaddps</code>) for offline ISA docs (326 opcodes across 9 ISAs).</li>
                 <li>Click any register or SSA value (e.g. <code>eax</code>, <code>r8d</code>, <code>%0</code>) to highlight all occurrences.</li>
                 <li>Press <code>Ctrl+K Alt+F</code> (<code>Cmd+K Alt+F</code>) for <strong><code>Vice: Set Compiler Flags</code></strong> or <code>Ctrl+K Shift+V</code> (<code>Cmd+K Shift+V</code>) for <strong><code>Vice: Compare Two Compilers / Flags</code></strong> (e.g. <code>-O0 vs -O3</code> or <code>clang -O2 vs gcc -O2</code>).</li>
-                <li>Toggle inline overlays with <strong><code>Vice: Toggle Instruction Count CodeLens</code></strong>, <strong><code>Vice: Toggle Source Cost Heatmap</code></strong>, and <strong><code>Vice: Toggle Remarks</code></strong>.</li>
+                <li>Hover any source line with an open <code>vice</code> pane for an instant 0 ms preview of emitted instructions (counts, optional cached cost, <strong>Reveal in Assembly</strong>, and <strong>Compare vs -O0</strong>).</li>
+                <li>Toggle inline overlays with <strong><code>Vice: Toggle Function CodeLens</code></strong>, <strong><code>Vice: Toggle Source Cost Heatmap</code></strong>, and <strong><code>Vice: Toggle Remarks</code></strong>.</li>
               </ul>
             </li>
           </ol>
@@ -828,13 +829,13 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-metrics" data-search="vice.togglemetrics vice: toggle instruction count codelens insns">
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-metrics" data-search="vice.togglemetrics vice: toggle function codelens insns basic blocks focus">
             <div class="entry-head">
-              <code class="entry-sig">Vice: Toggle Instruction Count CodeLens</code>
+              <code class="entry-sig">Vice: Toggle Function CodeLens</code>
               <a class="vimdoc-tag" href="#cmd-vice-toggle-metrics">vice.toggleMetrics</a>
             </div>
             <div class="entry-body">
-              <p>Toggles <code>[N insns]</code> CodeLens badges above mapped primary source lines for the active compilation.</p>
+              <p>Toggles clickable function-level CodeLens (<code>N insns &middot; M BB | Focus</code>, backed by <code>pane_symbols</code>) above compiled functions. Clicking jumps directly to that function in the <code>vice://</code> output pane. Per-line instruction counts live in the 0 ms source-line hover and optional Source Cost Heatmap.</p>
             </div>
           </article>
 
@@ -932,13 +933,13 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
             </div>
           </article>
 
-          <article class="doc-entry opt-entry" id="opt-vscode-showmetrics" data-search="vice.showmetrics codelens instruction counts">
+          <article class="doc-entry opt-entry" id="opt-vscode-showmetrics" data-search="vice.showmetrics codelens function instruction counts basic blocks focus">
             <div class="entry-head">
               <code class="entry-sig">vice.showMetrics</code>
               <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>false</code></span></span>
             </div>
             <div class="entry-body">
-              <p>Show <code>[N insns]</code> CodeLens instruction counts above mapped source lines on activation.</p>
+              <p>Show clickable function-level CodeLens (instruction count, basic blocks, <code>Focus</code>) above compiled functions on activation.</p>
             </div>
           </article>
 

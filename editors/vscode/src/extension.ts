@@ -10,14 +10,18 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { ViceDecorationManager } from "./decorations";
 import {
+  COMPARE_VS_O0_COMMAND,
   CompilationResult,
   CompileResponseGate,
   DiffResult,
   EngineDiscoveryResult,
   HealthResult,
   PYTHON_DOWNLOAD_URL,
+  PaneSymbolsResult,
+  REVEAL_ASM_COMMAND,
   RemarksMode,
   ResolvedRpcCommand,
+  RewriteOptLevelResult,
   SourceCostReport,
   buildMissingCompilerPrompt,
   buildMissingEngineMessage,
@@ -29,6 +33,7 @@ import {
   findBundledCoreDir,
   findRegisterOrSsaSpans,
   formatHealthReport,
+  formatOptRewriteLabel,
   getViceInstallCommand,
   inferAutoOutputLanguageId,
   isRemarksMode,
@@ -38,10 +43,13 @@ import {
   mapLanguageIdToFiletype,
   mapSourceLineToAsmLines,
   nextRemarksMode,
+  planCompareVsO0Pane,
   resolveExecutableOnPath,
   resolveGlobalPythonPath,
   selectOutputLanguageId,
   shouldApplyCompileResult,
+  validateCompareVsO0Args,
+  validateRevealAsmArgs,
   withLanguageSwitchGuard,
 } from "./protocol";
 import {
@@ -49,6 +57,7 @@ import {
   ViceCodeLensProvider,
   ViceContentProvider,
   ViceHoverProvider,
+  ViceSourceHoverProvider,
 } from "./providers";
 import { ViceRpcClient } from "./rpcClient";
 
@@ -74,8 +83,22 @@ let statusBar: vscode.StatusBarItem | null = null;
 
 const panesByAsmUri = new Map<string, PaneState>();
 const panesBySourceUri = new Map<string, PaneState[]>();
-const lastSourceCostByUri = new Map<string, SourceCostReport>();
+interface CachedSourceCostEntry {
+  paneId: string;
+  result: CompilationResult;
+  report: SourceCostReport;
+}
+
+interface CachedPaneSymbolsEntry {
+  paneId: string;
+  result: CompilationResult;
+  symbols: PaneSymbolsResult;
+}
+
+const lastSourceCostByUri = new Map<string, CachedSourceCostEntry>();
 const sourceCostSeqByUri = new Map<string, number>();
+const paneSymbolsBySourceUri = new Map<string, CachedPaneSymbolsEntry>();
+const paneSymbolsSeqBySourceUri = new Map<string, number>();
 const lastDiffBySourceUri = new Map<string, DiffResult>();
 const diffSeqBySourceUri = new Map<string, number>();
 const colorBucketsBySourceUri = new Map<string, Map<number, number>>();
@@ -265,12 +288,17 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
   }
   const panes = panesBySourceUri.get(key) ?? [];
   const okPane = panes.find((p) => p.lastResult?.ok);
-  if (!okPane) {
+  if (!okPane || !okPane.lastResult) {
     lastSourceCostByUri.delete(key);
     decorations.applySourceHeat(findSrcEditor(), []);
     return;
   }
-  let report = lastSourceCostByUri.get(key);
+  const targetResult = okPane.lastResult;
+  const cached = lastSourceCostByUri.get(key);
+  let report: SourceCostReport | undefined =
+    cached && cached.paneId === okPane.paneId && cached.result === targetResult
+      ? cached.report
+      : undefined;
   if (fetchFresh || !report) {
     try {
       const fresh = await getOrCreateRpc().request<SourceCostReport>("source_cost", {
@@ -280,12 +308,17 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
       if (
         !showSourceHeat ||
         !panesBySourceUri.has(key) ||
-        sourceCostSeqByUri.get(key) !== seq
+        sourceCostSeqByUri.get(key) !== seq ||
+        okPane.lastResult !== targetResult
       ) {
         return;
       }
       report = fresh;
-      lastSourceCostByUri.set(key, report);
+      lastSourceCostByUri.set(key, {
+        paneId: okPane.paneId,
+        result: targetResult,
+        report,
+      });
     } catch {
       if (sourceCostSeqByUri.get(key) === seq) {
         lastSourceCostByUri.delete(key);
@@ -518,6 +551,7 @@ function invalidateInFlightRequests(): number {
   for (const [srcKey, panes] of panesBySourceUri) {
     diffSeqBySourceUri.set(srcKey, (diffSeqBySourceUri.get(srcKey) ?? 0) + 1);
     sourceCostSeqByUri.set(srcKey, (sourceCostSeqByUri.get(srcKey) ?? 0) + 1);
+    paneSymbolsSeqBySourceUri.set(srcKey, (paneSymbolsSeqBySourceUri.get(srcKey) ?? 0) + 1);
     for (const pane of panes) {
       pane.gate.latestSeq += 1;
     }
@@ -530,12 +564,21 @@ async function restartRpcClient(): Promise<void> {
   const old = rpcClient;
   rpcClient = null;
   if (old) {
-    await old.shutdown();
+    try {
+      await old.shutdown();
+    } catch {
+      // Proceed to clear stale state even if worker shutdown errored.
+    }
   }
   if (myRestartSeq !== rpcRestartSeq) {
     return;
   }
-  for (const panes of panesBySourceUri.values()) {
+  for (const [srcKey, panes] of panesBySourceUri) {
+    const primary = panes[0];
+    if (!primary?.lastResult?.ok) {
+      paneSymbolsBySourceUri.delete(srcKey);
+      codeLensProvider?.setSymbols(vscode.Uri.parse(srcKey), null);
+    }
     for (const pane of panes) {
       void compilePane(pane);
     }
@@ -603,11 +646,13 @@ function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
   panesBySourceUri.delete(srcKey);
   lastSourceCostByUri.delete(srcKey);
   sourceCostSeqByUri.delete(srcKey);
+  paneSymbolsBySourceUri.delete(srcKey);
+  paneSymbolsSeqBySourceUri.delete(srcKey);
   lastDiffBySourceUri.delete(srcKey);
   diffSeqBySourceUri.delete(srcKey);
   colorBucketsBySourceUri.delete(srcKey);
   diagCollection?.delete(sourceUri);
-  codeLensProvider?.setResult(sourceUri, null);
+  codeLensProvider?.setSymbols(sourceUri, null);
   decorations?.clearEditor(findVisibleEditor(srcKey));
   if (panesBySourceUri.size === 0) {
     resetStatusBar();
@@ -638,11 +683,16 @@ function closeAsmPane(uriStr: string): void {
   const remainingEditor = findVisibleEditor(remaining[0].asmUri.toString());
   decorations?.applyDiffCues(remainingEditor, {});
   applyPaneHighlights(remaining[0], true);
-  codeLensProvider?.setResult(pane.sourceUri, remaining[0].lastResult);
   if (closedPrimary) {
     lastSourceCostByUri.delete(srcKey);
+    paneSymbolsBySourceUri.delete(srcKey);
+    paneSymbolsSeqBySourceUri.set(srcKey, (paneSymbolsSeqBySourceUri.get(srcKey) ?? 0) + 1);
+    codeLensProvider?.setSymbols(pane.sourceUri, null);
     if (remaining[0].lastResult) {
       updateDiagnostics(pane.sourceUri, remaining[0].lastResult);
+      if (remaining[0].lastResult.ok) {
+        void fetchPaneSymbols(remaining[0], remaining[0].gate.latestSeq);
+      }
     } else {
       diagCollection?.delete(pane.sourceUri);
     }
@@ -680,6 +730,61 @@ function handleDocumentClosed(doc: vscode.TextDocument): void {
   }
   clearSourceSession(uriStr, doc.uri);
   closeTabsForUris(asmUris);
+}
+
+/** Fetch and cache function symbols for the primary pane, stale-guarded by seq and pane identity. */
+async function fetchPaneSymbols(pane: PaneState, compileSeq: number): Promise<void> {
+  const srcKey = pane.sourceUri.toString();
+  const asmKey = pane.asmUri.toString();
+  const targetResult = pane.lastResult;
+  if (!targetResult?.ok) {
+    paneSymbolsBySourceUri.delete(srcKey);
+    codeLensProvider?.setSymbols(pane.sourceUri, null);
+    return;
+  }
+  const seq = (paneSymbolsSeqBySourceUri.get(srcKey) ?? 0) + 1;
+  paneSymbolsSeqBySourceUri.set(srcKey, seq);
+  try {
+    const symbols = await getOrCreateRpc().request<PaneSymbolsResult>("pane_symbols", {
+      pane_id: pane.paneId,
+    });
+    const panes = panesBySourceUri.get(srcKey) ?? [];
+    if (
+      panesByAsmUri.get(asmKey) !== pane ||
+      panes[0] !== pane ||
+      pane.gate.latestSeq !== compileSeq ||
+      pane.lastResult !== targetResult ||
+      paneSymbolsSeqBySourceUri.get(srcKey) !== seq
+    ) {
+      return;
+    }
+    if (!symbols || !symbols.ok || !Array.isArray(symbols.functions)) {
+      paneSymbolsBySourceUri.delete(srcKey);
+      codeLensProvider?.setSymbols(pane.sourceUri, null);
+      return;
+    }
+    paneSymbolsBySourceUri.set(srcKey, {
+      paneId: pane.paneId,
+      result: targetResult,
+      symbols,
+    });
+    codeLensProvider?.setSymbols(pane.sourceUri, {
+      asmUriStr: asmKey,
+      symbols,
+      result: targetResult,
+    });
+  } catch {
+    const panes = panesBySourceUri.get(srcKey) ?? [];
+    if (
+      panesByAsmUri.get(asmKey) === pane &&
+      panes[0] === pane &&
+      pane.gate.latestSeq === compileSeq &&
+      paneSymbolsSeqBySourceUri.get(srcKey) === seq
+    ) {
+      paneSymbolsBySourceUri.delete(srcKey);
+      codeLensProvider?.setSymbols(pane.sourceUri, null);
+    }
+  }
 }
 
 async function compilePane(pane: PaneState): Promise<void> {
@@ -744,8 +849,8 @@ async function compilePane(pane: PaneState): Promise<void> {
         return;
       }
       const panes = panesBySourceUri.get(srcKey) ?? [];
-      if (codeLensProvider && panes[0] === pane) {
-        codeLensProvider.setResult(pane.sourceUri, result);
+      if (panes[0] === pane) {
+        void fetchPaneSymbols(pane, requestSeq);
       }
       applyPaneHighlights(pane, panes[0] === pane);
       refreshRemarks(pane.sourceUri);
@@ -765,6 +870,12 @@ async function compilePane(pane: PaneState): Promise<void> {
         void refreshSourceHeat(pane.sourceUri, false);
       } else {
         pane.isStale = false;
+        const panes = panesBySourceUri.get(srcKey) ?? [];
+        if (panes[0] === pane) {
+          paneSymbolsBySourceUri.delete(srcKey);
+          paneSymbolsSeqBySourceUri.set(srcKey, (paneSymbolsSeqBySourceUri.get(srcKey) ?? 0) + 1);
+          codeLensProvider?.setSymbols(pane.sourceUri, null);
+        }
         const errLines = [`; Compilation failed (${errKind})`];
         for (const d of result.diagnostics) {
           errLines.push(`; ${d.severity}: ${d.message}`);
@@ -819,6 +930,12 @@ async function compilePane(pane: PaneState): Promise<void> {
       );
     } else {
       pane.isStale = false;
+      const panes = panesBySourceUri.get(srcKey) ?? [];
+      if (panes[0] === pane) {
+        paneSymbolsBySourceUri.delete(srcKey);
+        paneSymbolsSeqBySourceUri.set(srcKey, (paneSymbolsSeqBySourceUri.get(srcKey) ?? 0) + 1);
+        codeLensProvider?.setSymbols(pane.sourceUri, null);
+      }
       contentProvider.update(pane.asmUri, `; vice RPC error: ${message}`);
       updateStatusBar(
         "$(warning) vice: RPC error",
@@ -908,6 +1025,57 @@ function revealLinesGuarded(editor: vscode.TextEditor, line0: number): void {
   try {
     const range = new vscode.Range(line0, 0, line0, 0);
     editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  } finally {
+    isSyncingReveal = false;
+  }
+}
+
+function findTabColumnForUri(uriStr: string): vscode.ViewColumn | undefined {
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      if (tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === uriStr) {
+        return group.viewColumn;
+      }
+    }
+  }
+  return undefined;
+}
+
+async function revealPaneEditor(
+  pane: PaneState,
+  asmLine1?: number,
+): Promise<vscode.TextEditor | undefined> {
+  const asmUriStr = pane.asmUri.toString();
+  isSyncingReveal = true;
+  try {
+    let editor = findVisibleEditor(asmUriStr);
+    if (editor) {
+      editor = await vscode.window.showTextDocument(editor.document, {
+        viewColumn: editor.viewColumn,
+        preserveFocus: false,
+        preview: false,
+      });
+    } else {
+      const existingCol = findTabColumnForUri(asmUriStr);
+      const asmDoc = await vscode.workspace.openTextDocument(pane.asmUri);
+      editor = await vscode.window.showTextDocument(asmDoc, {
+        viewColumn: existingCol ?? vscode.ViewColumn.Beside,
+        preserveFocus: false,
+        preview: false,
+      });
+    }
+    if (panesByAsmUri.get(asmUriStr) !== pane) {
+      return undefined;
+    }
+    if (typeof asmLine1 === "number" && Number.isSafeInteger(asmLine1) && asmLine1 >= 1) {
+      const clampedLine1 = Math.min(Math.max(1, asmLine1), Math.max(1, editor.document.lineCount));
+      const pos = new vscode.Position(clampedLine1 - 1, 0);
+      editor.selection = new vscode.Selection(pos, pos);
+      editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+    }
+    return editor;
+  } catch {
+    return undefined;
   } finally {
     isSyncingReveal = false;
   }
@@ -1109,6 +1277,29 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   );
 
+  const sourceHoverProvider = new ViceSourceHoverProvider((sourceUri) => {
+    const srcKey = sourceUri.toString();
+    const pane = panesBySourceUri.get(srcKey)?.[0];
+    if (!pane?.lastResult?.ok) {
+      return undefined;
+    }
+    const costEntry = lastSourceCostByUri.get(srcKey);
+    const symEntry = paneSymbolsBySourceUri.get(srcKey);
+    return {
+      asmUriStr: pane.asmUri.toString(),
+      result: pane.lastResult,
+      isStale: pane.isStale,
+      costReport:
+        costEntry && costEntry.paneId === pane.paneId && costEntry.result === pane.lastResult
+          ? costEntry.report
+          : undefined,
+      symbols:
+        symEntry && symEntry.paneId === pane.paneId && symEntry.result === pane.lastResult
+          ? symEntry.symbols
+          : undefined,
+    };
+  });
+
   context.subscriptions.push(
     outputChannel,
     decorations,
@@ -1118,6 +1309,10 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar,
     vscode.workspace.registerTextDocumentContentProvider(VICE_SCHEME, contentProvider),
     vscode.languages.registerHoverProvider({ scheme: VICE_SCHEME }, hoverProvider),
+    vscode.languages.registerHoverProvider(
+      [{ scheme: "file" }, { scheme: "untitled" }],
+      sourceHoverProvider,
+    ),
     vscode.languages.registerCodeLensProvider(
       [{ scheme: "file" }, { scheme: "untitled" }],
       codeLensProvider,
@@ -1321,8 +1516,118 @@ export function activate(context: vscode.ExtensionContext): void {
       const next = !codeLensProvider.isEnabled();
       codeLensProvider.setEnabled(next);
       void vscode.window.showInformationMessage(
-        `vice: Instruction count CodeLens ${next ? "enabled" : "disabled"}.`,
+        `vice: Function CodeLens ${next ? "enabled" : "disabled"}.`,
       );
+    }),
+    vscode.commands.registerCommand(REVEAL_ASM_COMMAND, async (rawArgs?: unknown) => {
+      const args = validateRevealAsmArgs(rawArgs, panesByAsmUri);
+      if (!args) {
+        return;
+      }
+      const pane = panesByAsmUri.get(args.asmUriStr);
+      if (!pane) {
+        return;
+      }
+      await revealPaneEditor(pane, args.asmLine1);
+    }),
+    vscode.commands.registerCommand(COMPARE_VS_O0_COMMAND, async (rawArgs?: unknown) => {
+      const args = validateCompareVsO0Args(rawArgs, panesBySourceUri);
+      if (!args) {
+        return;
+      }
+      const panes = panesBySourceUri.get(args.sourceUriStr);
+      const primaryPane = panes?.[0];
+      if (!primaryPane) {
+        return;
+      }
+      const compilerId = primaryPane.lastResult?.compiler?.id ?? primaryPane.compilerId;
+      let rewrite: RewriteOptLevelResult;
+      try {
+        rewrite = await getOrCreateRpc().request<RewriteOptLevelResult>("rewrite_opt_level", {
+          compiler_id: compilerId,
+          args: primaryPane.extraArgs,
+          level: "-O0",
+        });
+      } catch (err) {
+        void vscode.window.showWarningMessage(
+          `vice: Unable to rewrite optimization level: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
+      if (!rewrite || !rewrite.ok || !Array.isArray(rewrite.args)) {
+        void vscode.window.showWarningMessage(
+          `vice: Invalid response from rewrite_opt_level for ${compilerId}.`,
+        );
+        return;
+      }
+      if (!rewrite.supported) {
+        void vscode.window.showInformationMessage(
+          `vice: ${compilerId} does not support optimization-level flags.`,
+        );
+        return;
+      }
+      const targetLabel = formatOptRewriteLabel(primaryPane.extraArgs, rewrite.args);
+      if (!rewrite.changed) {
+        void vscode.window.showInformationMessage(
+          `vice: Active pane is already at ${targetLabel}.`,
+        );
+        return;
+      }
+      const currentPanes = panesBySourceUri.get(args.sourceUriStr);
+      if (!currentPanes || currentPanes[0] !== primaryPane) {
+        return;
+      }
+      const plan = planCompareVsO0Pane(
+        currentPanes.map((p) => ({
+          compilerId: p.compilerId,
+          resolvedCompilerId: p.lastResult?.compiler?.id ?? null,
+          extraArgs: p.extraArgs,
+        })),
+        compilerId,
+        rewrite.args,
+      );
+      if (plan.action === "focus") {
+        await revealPaneEditor(currentPanes[plan.index]);
+        return;
+      }
+      if (plan.action === "replace_secondary") {
+        const secondary = currentPanes[plan.index];
+        secondary.compilerId = compilerId;
+        secondary.extraArgs = rewrite.args;
+        void compilePane(secondary);
+        await revealPaneEditor(secondary);
+        return;
+      }
+      let srcEditor = findVisibleEditor(args.sourceUriStr);
+      if (!srcEditor) {
+        const openDoc = vscode.workspace.textDocuments.find(
+          (d) => d.uri.toString() === args.sourceUriStr && !d.isClosed,
+        );
+        if (!openDoc) {
+          return;
+        }
+        try {
+          srcEditor = await vscode.window.showTextDocument(openDoc, {
+            viewColumn: vscode.ViewColumn.Active,
+            preserveFocus: true,
+            preview: false,
+          });
+        } catch {
+          return;
+        }
+      }
+      const afterAwaitPanes = panesBySourceUri.get(args.sourceUriStr);
+      if (!afterAwaitPanes || afterAwaitPanes[0] !== primaryPane) {
+        return;
+      }
+      const primaryEditor = findVisibleEditor(primaryPane.asmUri.toString());
+      const targetColumn =
+        typeof primaryEditor?.viewColumn === "number" &&
+        primaryEditor.viewColumn >= vscode.ViewColumn.One &&
+        primaryEditor.viewColumn < vscode.ViewColumn.Nine
+          ? primaryEditor.viewColumn + 1
+          : vscode.ViewColumn.Beside;
+      await openPane(srcEditor, compilerId, rewrite.args, targetColumn);
     }),
     vscode.commands.registerCommand("vice.toggleRemarks", async (mode?: unknown) => {
       // Optional programmatic argument (e.g. executeCommand("vice.toggleRemarks", "all")).
@@ -1427,6 +1732,8 @@ export function activate(context: vscode.ExtensionContext): void {
       panesBySourceUri.clear();
       lastSourceCostByUri.clear();
       sourceCostSeqByUri.clear();
+      paneSymbolsBySourceUri.clear();
+      paneSymbolsSeqBySourceUri.clear();
       lastDiffBySourceUri.clear();
       diffSeqBySourceUri.clear();
       colorBucketsBySourceUri.clear();
@@ -1449,6 +1756,8 @@ export async function deactivate(): Promise<void> {
   panesBySourceUri.clear();
   lastSourceCostByUri.clear();
   sourceCostSeqByUri.clear();
+  paneSymbolsBySourceUri.clear();
+  paneSymbolsSeqBySourceUri.clear();
   lastDiffBySourceUri.clear();
   diffSeqBySourceUri.clear();
   colorBucketsBySourceUri.clear();
