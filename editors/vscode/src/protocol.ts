@@ -605,6 +605,7 @@ export interface SourceCostReport {
   has_mca?: boolean;
   files?: string[];
   error?: string | null;
+  elided_lines?: number[];
 }
 
 export interface SourceHeatDecoration {
@@ -1369,4 +1370,526 @@ export function mapAsmLineToSourceLine(
     return asmLine.source_line - 1;
   }
   return null;
+}
+
+/** Label definition and intra-function reference lines (1-based) from `pane_symbols`. */
+export interface LabelSymbol {
+  def_line: number;
+  ref_lines: number[];
+  func_index?: number;
+}
+
+export type SourceLineKind = "header" | "first_insn";
+
+/** Single function/method/kernel span inside a pane buffer (`pane_symbols`). */
+export interface FunctionSymbol {
+  name: string;
+  asm_start: number;
+  asm_end: number;
+  source_line: number | null;
+  source_line_kind: SourceLineKind | null;
+  insn_count: number;
+  byte_count: number;
+  labels: Record<string, LabelSymbol>;
+}
+
+/** Response payload for the `pane_symbols` JSON-RPC method. */
+export interface PaneSymbolsResult {
+  ok: boolean;
+  functions: FunctionSymbol[];
+  labels: Record<string, LabelSymbol>;
+}
+
+/** Response payload for the `rewrite_opt_level` JSON-RPC method. */
+export interface RewriteOptLevelResult {
+  ok: boolean;
+  args: string[];
+  changed: boolean;
+  supported: boolean;
+}
+
+export const REVEAL_ASM_COMMAND = "vice.revealAsm";
+export const COMPARE_VS_O0_COMMAND = "vice.compareVsO0";
+export const TRUSTED_HOVER_COMMANDS: readonly [
+  typeof REVEAL_ASM_COMMAND,
+  typeof COMPARE_VS_O0_COMMAND,
+] = [REVEAL_ASM_COMMAND, COMPARE_VS_O0_COMMAND];
+
+export const MAX_HOVER_PREVIEW_LINES = 12;
+
+export interface RevealAsmArgs {
+  asmUriStr: string;
+  asmLine1: number;
+}
+
+export interface CompareVsO0Args {
+  sourceUriStr: string;
+}
+
+export interface FunctionCodeLensItem {
+  sourceLine1: number;
+  title: string;
+  tooltip: string;
+  command: typeof REVEAL_ASM_COMMAND;
+  args: RevealAsmArgs;
+}
+
+export interface SourceHoverLink {
+  label: string;
+  command: typeof REVEAL_ASM_COMMAND | typeof COMPARE_VS_O0_COMMAND;
+  args: RevealAsmArgs | CompareVsO0Args;
+  uri: string;
+}
+
+export interface SourceHoverContent {
+  kind: "mapped" | "elided";
+  headerText: string;
+  detailText?: string;
+  preview?: string;
+  previewLanguage?: OutputLanguageId;
+  previewTruncatedCount?: number;
+  fence?: string;
+  links: SourceHoverLink[];
+}
+
+export interface BuildSourceHoverParams {
+  sourceUriStr: string;
+  asmUriStr: string;
+  line1: number;
+  sourceLineText: string;
+  result: CompilationResult | null | undefined;
+  costReport?: SourceCostReport | null;
+  symbols?: PaneSymbolsResult | null;
+  maxPreviewLines?: number;
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 1;
+}
+
+/** Validate arguments passed to the internal `vice.revealAsm` command. */
+export function validateRevealAsmArgs(
+  raw: unknown,
+  knownAsmUris: { has(key: string): boolean },
+): RevealAsmArgs | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const asmUriStr = obj.asmUriStr;
+  const asmLine1 = obj.asmLine1;
+  if (typeof asmUriStr !== "string" || !asmUriStr || !knownAsmUris.has(asmUriStr)) {
+    return null;
+  }
+  if (!isPositiveInt(asmLine1)) {
+    return null;
+  }
+  return { asmUriStr, asmLine1 };
+}
+
+/** Validate arguments passed to the internal `vice.compareVsO0` command. */
+export function validateCompareVsO0Args(
+  raw: unknown,
+  knownSourceUris: { has(key: string): boolean },
+): CompareVsO0Args | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const sourceUriStr = obj.sourceUriStr;
+  if (typeof sourceUriStr !== "string" || !sourceUriStr || !knownSourceUris.has(sourceUriStr)) {
+    return null;
+  }
+  return { sourceUriStr };
+}
+
+/** Build a VS Code `command:` URI with JSON-encoded single-object argument array. */
+export function buildCommandUri(
+  command: typeof REVEAL_ASM_COMMAND | typeof COMPARE_VS_O0_COMMAND,
+  args: RevealAsmArgs | CompareVsO0Args,
+): string {
+  return `command:${command}?${encodeURIComponent(JSON.stringify([args]))}`;
+}
+
+/**
+ * Compute a safe backtick fence string strictly longer than any contiguous backtick
+ * run in `code` (minimum 3 backticks). Strictly linear-time.
+ */
+export function escapeMarkdownFence(code: string): string {
+  let maxRun = 0;
+  let cur = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    if (code.charCodeAt(i) === 96) {
+      cur += 1;
+      if (cur > maxRun) {
+        maxRun = cur;
+      }
+    } else {
+      cur = 0;
+    }
+  }
+  return "`".repeat(Math.max(3, maxRun + 1));
+}
+
+/** Escape Markdown control characters in untrusted prose segments. */
+export function escapeMarkdownText(text: string): string {
+  return text.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, "\\$&");
+}
+
+/**
+ * Estimate basic-block count from a `FunctionSymbol`'s intra-function local labels.
+ * Returns 0 when the function has no emitted instructions or no local labels so callers
+ * can omit `· N BB` cleanly.
+ */
+export function computeBasicBlockCount(
+  fn: FunctionSymbol,
+  result?: CompilationResult | null,
+): number {
+  if (!fn || typeof fn.insn_count !== "number" || fn.insn_count <= 0) {
+    return 0;
+  }
+  const labels = fn.labels;
+  if (!labels || typeof labels !== "object") {
+    return 0;
+  }
+  const uniqueDefLines = new Set<number>();
+  let minDefLine = Infinity;
+  for (const info of Object.values(labels)) {
+    const defLine = info?.def_line;
+    if (isPositiveInt(defLine) && defLine >= fn.asm_start && defLine <= fn.asm_end) {
+      uniqueDefLines.add(defLine);
+      if (defLine < minDefLine) {
+        minDefLine = defLine;
+      }
+    }
+  }
+  if (uniqueDefLines.size === 0) {
+    return 0;
+  }
+  let hasImplicitEntry = false;
+  if (result && Array.isArray(result.lines)) {
+    for (const ln of result.lines) {
+      if (ln.asm_line >= minDefLine) {
+        break;
+      }
+      if (ln.asm_line >= fn.asm_start && ln.kind === "instruction") {
+        hasImplicitEntry = true;
+        break;
+      }
+    }
+  } else {
+    // Explicit entry labels in LLVM IR / MLIR / SPIR-V typically appear at `asm_start + 1`.
+    hasImplicitEntry = minDefLine > fn.asm_start + 1;
+  }
+  return hasImplicitEntry ? uniqueDefLines.size + 1 : uniqueDefLines.size;
+}
+
+function truncateLabelName(name: string, maxLen = 24): string {
+  const clean = name.trim();
+  if (clean.length <= maxLen) {
+    return clean;
+  }
+  return `${clean.slice(0, maxLen - 1)}…`;
+}
+
+/**
+ * Build clickable function-level CodeLens descriptors from a `pane_symbols` response.
+ * Emits lenses strictly on valid function `source_line` anchors (never per-line).
+ */
+export function buildFunctionCodeLensItems(
+  symbols: PaneSymbolsResult | null | undefined,
+  asmUriStr: string,
+  maxLine: number,
+  result?: CompilationResult | null,
+): FunctionCodeLensItem[] {
+  if (!symbols || !symbols.ok || !Array.isArray(symbols.functions) || !asmUriStr || maxLine < 1) {
+    return [];
+  }
+  const validFns: FunctionSymbol[] = [];
+  const lineCounts = new Map<number, number>();
+  for (const fn of symbols.functions) {
+    if (
+      !fn ||
+      !isPositiveInt(fn.source_line) ||
+      fn.source_line > maxLine ||
+      !isPositiveInt(fn.asm_start)
+    ) {
+      continue;
+    }
+    validFns.push(fn);
+    lineCounts.set(fn.source_line, (lineCounts.get(fn.source_line) ?? 0) + 1);
+  }
+  validFns.sort((a, b) => (a.source_line ?? 0) - (b.source_line ?? 0) || a.asm_start - b.asm_start);
+
+  const items: FunctionCodeLensItem[] = [];
+  for (const fn of validFns) {
+    const srcLine1 = fn.source_line as number;
+    const insnCount = typeof fn.insn_count === "number" && fn.insn_count >= 0 ? fn.insn_count : 0;
+    const insnLabel = insnCount === 1 ? "1 insn" : `${insnCount} insns`;
+    const bbCount = computeBasicBlockCount(fn, result);
+    const metrics = bbCount > 0 ? `${insnLabel} · ${bbCount} BB` : insnLabel;
+    const sharedLine = (lineCounts.get(srcLine1) ?? 0) > 1;
+    const title = sharedLine
+      ? `${truncateLabelName(fn.name)}: ${metrics} | Focus`
+      : `${metrics} | Focus`;
+    const args: RevealAsmArgs = { asmUriStr, asmLine1: fn.asm_start };
+    items.push({
+      sourceLine1: srcLine1,
+      title,
+      tooltip: `Reveal ${fn.name} in assembly pane (line ${fn.asm_start})`,
+      command: REVEAL_ASM_COMMAND,
+      args,
+    });
+  }
+  return items;
+}
+
+const PUNCT_ONLY_CHARS = new Set(["{", "}", "[", "]", "(", ")", ";", ",", ":", " ", "\t"]);
+
+/**
+ * Conservative linear-time check for blank, punctuation/brace-only, or comment lines
+ * that should never trigger an "elided" source hover card.
+ */
+export function isNonExecutableSourceLine(lineText: string): boolean {
+  const trimmed = lineText.trim();
+  if (!trimmed) {
+    return true;
+  }
+  let allPunct = true;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (!PUNCT_ONLY_CHARS.has(trimmed[i])) {
+      allPunct = false;
+      break;
+    }
+  }
+  if (allPunct) {
+    return true;
+  }
+  if (
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("--") ||
+    trimmed.startsWith(";") ||
+    trimmed.startsWith("#")
+  ) {
+    return true;
+  }
+  if (trimmed === "/*" || trimmed === "*/" || (trimmed.startsWith("/*") && trimmed.endsWith("*/"))) {
+    return true;
+  }
+  if (trimmed === '"""' || trimmed === "'''") {
+    return true;
+  }
+  return false;
+}
+
+const LOCAL_LABEL_PREFIX_RE =
+  /^\s*(?:\.[A-Za-z0-9_.$@-]*|\$(?:L|LN|BB)[A-Za-z0-9_.$@-]*|BB\d[A-Za-z0-9_.$@-]*|[Ll](?:BB|tmp|func_|JTI|CPI|set|_\.|C\d|PI\d|\d)[A-Za-z0-9_.$@-]*|\^[A-Za-z0-9_.$@-]*|\d+)\s*:/;
+
+function computeFunctionSourceBounds(
+  result: CompilationResult,
+  symbols?: PaneSymbolsResult | null,
+): Array<[number, number]> {
+  const bounds: Array<[number, number]> = [];
+  if (symbols && symbols.ok && Array.isArray(symbols.functions) && symbols.functions.length > 0) {
+    const lines = result.lines ?? [];
+    for (const fn of symbols.functions) {
+      if (!isPositiveInt(fn.asm_start) || !isPositiveInt(fn.asm_end)) {
+        continue;
+      }
+      let lo = Infinity;
+      let hi = -Infinity;
+      if (fn.source_line_kind === "header" && isPositiveInt(fn.source_line)) {
+        lo = Math.min(lo, fn.source_line);
+        hi = Math.max(hi, fn.source_line);
+      }
+      for (const ln of lines) {
+        if (ln.asm_line < fn.asm_start) {
+          continue;
+        }
+        if (ln.asm_line > fn.asm_end) {
+          break;
+        }
+        if (
+          ln.kind === "instruction" &&
+          ln.source_file_id === 0 &&
+          isPositiveInt(ln.source_line)
+        ) {
+          if (ln.source_line < lo) {
+            lo = ln.source_line;
+          }
+          if (ln.source_line > hi) {
+            hi = ln.source_line;
+          }
+        }
+      }
+      if (lo < hi) {
+        bounds.push([lo, hi]);
+      }
+    }
+    return bounds;
+  }
+
+  let lo = Infinity;
+  let hi = -Infinity;
+  const flush = () => {
+    if (lo < hi) {
+      bounds.push([lo, hi]);
+    }
+    lo = Infinity;
+    hi = -Infinity;
+  };
+  for (const ln of result.lines ?? []) {
+    if (ln.kind === "label") {
+      if (!LOCAL_LABEL_PREFIX_RE.test(ln.text)) {
+        flush();
+      }
+      continue;
+    }
+    if (ln.kind === "instruction" && ln.source_file_id === 0 && isPositiveInt(ln.source_line)) {
+      if (ln.source_line < lo) {
+        lo = ln.source_line;
+      }
+      if (ln.source_line > hi) {
+        hi = ln.source_line;
+      }
+    }
+  }
+  flush();
+  return bounds;
+}
+
+function collectMappedAsmLines(result: CompilationResult, line1: number): AsmLine[] {
+  const mapped0 = mapSourceLineToAsmLines(result, line1 - 1);
+  const allLines = result.lines ?? [];
+  if (mapped0.length > 0) {
+    const byLineNo = new Map<number, AsmLine>();
+    for (const ln of allLines) {
+      byLineNo.set(ln.asm_line, ln);
+    }
+    const found: AsmLine[] = [];
+    for (const line0 of mapped0) {
+      const asmLine = byLineNo.get(line0 + 1);
+      if (asmLine) {
+        found.push(asmLine);
+      }
+    }
+    if (found.length > 0) {
+      return found;
+    }
+  }
+  const fallback: AsmLine[] = [];
+  for (const ln of allLines) {
+    if (ln.kind === "instruction" && ln.source_file_id === 0 && ln.source_line === line1) {
+      fallback.push(ln);
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Build structured 0 ms source-line hover content strictly from cached compilation state.
+ * Returns `null` when the pane is inactive/failed or the line is unmapped outside elided code.
+ */
+export function buildSourceHoverContent(params: BuildSourceHoverParams): SourceHoverContent | null {
+  const { sourceUriStr, asmUriStr, line1, sourceLineText, result, costReport, symbols } = params;
+  if (!result || !result.ok || !isPositiveInt(line1) || !sourceUriStr || !asmUriStr) {
+    return null;
+  }
+  const maxPreview =
+    typeof params.maxPreviewLines === "number" && params.maxPreviewLines > 0
+      ? Math.floor(params.maxPreviewLines)
+      : MAX_HOVER_PREVIEW_LINES;
+
+  const compareArgs: CompareVsO0Args = { sourceUriStr };
+  const compareLink: SourceHoverLink = {
+    label: "Compare vs -O0",
+    command: COMPARE_VS_O0_COMMAND,
+    args: compareArgs,
+    uri: buildCommandUri(COMPARE_VS_O0_COMMAND, compareArgs),
+  };
+
+  const mappedLines = collectMappedAsmLines(result, line1);
+  if (mappedLines.length > 0) {
+    const costEntry =
+      costReport && costReport.ok && Array.isArray(costReport.lines)
+        ? costReport.lines.find((item) => item.file_id === 0 && item.line === line1)
+        : undefined;
+    const rawInsnCount = mappedLines.filter((ln) => ln.kind === "instruction").length;
+    const insnCount =
+      costEntry && costEntry.instruction_count > 0
+        ? costEntry.instruction_count
+        : rawInsnCount > 0
+          ? rawInsnCount
+          : mappedLines.length;
+    const unit = insnCount === 1 ? "insn" : "insns";
+    const headerParts = [`${insnCount} ${unit}`];
+    if (costEntry?.byte_count && costEntry.byte_count > 0) {
+      headerParts.push(`${costEntry.byte_count}B`);
+    }
+    if (costEntry?.mca_latency && costEntry.mca_latency > 0) {
+      headerParts.push(`${costEntry.mca_latency}c`);
+    }
+    if (costEntry?.inlined_instruction_count && costEntry.inlined_instruction_count > 0) {
+      headerParts.push(`+${costEntry.inlined_instruction_count} inl`);
+    }
+    const detailParts: string[] = [];
+    if (result.compiler?.id) {
+      detailParts.push(result.compiler.id);
+    }
+    if (costEntry?.heat) {
+      detailParts.push(costEntry.heat);
+    }
+
+    const previewSlice = mappedLines.slice(0, maxPreview).map((ln) => ln.text);
+    const truncatedCount = Math.max(0, mappedLines.length - previewSlice.length);
+    if (truncatedCount > 0) {
+      previewSlice.push(`… (+${truncatedCount} more)`);
+    }
+    const preview = previewSlice.join("\n");
+    const previewLanguage = selectOutputLanguageId(result.compiler?.id, result.compiler?.target);
+    const firstAsmLine1 = mappedLines[0].asm_line;
+    const revealArgs: RevealAsmArgs = { asmUriStr, asmLine1: firstAsmLine1 };
+    const revealLink: SourceHoverLink = {
+      label: "Reveal in Assembly",
+      command: REVEAL_ASM_COMMAND,
+      args: revealArgs,
+      uri: buildCommandUri(REVEAL_ASM_COMMAND, revealArgs),
+    };
+
+    return {
+      kind: "mapped",
+      headerText: headerParts.join(" · "),
+      detailText: detailParts.length > 0 ? detailParts.join(" · ") : undefined,
+      preview,
+      previewLanguage,
+      previewTruncatedCount: truncatedCount,
+      fence: escapeMarkdownFence(preview),
+      links: [revealLink, compareLink],
+    };
+  }
+
+  // Unmapped line: check server-reported `elided_lines` first, then conservative function bounds.
+  const serverElided =
+    costReport &&
+    costReport.ok &&
+    Array.isArray(costReport.elided_lines) &&
+    costReport.elided_lines.includes(line1);
+  let showElided = Boolean(serverElided);
+  if (!showElided && !isNonExecutableSourceLine(sourceLineText)) {
+    const bounds = computeFunctionSourceBounds(result, symbols);
+    for (const [lo, hi] of bounds) {
+      if (lo < line1 && line1 < hi) {
+        showElided = true;
+        break;
+      }
+    }
+  }
+  if (!showElided) {
+    return null;
+  }
+  return {
+    kind: "elided",
+    headerText: "No direct emitted code (0 insns — possibly folded or elided)",
+    links: [compareLink],
+  };
 }
