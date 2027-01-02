@@ -37,7 +37,8 @@ If Python 3.11+ or a compiler for the current language is missing, `vice` shows 
    - **Click any register or SSA value** (e.g. `eax`, `r8d`, `%0`) to highlight all occurrences.
    - Press **`Ctrl+K Alt+F`** (`Cmd+K Alt+F`) or run **`Vice: Set Compiler Flags`** (e.g. `-O3 -march=native`).
    - Press **`Ctrl+K Shift+V`** (`Cmd+K Shift+V`) or run **`Vice: Compare Two Compilers / Flags`** (e.g. `-O0 vs -O3` or `clang -O2 vs gcc -O2`).
-   - Toggle overlays with **`Vice: Toggle Instruction Count CodeLens`**, **`Vice: Toggle Source Cost Heatmap`**, and **`Vice: Toggle Remarks`**.
+   - **Hover any source line** with an open `vice` pane for an instant 0 ms preview of emitted instructions (counts, optional cached cost, `[Reveal in Assembly]`, and `[Compare vs -O0]`; unmapped lines inside a function show a truthful folded/elided note).
+   - Toggle overlays with **`Vice: Toggle Function CodeLens`**, **`Vice: Toggle Source Cost Heatmap`**, and **`Vice: Toggle Remarks`**.
    - Follow the 3-step **Get Started with vice** walkthrough on the Getting Started page, or run **`Vice: Check Health`** / check **Output → `vice`** (`Ctrl+Shift+U`) if the worker or compiler fails to start.
 
 ## Keybindings
@@ -57,7 +58,8 @@ If Python 3.11+ or a compiler for the current language is missing, `vice` shows 
 - **Side-by-Side Compare (`Vice: Compare Two Compilers / Flags`)**: Compiles two compilers or flag sets and displays semantic diff gutter markers (`+`, `-`, `~`) via the server-cached `diff` RPC.
 - **Offline Opcode Hover**: Hover any assembly or bytecode mnemonic in a `vice://` pane to inspect offline ISA documentation (`explain_opcode` RPC across 9 ISAs: x86-64, ARM64, RISC-V, PTX, AMDGPU, SPIR-V, Python, JVM, WASM).
 - **Register & SSA Highlighting**: Highlights all occurrences of the register/SSA value under the cursor.
-- **Instruction Count CodeLens (`Vice: Toggle Instruction Count CodeLens`)**: Displays `[N insns]` above mapped source lines.
+- **0 ms Source-Line Hover**: Hover any line in a source file with an open `vice` pane to inspect emitted instructions immediately from cached results (zero extra RPC calls), complete with instruction counts, optional cached bytes/cycles, `[Reveal in Assembly]`, and `[Compare vs -O0]` links. Executable lines inside a function with no direct emitted code display a truthful folded/elided notice with `[Compare vs -O0]`; inactive files stay silent.
+- **Function-Level CodeLens (`Vice: Toggle Function CodeLens`)**: Displays clickable `N insns · M BB | Focus` lenses above compiled functions only (backed by `pane_symbols`) — clicking jumps directly to that function in the `vice://` pane.
 - **Source Cost Heatmap (`Vice: Toggle Source Cost Heatmap`)**: Fetches per-source-line costs via `source_cost` (`vice.showSourceHeat`) and renders gutter/overview-ruler heat plus `[N insns · Bc · Kc]` after-line badges.
 - **Optimization Remarks (`Vice: Toggle Remarks`)**: Collects structured Clang/GCC/rustc optimization remarks (`vice.remarks` / `vice.remarksDefault`) and renders them as italic after-line decorations (missed > passed > analysis, `(+N)` for more) with the full list on hover.
 - **Health Check & Guided Recovery (`Vice: Check Health`)**: Re-runs engine discovery, queries available compilers and demanglers via the `health` RPC, prints diagnostics to the `vice` Output channel, and surfaces actionable recovery prompts when Python 3.11+ or a compiler is missing.

@@ -79,7 +79,7 @@
       },
       {
         "command": "vice.toggleMetrics",
-        "title": "Vice: Toggle Instruction Count CodeLens"
+        "title": "Vice: Toggle Function CodeLens"
       },
       {
         "command": "vice.toggleRemarks",
@@ -300,7 +300,7 @@
         "vice.showMetrics": {
           "type": "boolean",
           "default": false,
-          "description": "Show [N insns] CodeLens instruction counts above mapped source lines."
+          "description": "Show clickable function-level CodeLens (instruction count, basic blocks, Focus) above compiled functions."
         },
         "vice.showSourceHeat": {
           "type": "boolean",
