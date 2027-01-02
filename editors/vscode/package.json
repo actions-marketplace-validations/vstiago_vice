@@ -60,15 +60,18 @@
     "commands": [
       {
         "command": "vice.open",
-        "title": "Vice: Open Compiler Output"
+        "title": "Vice: Open Compiler Output",
+        "icon": "$(chip)"
       },
       {
         "command": "vice.compare",
-        "title": "Vice: Compare Two Compilers / Flags"
+        "title": "Vice: Compare Two Compilers / Flags",
+        "icon": "$(diff)"
       },
       {
         "command": "vice.setFlags",
-        "title": "Vice: Set Compiler Flags"
+        "title": "Vice: Set Compiler Flags",
+        "icon": "$(settings-gear)"
       },
       {
         "command": "vice.trustConfig",
@@ -92,7 +95,172 @@
       },
       {
         "command": "vice.close",
-        "title": "Vice: Close Compiler Output"
+        "title": "Vice: Close Compiler Output",
+        "icon": "$(close)"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "vice.contextMenu",
+        "label": "vice"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "vice.open",
+          "group": "navigation",
+          "when": "resourceScheme != vice && (editorLangId == c || editorLangId == cpp || editorLangId == objective-c || editorLangId == objective-cpp || editorLangId == cuda-cpp || editorLangId == cuda || editorLangId == hip || editorLangId == glsl || editorLangId == hlsl || editorLangId == opencl || editorLangId == mlir || editorLangId == rust || editorLangId == go || editorLangId == zig || editorLangId == swift || editorLangId == ocaml || editorLangId == haskell || editorLangId == 'literate haskell' || editorLangId == nim || editorLangId == odin || editorLangId == python || editorLangId == java || editorLangId == javascript || editorLangId == lua || editorLangId == sql)"
+        },
+        {
+          "command": "vice.setFlags",
+          "group": "navigation@1",
+          "when": "resourceScheme == vice"
+        },
+        {
+          "command": "vice.close",
+          "group": "navigation@2",
+          "when": "resourceScheme == vice"
+        }
+      ],
+      "editor/context": [
+        {
+          "submenu": "vice.contextMenu",
+          "group": "vice",
+          "when": "resourceScheme != vice && (editorLangId == c || editorLangId == cpp || editorLangId == objective-c || editorLangId == objective-cpp || editorLangId == cuda-cpp || editorLangId == cuda || editorLangId == hip || editorLangId == glsl || editorLangId == hlsl || editorLangId == opencl || editorLangId == mlir || editorLangId == rust || editorLangId == go || editorLangId == zig || editorLangId == swift || editorLangId == ocaml || editorLangId == haskell || editorLangId == 'literate haskell' || editorLangId == nim || editorLangId == odin || editorLangId == python || editorLangId == java || editorLangId == javascript || editorLangId == lua || editorLangId == sql)"
+        }
+      ],
+      "vice.contextMenu": [
+        {
+          "command": "vice.open",
+          "group": "1_open@1",
+          "when": "resourceScheme != vice"
+        },
+        {
+          "command": "vice.compare",
+          "group": "1_open@2",
+          "when": "resourceScheme != vice"
+        },
+        {
+          "command": "vice.setFlags",
+          "group": "2_config@1",
+          "when": "resourceScheme != vice"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "vice.open",
+          "group": "vice",
+          "when": "resourceScheme == file && !explorerResourceIsFolder && (resourceExtname == .c || resourceExtname == .m || resourceExtname == .mm || resourceExtname == .cc || resourceExtname == .cpp || resourceExtname == .cxx || resourceExtname == .h || resourceExtname == .hh || resourceExtname == .hpp || resourceExtname == .hxx || resourceExtname == .cu || resourceExtname == .cuh || resourceExtname == .hip || resourceExtname == .glsl || resourceExtname == .comp || resourceExtname == .vert || resourceExtname == .frag || resourceExtname == .hlsl || resourceExtname == .cl || resourceExtname == .mlir || resourceExtname == .rs || resourceExtname == .go || resourceExtname == .zig || resourceExtname == .swift || resourceExtname == .ml || resourceExtname == .mli || resourceExtname == .hs || resourceExtname == .lhs || resourceExtname == .nim || resourceExtname == .odin || resourceExtname == .py || resourceExtname == .pyi || resourceExtname == .java || resourceExtname == .js || resourceExtname == .mjs || resourceExtname == .cjs || resourceExtname == .lua || resourceExtname == .sql)"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "vice.open",
+        "key": "ctrl+k v",
+        "mac": "cmd+k v",
+        "when": "editorTextFocus && resourceScheme != vice && (editorLangId == c || editorLangId == cpp || editorLangId == objective-c || editorLangId == objective-cpp || editorLangId == cuda-cpp || editorLangId == cuda || editorLangId == hip || editorLangId == glsl || editorLangId == hlsl || editorLangId == opencl || editorLangId == mlir || editorLangId == rust || editorLangId == go || editorLangId == zig || editorLangId == swift || editorLangId == ocaml || editorLangId == haskell || editorLangId == 'literate haskell' || editorLangId == nim || editorLangId == odin || editorLangId == python || editorLangId == java || editorLangId == javascript || editorLangId == lua || editorLangId == sql)"
+      },
+      {
+        "command": "vice.compare",
+        "key": "ctrl+k shift+v",
+        "mac": "cmd+k shift+v",
+        "when": "editorTextFocus && resourceScheme != vice && (editorLangId == c || editorLangId == cpp || editorLangId == objective-c || editorLangId == objective-cpp || editorLangId == cuda-cpp || editorLangId == cuda || editorLangId == hip || editorLangId == glsl || editorLangId == hlsl || editorLangId == opencl || editorLangId == mlir || editorLangId == rust || editorLangId == go || editorLangId == zig || editorLangId == swift || editorLangId == ocaml || editorLangId == haskell || editorLangId == 'literate haskell' || editorLangId == nim || editorLangId == odin || editorLangId == python || editorLangId == java || editorLangId == javascript || editorLangId == lua || editorLangId == sql)"
+      },
+      {
+        "command": "vice.setFlags",
+        "key": "ctrl+k alt+f",
+        "mac": "cmd+k alt+f",
+        "when": "editorTextFocus && (resourceScheme == vice || editorLangId == c || editorLangId == cpp || editorLangId == objective-c || editorLangId == objective-cpp || editorLangId == cuda-cpp || editorLangId == cuda || editorLangId == hip || editorLangId == glsl || editorLangId == hlsl || editorLangId == opencl || editorLangId == mlir || editorLangId == rust || editorLangId == go || editorLangId == zig || editorLangId == swift || editorLangId == ocaml || editorLangId == haskell || editorLangId == 'literate haskell' || editorLangId == nim || editorLangId == odin || editorLangId == python || editorLangId == java || editorLangId == javascript || editorLangId == lua || editorLangId == sql)"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "vice.gettingStarted",
+        "title": "Get Started with vice",
+        "description": "Inspect live assembly, LLVM IR, GPU kernels, and bytecode side-by-side without leaving VS Code.",
+        "steps": [
+          {
+            "id": "vice.verifyEngine",
+            "title": "Verify Engine & Python 3.11+",
+            "description": "The extension bundles the zero-dependency **`vice-core`** engine and only requires Python 3.11+ (or `vice` on `PATH`). Run a health check to inspect detected compilers and demanglers.\n\n[Check Health](command:vice.healthCheck)",
+            "media": {
+              "markdown": "walkthrough/step1-health.md"
+            },
+            "completionEvents": [
+              "onCommand:vice.healthCheck"
+            ]
+          },
+          {
+            "id": "vice.openOutput",
+            "title": "Open Live Compiler Output",
+            "description": "Open a supported source file and click the chip icon in the editor toolbar, right-click → **vice**, or press `Ctrl+K V` (`Cmd+K V`). Output panes are automatically highlighted by built-in TextMate grammars.\n\n[Open Compiler Output](command:vice.open)",
+            "media": {
+              "markdown": "walkthrough/step2-open.md"
+            },
+            "completionEvents": [
+              "onCommand:vice.open"
+            ]
+          },
+          {
+            "id": "vice.compareCompilers",
+            "title": "Compare Compilers & Optimization Levels",
+            "description": "Press `Ctrl+K Shift+V` (`Cmd+K Shift+V`) to compare two compilers or flag sets (e.g. `-O0 vs -O3` or `clang -O2 vs gcc -O2`) with semantic `+`/`-`/`~` diff markers.\n\n[Compare Compilers / Flags](command:vice.compare)",
+            "media": {
+              "markdown": "walkthrough/step3-compare.md"
+            },
+            "completionEvents": [
+              "onCommand:vice.compare"
+            ]
+          }
+        ]
+      }
+    ],
+    "languages": [
+      {
+        "id": "vice-asm",
+        "aliases": [
+          "Vice Assembly"
+        ],
+        "extensions": [
+          ".vice-asm"
+        ]
+      },
+      {
+        "id": "vice-ir",
+        "aliases": [
+          "Vice IR"
+        ],
+        "extensions": [
+          ".vice-ir"
+        ]
+      },
+      {
+        "id": "vice-bytecode",
+        "aliases": [
+          "Vice Bytecode"
+        ],
+        "extensions": [
+          ".vice-bytecode"
+        ]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "vice-asm",
+        "scopeName": "source.vice-asm",
+        "path": "./syntaxes/vice-asm.tmLanguage.json"
+      },
+      {
+        "language": "vice-ir",
+        "scopeName": "source.vice-ir",
+        "path": "./syntaxes/vice-ir.tmLanguage.json"
+      },
+      {
+        "language": "vice-bytecode",
+        "scopeName": "source.vice-bytecode",
+        "path": "./syntaxes/vice-bytecode.tmLanguage.json"
       }
     ],
     "configuration": {

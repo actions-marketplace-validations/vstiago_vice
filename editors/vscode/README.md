@@ -25,18 +25,34 @@ If Python 3.11+ or a compiler for the current language is missing, `vice` shows 
 ## Quick Start
 
 1. **Open any supported source file** (`.c`, `.cpp`, `.rs`, `.go`, `.zig`, `.py`, `.java`, `.js`, `.sql`, `.cu`, `.mlir`, etc.).
-2. **Open the Command Palette** (`Ctrl+Shift+P` / `Cmd+Shift+P`) and run **`Vice: Open Compiler Output`**.
-3. A read-only `vice://` pane opens beside your source file and recompiles automatically as you type (400 ms debounce):
+2. **Launch `vice`** via any of:
+   - the **chip icon** in the editor title bar,
+   - **`Ctrl+K V`** (`Cmd+K V` on macOS) — scoped to supported languages so Markdown Preview is untouched,
+   - right-click in the editor → **`vice`** → **`Vice: Open Compiler Output`**,
+   - right-click a supported file in the Explorer → **`Vice: Open Compiler Output`**, or
+   - the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) → **`Vice: Open Compiler Output`**.
+3. A read-only `vice://` pane opens beside your source file with built-in syntax highlighting (`vice-asm`, `vice-ir`, or `vice-bytecode`) and recompiles automatically as you type (400 ms debounce):
    - **Move the cursor** in either pane to highlight matching lines in both directions.
    - **Hover any opcode** (e.g. `imul`, `lea`, `vaddps`) for offline ISA documentation (326 opcodes across 9 ISAs).
    - **Click any register or SSA value** (e.g. `eax`, `r8d`, `%0`) to highlight all occurrences.
-   - Run **`Vice: Set Compiler Flags`** (e.g. `-O3 -march=native`) or **`Vice: Compare Two Compilers / Flags`** (e.g. `-O0 vs -O3` or `clang -O2 vs gcc -O2`) from the Command Palette.
+   - Press **`Ctrl+K Alt+F`** (`Cmd+K Alt+F`) or run **`Vice: Set Compiler Flags`** (e.g. `-O3 -march=native`).
+   - Press **`Ctrl+K Shift+V`** (`Cmd+K Shift+V`) or run **`Vice: Compare Two Compilers / Flags`** (e.g. `-O0 vs -O3` or `clang -O2 vs gcc -O2`).
    - Toggle overlays with **`Vice: Toggle Instruction Count CodeLens`**, **`Vice: Toggle Source Cost Heatmap`**, and **`Vice: Toggle Remarks`**.
-   - Run **`Vice: Check Health`** or check **Output → `vice`** (`Ctrl+Shift+U`) if the worker or compiler fails to start.
+   - Follow the 3-step **Get Started with vice** walkthrough on the Getting Started page, or run **`Vice: Check Health`** / check **Output → `vice`** (`Ctrl+Shift+U`) if the worker or compiler fails to start.
+
+## Keybindings
+
+| Action | Windows / Linux | macOS | Scope |
+| --- | --- | --- | --- |
+| `Vice: Open Compiler Output` | `Ctrl+K V` | `Cmd+K V` | Supported source languages (leaves Markdown Preview untouched) |
+| `Vice: Compare Two Compilers / Flags` | `Ctrl+K Shift+V` | `Cmd+K Shift+V` | Supported source languages |
+| `Vice: Set Compiler Flags` | `Ctrl+K Alt+F` | `Cmd+K Alt+F` | Supported source languages or `vice://` panes |
 
 ## Features
 
 - **Live Compiler Explorer (`Vice: Open Compiler Output`)**: Opens a read-only `vice://` side pane covering the full `LANGUAGE_ID_MAP` scope: C, C++, Objective-C/C++, CUDA, HIP, GLSL, HLSL, OpenCL, MLIR, Rust, Go, Zig, Swift, OCaml, Haskell (incl. literate), Nim, Odin, Python, Java, JavaScript, Lua, and SQL.
+- **Built-in 3-Tier Syntax Highlighting**: Zero-dependency TextMate grammars automatically route every `vice://` pane to `vice-asm` (x86-64, ARM64, RISC-V, PTX, AMDGPU, SASS, objdump, `llvm-mca`), `vice-ir` (LLVM IR, MLIR, SPIR-V, WAT/WASM, GHC Core), or `vice-bytecode` (Python `dis`/AST, JVM `javap`, Node/V8, LuaJIT, SQLite VDBE) without installing extra extensions or hijacking `.s`/`.asm`/`.ll` files.
+- **Discoverability Chrome & Walkthrough**: Editor title-bar icon (plus quick Set Flags / Close icons on `vice://` panes), right-click `vice` submenu, Explorer context menu entry, non-conflicting chord keybindings, and a 3-step **Get Started with vice** walkthrough (no eager activation).
 - **16-Color Bidirectional Cursor Sync**: Highlights matching source lines and assembly instructions in both directions (source ↔ mirror and sibling mirrors) with guarded reveal scrolling.
 - **Side-by-Side Compare (`Vice: Compare Two Compilers / Flags`)**: Compiles two compilers or flag sets and displays semantic diff gutter markers (`+`, `-`, `~`) via the server-cached `diff` RPC.
 - **Offline Opcode Hover**: Hover any assembly or bytecode mnemonic in a `vice://` pane to inspect offline ISA documentation (`explain_opcode` RPC across 9 ISAs: x86-64, ARM64, RISC-V, PTX, AMDGPU, SPIR-V, Python, JVM, WASM).

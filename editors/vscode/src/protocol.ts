@@ -193,6 +193,200 @@ export function mapLanguageIdToFiletype(languageId: string, fileName?: string): 
   return languageId;
 }
 
+export type OutputLanguageId = "vice-asm" | "vice-ir" | "vice-bytecode";
+
+export const OUTPUT_LANGUAGE_IDS: readonly OutputLanguageId[] = [
+  "vice-asm",
+  "vice-ir",
+  "vice-bytecode",
+];
+
+const IR_COMPILER_IDS: ReadonlySet<string> = new Set([
+  "llvm-ir",
+  "ir",
+  "clang-ir",
+  "mlir",
+  "mlir-opt",
+  "spirv",
+  "spv",
+  "spirv-dis",
+  "glslang",
+  "vulkan",
+  "glsl",
+  "hlsl",
+  "opencl",
+  "wasm",
+  "wat",
+  "haskell-core",
+  "ghc-core",
+  "haskell-simpl",
+]);
+
+const BYTECODE_COMPILER_IDS: ReadonlySet<string> = new Set([
+  "python-dis",
+  "python",
+  "py",
+  "dis",
+  "python-ast",
+  "ast",
+  "java",
+  "javac",
+  "javap",
+  "jvm",
+  "node-v8",
+  "js",
+  "v8",
+  "ignition",
+  "luajit",
+  "lua",
+  "sqlite",
+  "sqlite-vdbe",
+  "sql",
+  "vdbe",
+]);
+
+const ASM_COMPILER_IDS: ReadonlySet<string> = new Set([
+  "clang",
+  "clang++",
+  "gcc",
+  "g++",
+  "llvm-mca",
+  "mca",
+  "objdump",
+  "disasm",
+  "rustc",
+  "rust",
+  "msvc",
+  "cl",
+  "zig",
+  "go",
+  "preprocess",
+  "pp",
+  "cpp-e",
+  "cuda-ptx",
+  "cuda",
+  "ptx",
+  "nvcc",
+  "cuda-sass",
+  "sass",
+  "amdgpu",
+  "hip",
+  "rocm",
+  "amdgcn",
+  "hipcc",
+  "swift",
+  "swiftc",
+  "ocaml",
+  "ocamlopt",
+  "haskell",
+  "ghc",
+  "hs",
+  "nim",
+  "nimc",
+  "odin",
+  "odinc",
+  "custom",
+]);
+
+/** Select the built-in TextMate grammar language ID for a compiler adapter or target. */
+export function selectOutputLanguageId(
+  compilerId?: string,
+  target?: string,
+): OutputLanguageId {
+  const id = (compilerId ?? "").trim().toLowerCase();
+  if (IR_COMPILER_IDS.has(id)) {
+    return "vice-ir";
+  }
+  if (BYTECODE_COMPILER_IDS.has(id)) {
+    return "vice-bytecode";
+  }
+  if (ASM_COMPILER_IDS.has(id)) {
+    return "vice-asm";
+  }
+  const tgt = (target ?? "").trim().toLowerCase();
+  if (tgt) {
+    if (
+      tgt.includes("wasm") ||
+      tgt.includes("wat") ||
+      tgt.includes("spirv") ||
+      tgt.includes("spv") ||
+      tgt.includes("mlir") ||
+      tgt.includes("llvm-ir")
+    ) {
+      return "vice-ir";
+    }
+    if (
+      tgt.includes("bytecode") ||
+      tgt.includes("jvm") ||
+      tgt.includes("vdbe") ||
+      tgt.includes("cpython")
+    ) {
+      return "vice-bytecode";
+    }
+  }
+  return "vice-asm";
+}
+
+export type OpenTargetKind = "file" | "untitled" | "remote" | "reject";
+
+/** Classify a URI scheme passed to `vice.open` (from toolbar, context menu, or Explorer). */
+export function classifyOpenTargetUri(scheme: string): OpenTargetKind {
+  switch (scheme.toLowerCase()) {
+    case "file":
+      return "file";
+    case "untitled":
+      return "untitled";
+    case "vscode-remote":
+      return "remote";
+    default:
+      return "reject";
+  }
+}
+
+const BYTECODE_FILETYPES: ReadonlySet<string> = new Set([
+  "python",
+  "java",
+  "javascript",
+  "lua",
+  "sql",
+]);
+
+const IR_FILETYPES: ReadonlySet<string> = new Set(["mlir", "glsl", "hlsl", "opencl"]);
+
+/** Infer an initial output grammar for `compilerId === "auto"` from the source filetype. */
+export function inferAutoOutputLanguageId(filetype: string): OutputLanguageId {
+  const ft = filetype.trim().toLowerCase();
+  if (BYTECODE_FILETYPES.has(ft)) {
+    return "vice-bytecode";
+  }
+  if (IR_FILETYPES.has(ft)) {
+    return "vice-ir";
+  }
+  return "vice-asm";
+}
+
+/**
+ * Ref-count a URI while `setTextDocumentLanguage` may emit transient close+open events.
+ * Callers should re-check whether the document is still open once the count reaches 0.
+ */
+export async function withLanguageSwitchGuard<T>(
+  uriStr: string,
+  switchingCounts: Map<string, number>,
+  action: () => Promise<T>,
+): Promise<T> {
+  switchingCounts.set(uriStr, (switchingCounts.get(uriStr) ?? 0) + 1);
+  try {
+    return await action();
+  } finally {
+    const next = (switchingCounts.get(uriStr) ?? 1) - 1;
+    if (next <= 0) {
+      switchingCounts.delete(uriStr);
+    } else {
+      switchingCounts.set(uriStr, next);
+    }
+  }
+}
+
 /** Count emitted assembly instructions per 1-based primary source line. */
 export function computeInstructionCounts(result: CompilationResult): Map<number, number> {
   const counts = new Map<number, number>();
