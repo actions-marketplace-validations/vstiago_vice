@@ -515,7 +515,7 @@
         <li><a class="toc-sub" href="#vscode-install">Install &amp; Prerequisites</a></li>
         <li><a class="toc-sub" href="#vscode-quickstart">Quick Start &amp; Previews</a></li>
         <li><a class="toc-sub" href="#vscode-languages">Supported Languages</a></li>
-        <li><a class="toc-sub" href="#vscode-commands">Commands (8)</a></li>
+        <li><a class="toc-sub" href="#vscode-commands">Commands (9)</a></li>
         <li><a class="toc-sub" href="#vscode-settings">Settings (9)</a></li>
         <li><a class="toc-sub" href="#vscode-security">Security &amp; Trust</a></li>
         <li><a href="#emacs">3. Emacs (27.1+)</a></li>
@@ -666,17 +666,52 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
           <h3>Quick Start &amp; Previews</h3>
           <ol>
             <li>Open any supported source file (<code>.c</code>, <code>.cpp</code>, <code>.rs</code>, <code>.go</code>, <code>.zig</code>, <code>.py</code>, <code>.java</code>, <code>.js</code>, <code>.lua</code>, <code>.sql</code>, <code>.cu</code>, <code>.mlir</code>, etc.).</li>
-            <li>Open the Command Palette (<code>Ctrl+Shift+P</code> / <code>Cmd+Shift+P</code>) and run <strong><code>Vice: Open Compiler Output</code></strong>.</li>
-            <li>A read-only <code>vice://</code> pane opens beside your source and recompiles automatically as you type (400 ms default debounce):
+            <li>Launch <code>vice</code> from the <strong>chip icon</strong> in the editor title bar, press <code>Ctrl+K V</code> (<code>Cmd+K V</code> on macOS), right-click &rarr; <strong><code>vice</code></strong> &rarr; <strong>Open Compiler Output</strong>, right-click a supported file in the Explorer, or run <strong><code>Vice: Open Compiler Output</code></strong> from the Command Palette.</li>
+            <li>A read-only <code>vice://</code> pane opens beside your source with built-in TextMate syntax highlighting (<code>vice-asm</code>, <code>vice-ir</code>, or <code>vice-bytecode</code> — no extra assembly extension needed) and recompiles automatically as you type (400 ms default debounce):
               <ul class="vimdoc-list">
                 <li>Move the cursor in either pane to highlight matching source and assembly lines.</li>
                 <li>Hover any opcode (e.g. <code>imul</code>, <code>lea</code>, <code>vaddps</code>) for offline ISA docs (326 opcodes across 9 ISAs).</li>
                 <li>Click any register or SSA value (e.g. <code>eax</code>, <code>r8d</code>, <code>%0</code>) to highlight all occurrences.</li>
-                <li>Run <strong><code>Vice: Set Compiler Flags</code></strong> or <strong><code>Vice: Compare Two Compilers / Flags</code></strong> (e.g. <code>-O0 vs -O3</code> or <code>clang -O2 vs gcc -O2</code>).</li>
+                <li>Press <code>Ctrl+K Alt+F</code> (<code>Cmd+K Alt+F</code>) for <strong><code>Vice: Set Compiler Flags</code></strong> or <code>Ctrl+K Shift+V</code> (<code>Cmd+K Shift+V</code>) for <strong><code>Vice: Compare Two Compilers / Flags</code></strong> (e.g. <code>-O0 vs -O3</code> or <code>clang -O2 vs gcc -O2</code>).</li>
                 <li>Toggle inline overlays with <strong><code>Vice: Toggle Instruction Count CodeLens</code></strong>, <strong><code>Vice: Toggle Source Cost Heatmap</code></strong>, and <strong><code>Vice: Toggle Remarks</code></strong>.</li>
               </ul>
             </li>
           </ol>
+
+          <p>First-time users can also open the 3-step <strong>Get Started with vice</strong> walkthrough from VS Code&rsquo;s Getting Started page to verify Python 3.11+ / compilers, open live output, and run a side-by-side comparison. Toolbar icons, context menus, and chord keybindings are statically gated to supported languages (no eager activation, and Markdown Preview&rsquo;s <code>Ctrl+K V</code> shortcut stays untouched).</p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Windows / Linux</th>
+                  <th>macOS</th>
+                  <th>Built-in Syntax Tier</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>Vice: Open Compiler Output</code></td>
+                  <td><code>Ctrl+K V</code></td>
+                  <td><code>Cmd+K V</code></td>
+                  <td><code>vice-asm</code> (x86-64, ARM64, RISC-V, PTX, AMDGPU, SASS, objdump, <code>llvm-mca</code>)</td>
+                </tr>
+                <tr>
+                  <td><code>Vice: Compare Two Compilers / Flags</code></td>
+                  <td><code>Ctrl+K Shift+V</code></td>
+                  <td><code>Cmd+K Shift+V</code></td>
+                  <td><code>vice-ir</code> (LLVM IR, MLIR, SPIR-V, WAT/WASM, GHC Core)</td>
+                </tr>
+                <tr>
+                  <td><code>Vice: Set Compiler Flags</code></td>
+                  <td><code>Ctrl+K Alt+F</code></td>
+                  <td><code>Cmd+K Alt+F</code></td>
+                  <td><code>vice-bytecode</code> (Python <code>dis</code>/AST, JVM <code>javap</code>, Node/V8, LuaJIT, SQLite VDBE)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
           <figure class="shot">
             <img src="assets/vscode-live-sync.png" alt="vice live side-by-side disassembly, 16-color sync, source cost heatmap, optimization remarks, and offline opcode hover in VS Code" width="1280" height="610" loading="lazy">
