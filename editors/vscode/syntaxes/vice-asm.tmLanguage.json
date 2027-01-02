@@ -65,12 +65,20 @@
     "objdump-header": {
       "patterns": [
         {
-          "name": "constant.numeric.address.objdump.vice-asm",
-          "match": "^\\s*[0-9a-fA-F]{1,16}(?=:)"
-        },
-        {
           "name": "entity.name.function.objdump.vice-asm",
           "match": "^[0-9a-fA-F]{8,16}\\s+<[^>]+>:"
+        },
+        {
+          "name": "meta.instruction.objdump.vice-asm",
+          "match": "^\\s*([0-9a-fA-F]{1,16}:)[0-9a-fA-F ]*\\t([a-zA-Z][a-zA-Z0-9_.]*)",
+          "captures": {
+            "1": { "name": "constant.numeric.address.objdump.vice-asm" },
+            "2": { "name": "support.function.mnemonic.vice-asm" }
+          }
+        },
+        {
+          "name": "constant.numeric.address.objdump.vice-asm",
+          "match": "^\\s*[0-9a-fA-F]{1,16}(?=:)"
         },
         {
           "name": "meta.header.mca.vice-asm",
@@ -118,11 +126,11 @@
         },
         {
           "name": "variable.other.register.intel.vice-asm",
-          "match": "\\b(?:[re]?(?:ax|bx|cx|dx|si|di|bp|sp|ip)|[abcd][lh]|(?:si|di|bp|sp)l|r(?:[89]|1[0-5])[dwb]?|[xyz]mm[0-9]{1,2}|st\\([0-7]\\)|k[0-7]|cs|ds|es|fs|gs|ss|xmmword|ymmword|zmmword|qword|dword|word|byte|tbyte|oword|ptr)\\b"
+          "match": "\\b(?:st\\([0-7]\\)|(?:[re]?(?:ax|bx|cx|dx|si|di|bp|sp|ip)|[re]?flags|[abcd][lh]|(?:si|di|bp|sp)l|r(?:[89]|1[0-5])[dwb]?|[xyz]mm[0-9]{1,2}|k[0-7]|cs|ds|es|fs|gs|ss|xmmword|ymmword|zmmword|qword|dword|word|byte|tbyte|oword|ptr)\\b)"
         },
         {
           "name": "variable.other.register.arm-rv-gpu.vice-asm",
-          "match": "\\b(?:[xXwW](?:[0-9]|[12][0-9]|30)|sp|wsp|lr|fp|xzr|wzr|[vVsSdDqQbBhH](?:[0-9]|[12][0-9]|3[01])|zero|ra|gp|tp|t[0-6]|s(?:[0-9]|1[01])|a[0-7]|ft[0-9]{1,2}|fs[0-9]{1,2}|fa[0-7]|v\\[[0-9]+:[0-9]+\\]|s\\[[0-9]+:[0-9]+\\]|v[0-9]{1,3}|s[0-9]{1,3}|R[0-9]{1,3}|RZ|PT|P[0-6]|SR_[A-Z0-9_.]+|UR[0-9]{1,2}|vcc|exec|scc|m0)\\b"
+          "match": "\\b(?:[vs]\\[[0-9]+:[0-9]+\\]|(?:[xXwW](?:[0-9]|[12][0-9]|30)|sp|wsp|lr|fp|xzr|wzr|[vVsSdDqQbBhH](?:[0-9]|[12][0-9]|3[01])|zero|ra|gp|tp|t[0-6]|s(?:[0-9]|1[01])|a[0-7]|ft[0-9]{1,2}|fs[0-9]{1,2}|fa[0-7]|v[0-9]{1,3}|s[0-9]{1,3}|R[0-9]{1,3}|RZ|PT|P[0-6]|SR_[A-Z0-9_.]+|UR[0-9]{1,2}|vcc|exec|scc|m0)\\b)"
         }
       ]
     },
@@ -158,7 +166,7 @@
         },
         {
           "name": "keyword.operator.mnemonic.vice-asm",
-          "match": "^\\s*(?:[0-9a-fA-F]+:\\s+(?:[0-9a-fA-F]{2}\\s+)*)?([a-zA-Z][a-zA-Z0-9_.]*)",
+          "match": "^\\s*([a-zA-Z][a-zA-Z0-9_.]*)",
           "captures": {
             "1": { "name": "support.function.mnemonic.vice-asm" }
           }
