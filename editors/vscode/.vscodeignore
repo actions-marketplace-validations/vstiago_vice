@@ -1,6 +1,9 @@
 src/**
 test/**
+scripts/**
 tsconfig.json
 .gitignore
 **/*.map
+*.vsix
 node_modules/**
+!bundled/**

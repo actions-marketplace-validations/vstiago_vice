@@ -153,6 +153,7 @@
     "compile": "tsc -p ./",
     "typecheck": "tsc --noEmit -p ./",
     "watch": "tsc -watch -p ./",
+    "package:stage": "node scripts/stage-core.js",
     "test": "npm run compile && node --test test/*.test.js"
   },
   "devDependencies": {
