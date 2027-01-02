@@ -19,6 +19,7 @@ let g:vice_show_metrics       = get(g:, 'vice_show_metrics', 0)
 let g:vice_show_jumps         = get(g:, 'vice_show_jumps', 0)
 let g:vice_show_heatmap       = get(g:, 'vice_show_heatmap', 0)
 let g:vice_show_source_heat   = get(g:, 'vice_show_source_heat', 0)
+let g:vice_dim_dead_lines     = get(g:, 'vice_dim_dead_lines', 0)
 let g:vice_show_inlined       = get(g:, 'vice_show_inlined', 0)
 let g:vice_reg_highlight      = get(g:, 'vice_reg_highlight', 1)
 let g:vice_sync_cursor        = get(g:, 'vice_sync_cursor', 1)
@@ -190,6 +191,10 @@ command! -nargs=0 ViceMcaHeatmap
       \ call vice#view#toggle_heatmap()
 command! -nargs=0 ViceSourceHeat
       \ call vice#view#toggle_source_heat()
+command! -nargs=0 ViceToggleDeadLines
+      \ call vice#view#toggle_dead_lines()
+command! -nargs=? -complete=customlist,vice#core#complete_build_dir ViceBuildDir
+      \ call vice#core#build_dir(<q-args>)
 command! -nargs=0 ViceShowInlined
       \ call vice#view#toggle_inlined()
 command! -nargs=0 ViceToggleRegHighlight
@@ -218,6 +223,8 @@ nnoremap <silent> <Plug>(ViceToggleMetrics)   :<C-u>ViceToggleMetrics<CR>
 nnoremap <silent> <Plug>(ViceToggleJumps)     :<C-u>ViceToggleJumps<CR>
 nnoremap <silent> <Plug>(ViceMcaHeatmap)      :<C-u>ViceMcaHeatmap<CR>
 nnoremap <silent> <Plug>(ViceSourceHeat)      :<C-u>ViceSourceHeat<CR>
+nnoremap <silent> <Plug>(ViceToggleDeadLines) :<C-u>ViceToggleDeadLines<CR>
+nnoremap <silent> <Plug>(ViceBuildDir)        :<C-u>ViceBuildDir<CR>
 nnoremap <silent> <Plug>(ViceShowInlined)     :<C-u>ViceShowInlined<CR>
 nnoremap <silent> <Plug>(ViceToggleRegHighlight) :<C-u>ViceToggleRegHighlight<CR>
 nnoremap <silent> <Plug>(ViceRemarks)         :<C-u>ViceRemarks<CR>

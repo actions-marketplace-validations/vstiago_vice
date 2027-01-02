@@ -1134,6 +1134,7 @@ function! vice#view#on_compile_response(src_bufnr, pane_id, sent_tick, err, res,
     call vice#view#render_inlined(l:pane)
     call vice#view#render_remarks(l:sess)
     call vice#view#render_source_heat(l:sess)
+    call vice#view#fetch_pane_symbols(l:pane)
     call vice#view#refresh_semantic_diff(l:sess)
   elseif get(a:res, 'error_kind', '') ==# 'cancelled'
     " Schema v1.x: clear the in-flight indicator for the latest cancelled run while
@@ -1726,10 +1727,15 @@ function! s:source_cost_badge_summary(res) abort
   return '[cost: ' . l:txt . ']'
 endfunction
 
+let s:max_elided_source_bytes = 2 * 1024 * 1024
+let s:dead_line_note = 'No directly attributed code — possibly folded or elided'
+
 function! s:clear_source_cost_state(sess) abort
   call vice#compat#clear_source_heat(a:sess.src_bufnr)
+  call vice#compat#clear_dead_lines(a:sess.src_bufnr)
   let a:sess.source_cost = {}
   let a:sess.source_heat_display = 'none'
+  let a:sess.dead_line_count = 0
   call setbufvar(a:sess.src_bufnr, 'vice_source_cost_status', '')
   for l:p in values(a:sess.mirrors)
     call vice#view#update_pane_status(l:p)
@@ -1747,7 +1753,9 @@ function! s:on_source_cost_response(src_bufnr, seq, err, res) abort
   if a:seq != get(l:sess, 'source_cost_seq', 0)
     return
   endif
-  if !get(g:, 'vice_show_source_heat', 0)
+  let l:want_heat = get(g:, 'vice_show_source_heat', 0)
+  let l:want_dead = get(g:, 'vice_dim_dead_lines', 0)
+  if !l:want_heat && !l:want_dead
     call s:clear_source_cost_state(l:sess)
     return
   endif
@@ -1756,9 +1764,21 @@ function! s:on_source_cost_response(src_bufnr, seq, err, res) abort
     return
   endif
   let l:sess.source_cost = a:res
-  let l:sess.source_heat_display = vice#compat#set_source_heat(a:src_bufnr, get(a:res, 'lines', []))
-  let l:badge = s:source_cost_badge_summary(a:res)
-  call setbufvar(a:src_bufnr, 'vice_source_cost_status', l:badge)
+  if l:want_heat
+    let l:sess.source_heat_display = vice#compat#set_source_heat(a:src_bufnr, get(a:res, 'lines', []))
+    let l:badge = s:source_cost_badge_summary(a:res)
+    call setbufvar(a:src_bufnr, 'vice_source_cost_status', l:badge)
+  else
+    call vice#compat#clear_source_heat(a:src_bufnr)
+    let l:sess.source_heat_display = 'none'
+    call setbufvar(a:src_bufnr, 'vice_source_cost_status', '')
+  endif
+  if l:want_dead
+    let l:sess.dead_line_count = vice#compat#set_dead_lines(a:src_bufnr, get(a:res, 'elided_lines', []))
+  else
+    call vice#compat#clear_dead_lines(a:src_bufnr)
+    let l:sess.dead_line_count = 0
+  endif
   for l:p in values(l:sess.mirrors)
     call vice#view#update_pane_status(l:p)
   endfor
@@ -1770,7 +1790,9 @@ function! vice#view#render_source_heat(sess) abort
   endif
   let a:sess.source_cost_seq = get(a:sess, 'source_cost_seq', 0) + 1
   let l:seq = a:sess.source_cost_seq
-  if !get(g:, 'vice_show_source_heat', 0)
+  let l:want_heat = get(g:, 'vice_show_source_heat', 0)
+  let l:want_dead = get(g:, 'vice_dim_dead_lines', 0)
+  if !l:want_heat && !l:want_dead
     call s:clear_source_cost_state(a:sess)
     return 0
   endif
@@ -1798,6 +1820,17 @@ function! vice#view#render_source_heat(sess) abort
   let a:sess.source_cost_pane_id = l:pane.pane_id
   let l:src = a:sess.src_bufnr
   let l:params = {'pane_id': l:pane.pane_id, 'file_id': 0}
+  if l:want_dead
+    let l:src_text = join(getbufline(l:src, 1, '$'), "\n") . "\n"
+    " strlen() returns exact UTF-8 byte length in Vim/Neovim.
+    if strlen(l:src_text) <= s:max_elided_source_bytes
+      let l:params.source_text = l:src_text
+      let l:ft = getbufvar(l:src, '&filetype', '')
+      if !empty(l:ft)
+        let l:params.language = l:ft
+      endif
+    endif
+  endif
   return vice#rpc#request(
         \ 'source_cost',
         \ l:params,
@@ -1812,6 +1845,215 @@ function! vice#view#toggle_source_heat() abort
   endfor
   call vice#compat#notify('Source cost heatmap ' . (g:vice_show_source_heat ? 'enabled' : 'disabled'), 'info')
   return g:vice_show_source_heat
+endfunction
+
+function! vice#view#toggle_dead_lines() abort
+  let g:vice_dim_dead_lines = get(g:, 'vice_dim_dead_lines', 0) ? 0 : 1
+  for l:sess in values(vice#core#all_sessions())
+    call vice#view#render_source_heat(l:sess)
+  endfor
+  if g:vice_dim_dead_lines
+    call vice#compat#notify('Elided-line dimming enabled (' . s:dead_line_note . ')', 'info')
+  else
+    call vice#compat#notify('Elided-line dimming disabled', 'info')
+  endif
+  return g:vice_dim_dead_lines
+endfunction
+
+function! s:on_pane_symbols_response(src_bufnr, pane_id, dst_bufnr, seq, err, res) abort
+  if !bufexists(a:dst_bufnr)
+    return
+  endif
+  let l:sess = vice#core#get_session(a:src_bufnr)
+  if empty(l:sess) || !has_key(l:sess.mirrors, a:pane_id)
+    return
+  endif
+  let l:pane = l:sess.mirrors[a:pane_id]
+  if l:pane.dst_bufnr != a:dst_bufnr || get(l:pane, 'symbols_seq', 0) != a:seq
+    return
+  endif
+  if type(a:err) == v:t_dict || type(a:res) != v:t_dict || !get(a:res, 'ok', 0)
+    let l:pane.symbols = {}
+    return
+  endif
+  let l:pane.symbols = a:res
+endfunction
+
+function! vice#view#fetch_pane_symbols(pane) abort
+  if empty(a:pane) || !bufexists(a:pane.dst_bufnr) || !vice#rpc#is_running()
+    return 0
+  endif
+  let a:pane.symbols_seq = get(a:pane, 'symbols_seq', 0) + 1
+  let l:seq = a:pane.symbols_seq
+  let l:src_bufnr = a:pane.src_bufnr
+  let l:pid = a:pane.pane_id
+  let l:dst_bufnr = a:pane.dst_bufnr
+  return vice#rpc#request(
+        \ 'pane_symbols',
+        \ {'pane_id': l:pid},
+        \ {err, res -> s:on_pane_symbols_response(l:src_bufnr, l:pid, l:dst_bufnr, l:seq, err, res)}
+        \ )
+endfunction
+
+function! s:extract_label_token_at_cursor() abort
+  let l:line = getline('.')
+  let l:len = len(l:line)
+  if l:len == 0
+    return ''
+  endif
+  let l:col = min([max([0, col('.') - 1]), l:len - 1])
+  let l:pat = '[A-Za-z0-9_.$@^%-]'
+  if l:line[l:col] !~# l:pat
+    if l:col > 0 && l:line[l:col - 1] =~# l:pat
+      let l:col -= 1
+    else
+      return ''
+    endif
+  endif
+  let l:start = l:col
+  while l:start > 0 && l:line[l:start - 1] =~# l:pat
+    let l:start -= 1
+  endwhile
+  let l:end = l:col
+  while l:end + 1 < l:len && l:line[l:end + 1] =~# l:pat
+    let l:end += 1
+  endwhile
+  return strpart(l:line, l:start, l:end - l:start + 1)
+endfunction
+
+function! s:resolve_label_in_symbols(symbols, token, lnum) abort
+  if type(a:symbols) != v:t_dict || !get(a:symbols, 'ok', 0) || empty(a:token)
+    return ['', {}]
+  endif
+  let l:cands = [a:token]
+  if a:token[0] ==# '^' || a:token[0] ==# '%'
+    call add(l:cands, strpart(a:token, 1))
+  endif
+  let l:funcs = get(a:symbols, 'functions', [])
+  if type(l:funcs) == v:t_list
+    for l:fn in l:funcs
+      if type(l:fn) != v:t_dict
+        continue
+      endif
+      let l:start = get(l:fn, 'asm_start', -1)
+      let l:end = get(l:fn, 'asm_end', -1)
+      let l:lbls = get(l:fn, 'labels', {})
+      if type(l:start) == v:t_number && type(l:end) == v:t_number
+            \ && a:lnum >= l:start && a:lnum <= l:end && type(l:lbls) == v:t_dict
+        for l:c in l:cands
+          if has_key(l:lbls, l:c) && type(l:lbls[l:c]) == v:t_dict
+            return [l:c, l:lbls[l:c]]
+          endif
+        endfor
+      endif
+    endfor
+  endif
+  let l:top = get(a:symbols, 'labels', {})
+  if type(l:top) == v:t_dict
+    for l:c in l:cands
+      if has_key(l:top, l:c) && type(l:top[l:c]) == v:t_dict
+        return [l:c, l:top[l:c]]
+      endif
+    endfor
+  endif
+  return ['', {}]
+endfunction
+
+function! vice#view#symbol_references() abort
+  let l:buf = bufnr('%')
+  let l:pane = vice#core#get_pane_for_buf(l:buf)
+  if empty(l:pane)
+    call vice#compat#notify('Run gr inside a vice:// mirror pane.', 'warn')
+    return 0
+  endif
+  let l:syms = get(l:pane, 'symbols', {})
+  let l:tok = s:extract_label_token_at_cursor()
+  let [l:name, l:info] = s:resolve_label_in_symbols(l:syms, l:tok, line('.'))
+  if empty(l:name) || empty(l:info)
+    call vice#compat#notify('No cached label references for "' . l:tok . '".', 'info')
+    return 0
+  endif
+  let l:items = []
+  let l:seen = {}
+  let l:def_ln = get(l:info, 'def_line', 0)
+  if type(l:def_ln) == v:t_number && l:def_ln >= 1
+    let l:seen[l:def_ln] = 1
+    call add(l:items, {'bufnr': l:buf, 'lnum': l:def_ln, 'col': 1, 'text': l:name . ' (def)'})
+  endif
+  for l:rl in get(l:info, 'ref_lines', [])
+    if type(l:rl) == v:t_number && l:rl >= 1 && !has_key(l:seen, l:rl)
+      let l:seen[l:rl] = 1
+      call add(l:items, {'bufnr': l:buf, 'lnum': l:rl, 'col': 1, 'text': l:name . ' (ref)'})
+    endif
+  endfor
+  if empty(l:items)
+    call vice#compat#notify('No references found for "' . l:name . '".', 'info')
+    return 0
+  endif
+  call setloclist(0, [], 'r', {'title': 'vice references: ' . l:name, 'items': l:items})
+  lopen
+  return len(l:items)
+endfunction
+
+function! vice#view#symbol_outline() abort
+  let l:buf = bufnr('%')
+  let l:pane = vice#core#get_pane_for_buf(l:buf)
+  if empty(l:pane)
+    call vice#compat#notify('Run gO inside a vice:// mirror pane.', 'warn')
+    return 0
+  endif
+  let l:syms = get(l:pane, 'symbols', {})
+  if type(l:syms) != v:t_dict || !get(l:syms, 'ok', 0)
+    call vice#compat#notify('No cached symbols available yet.', 'info')
+    return 0
+  endif
+  let l:items = []
+  let l:nested = {}
+  let l:funcs = get(l:syms, 'functions', [])
+  let l:idx = 0
+  if type(l:funcs) == v:t_list
+    for l:fn in l:funcs
+      if type(l:fn) == v:t_dict
+        let l:start = get(l:fn, 'asm_start', 0)
+        let l:fname = get(l:fn, 'name', '')
+        if type(l:start) == v:t_number && l:start >= 1 && !empty(l:fname)
+          let l:insns = get(l:fn, 'insn_count', 0)
+          let l:detail = l:fname . ' (' . string(l:insns) . ' insns)'
+          call add(l:items, {'bufnr': l:buf, 'lnum': l:start, 'col': 1, 'text': l:detail})
+        endif
+        let l:flbls = get(l:fn, 'labels', {})
+        if type(l:flbls) == v:t_dict
+          for l:lname in keys(l:flbls)
+            let l:nested[string(l:idx) . ':' . l:lname] = 1
+          endfor
+        endif
+      endif
+      let l:idx += 1
+    endfor
+  endif
+  let l:top = get(l:syms, 'labels', {})
+  if type(l:top) == v:t_dict
+    for [l:lname, l:linfo] in items(l:top)
+      if type(l:linfo) != v:t_dict
+        continue
+      endif
+      let l:fidx = get(l:linfo, 'func_index', -1)
+      if type(l:fidx) == v:t_number && has_key(l:nested, string(l:fidx) . ':' . l:lname)
+        continue
+      endif
+      let l:def_ln = get(l:linfo, 'def_line', 0)
+      if type(l:def_ln) == v:t_number && l:def_ln >= 1
+        call add(l:items, {'bufnr': l:buf, 'lnum': l:def_ln, 'col': 1, 'text': l:lname . ' (label)'})
+      endif
+    endfor
+  endif
+  if empty(l:items)
+    call vice#compat#notify('No symbols found in pane.', 'info')
+    return 0
+  endif
+  call setloclist(0, [], 'r', {'title': 'vice symbols', 'items': l:items})
+  lopen
+  return len(l:items)
 endfunction
 
 function! vice#view#render_inlined(pane) abort
