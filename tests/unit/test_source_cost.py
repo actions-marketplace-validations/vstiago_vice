@@ -669,3 +669,64 @@ def test_elided_lines_linear_scaling_regressions() -> None:
     assert time.monotonic() - t1 < 5.0
     assert len(got) == 5_000
     assert got[0] == 2 and got[-1] == 5_000 * 4 - 2
+
+
+def test_elided_lines_m18_polish_edges() -> None:
+    # M-39: `;` inside Rust array type `[u8; 16]` must not end signature before `where` predicates.
+    rust_src = "\n".join(
+        [
+            "fn foo<T>(",  # 1 mapped
+            "    buf: [u8; 16],",  # 2 sig with array `;`
+            ") -> [u8; 16]",  # 3 sig return array `;`
+            "where",  # 4 where keyword (excluded)
+            "    T: Copy,",  # 5 where predicate (excluded)
+            "{",  # 6 opening brace
+            "    let dead = buf[0];",  # 7 ELIDED
+            "    buf",  # 8 mapped
+            "}",  # 9
+        ]
+    )
+    rust_asm = (
+        AsmLine(1, "foo:", "label"),
+        AsmLine(2, "  nop", "instruction", 0, 1),
+        AsmLine(3, "  ret", "instruction", 0, 8),
+    )
+    assert classify_elided_lines(rust_asm, rust_src, primary_file="lib.rs") == (7,)
+
+    # M-44: `x: int; foo()` is not a bare Python type annotation.
+    py_src = "\n".join(
+        [
+            "def f():",  # 1 mapped
+            "    x: int; foo()",  # 2 ELIDED (has trailing statement)
+            "    y: int",  # 3 bare annotation (excluded)
+            "    return 0",  # 4 mapped
+        ]
+    )
+    py_asm = (
+        AsmLine(1, "f:", "label"),
+        AsmLine(2, "  nop", "instruction", 0, 1),
+        AsmLine(3, "  ret", "instruction", 0, 4),
+    )
+    assert classify_elided_lines(py_asm, py_src, primary_file="a.py") == (2,)
+
+    # M-45: C++ attributes before brace headers (e.g. `[[unlikely]] else {`) are excluded.
+    cpp_src = "\n".join(
+        [
+            "int f(int c) {",  # 1 mapped
+            "    if (c)",  # 2 mapped
+            "        return 1;",  # 3 mapped
+            "    [[unlikely]] else {",  # 4 attr + brace header (excluded)
+            "        int dead = 2;",  # 5 ELIDED
+            "        return 0;",  # 6 mapped
+            "    }",  # 7
+            "}",  # 8
+        ]
+    )
+    cpp_asm = (
+        AsmLine(1, "f:", "label"),
+        AsmLine(2, "  nop", "instruction", 0, 1),
+        AsmLine(3, "  nop", "instruction", 0, 2),
+        AsmLine(4, "  nop", "instruction", 0, 3),
+        AsmLine(5, "  ret", "instruction", 0, 6),
+    )
+    assert classify_elided_lines(cpp_asm, cpp_src, primary_file="a.cpp") == (5,)

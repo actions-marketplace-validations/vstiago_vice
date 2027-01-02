@@ -656,6 +656,29 @@ def test_compile_source_explicit_db_override_and_isolation(tmp_path: Path) -> No
     assert res_no_src.error_kind == "internal_error"
     assert any("saved source_path" in d.message for d in res_no_src.diagnostics)
 
+    # Malformed explicit DB reports the DB path (not source_path) in diagnostic.file (M-37).
+    db_bad = repo / "build-bad" / "compile_commands.json"
+    db_bad.parent.mkdir()
+    db_bad.write_text("{not valid json", encoding="utf-8")
+    store.trust(db_bad)
+    res_bad = compile_source(
+        CompileRequest(
+            source_text="int main() { return 0; }\n",
+            source_path=str(src),
+            compiler_id="capture",
+            compile_db_path=str(db_bad),
+        ),
+        registry=reg,
+        trust_store=store,
+    )
+    assert res_bad.ok is True
+    assert any(
+        d.severity == "warning"
+        and "Malformed compile_commands.json" in d.message
+        and d.file == str(db_bad.resolve())
+        for d in res_bad.diagnostics
+    )
+
 
 def test_schema_compile_db_path_backwards_compat_and_validation() -> None:
     minimal = CompileRequest.from_dict({"source_text": "int x;"})

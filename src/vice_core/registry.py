@@ -627,7 +627,7 @@ def _load_project_context(
         db_error = True
         notices.append(
             Diagnostic(
-                file=str(src_path),
+                file=str(explicit_db) if explicit_db is not None else str(src_path),
                 line=None,
                 col=None,
                 severity="warning",

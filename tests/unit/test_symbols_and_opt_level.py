@@ -614,6 +614,8 @@ def test_symbols_python_nested_mlir_wat_and_source_line_rules() -> None:
         "  7:1 | 0 RETURN_CONST 0 (None)",
         "Disassembly of <code object <lambda> at 0x1, file 'a.py', line 9>:",
         "  9     0  RETURN_CONST 0 (None)",
+        "Disassembly of <code object <module>.<locals>.<lambda> at 0x2, file 'a.py', line 10>:",
+        "  10    0  RETURN_CONST 0 (None)",
     ]
     py_sym = extract_pane_symbols(py_nested, compiler_id="python-dis").to_dict()
     assert [f["name"] for f in py_sym["functions"]] == [
@@ -624,6 +626,7 @@ def test_symbols_python_nested_mlir_wat_and_source_line_rules() -> None:
         "<setcomp>",
         "<genexpr>",
         "<lambda>",
+        "<module>.<locals>.<lambda>",
     ]
     assert py_sym["functions"][1]["source_line_kind"] == "header"
 
@@ -749,13 +752,13 @@ def test_symbols_redos_regression_under_50ms() -> None:
         assert elapsed_ms < 50.0, f"ReDoS regression for {cid}: {elapsed_ms:.2f}ms"
 
 
-def test_rewrite_opt_level_across_toolchains_and_policy_parity() -> None:
+def test_rewrite_opt_level_across_toolchains_and_policy_parity(tmp_path: Path) -> None:
     # Single-source alias parity with registry._BUILTIN_ALIASES.
     for alias, target in _BUILTIN_ALIASES.items():
         assert _canonical_compiler_id(alias) == target
 
     # Every built-in adapter supporting opt levels emits FlagPolicy-valid flags for all 7 levels.
-    registry = CompilerRegistry(load_plugins=False, user_config_path=Path("/nonexistent"))
+    registry = CompilerRegistry(load_plugins=False, user_config_path=tmp_path / "missing.toml")
     checked = 0
     for spec in _BUILTIN_ADAPTER_SPECS:
         if not supports_opt_level(spec.id):
@@ -853,9 +856,10 @@ def test_rewrite_opt_level_across_toolchains_and_policy_parity() -> None:
         "--opt:size",
     ]
     assert rewrite_opt_level("odin", ["-debug", "-o:none"], "3") == ["-debug", "-o:aggressive"]
-    for cid in ("go", "java", "node-v8", "sqlite", "mlir"):
+    for cid in ("go", "golang", "java", "node-v8", "sqlite", "mlir"):
         assert supports_opt_level(cid) is False
         assert rewrite_opt_level(cid, ["-DFOO"], "2") == ["-DFOO"]
+    assert _canonical_compiler_id("golang") == "go"
 
 
 def test_rpc_pane_symbols_and_rewrite_opt_level() -> None:
@@ -982,3 +986,28 @@ def test_rpc_pane_symbols_and_rewrite_opt_level() -> None:
     ):
         err = _rpc_call(srv, "rewrite_opt_level", bad_opt)["error"]
         assert err["code"] == ERR_INVALID_PARAMS, bad_opt
+
+
+def test_symbols_degenerate_colons_and_untracked_fid_cap() -> None:
+    from vice_core.symbols import _RawFileTracker
+
+    # M-20 & M-21: `::` in inline comments or degenerate trailing `::` must not produce bad labels.
+    lines = [
+        "::",
+        "foo::",
+        "bar::: // trailing colons",
+        "baz: // ns::comment",
+        "\tret",
+    ]
+    sym = extract_pane_symbols(lines, compiler_id="clang").to_dict()
+    assert [f["name"] for f in sym["functions"]] == ["baz"]
+
+    # M-16: untracked_loc_fids stays capped at length 2 for O(1) space.
+    tracker = _RawFileTracker()
+    assert tracker.handle_line("\t.loc 1 10 0") is True
+    assert tracker.current_hint == 10
+    assert tracker.handle_line("\t.loc 2 20 0") is True
+    assert tracker.current_hint is None
+    assert tracker.handle_line("\t.loc 3 30 0") is True
+    assert tracker.current_hint is None
+    assert len(tracker.untracked_loc_fids) == 2

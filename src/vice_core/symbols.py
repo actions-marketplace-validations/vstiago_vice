@@ -86,7 +86,7 @@ _MLIR_BB_REF_RE = re.compile(r"\^(?P<label>[A-Za-z0-9_.$]+)")
 
 # Python bytecode headers (supports `<module>`, `<lambda>`, comprehensions, `<locals>`), offsets, refs.
 _PY_IDENT_SEG = r"(?:[A-Za-z_][A-Za-z0-9_]*|<[A-Za-z_][A-Za-z0-9_]*>)"
-_PY_DIS_HDR_RE = re.compile(r"^Disassembly of <code object (?P<name>(?:<[^>]+>|[^ >]+))")
+_PY_DIS_HDR_RE = re.compile(r"^Disassembly of <code object (?P<name>[^ ]+)")
 _PY_LABEL_HDR_RE = re.compile(
     rf"^(?P<name>{_PY_IDENT_SEG}(?:\.{_PY_IDENT_SEG})*):(?:\s*;\s*@line\s+(?P<line>\d+))?\s*$"
 )
@@ -291,7 +291,8 @@ class _RawFileTracker:
             elif self.primary_file_ids:
                 self.current_hint = line if fid in self.primary_file_ids else None
             else:
-                self.untracked_loc_fids.add(fid)
+                if len(self.untracked_loc_fids) < 2:
+                    self.untracked_loc_fids.add(fid)
                 self.current_hint = line if len(self.untracked_loc_fids) == 1 else None
             return True
 
@@ -319,7 +320,8 @@ class _RawFileTracker:
             elif self.primary_file_ids:
                 self.current_hint = line if fid in self.primary_file_ids else None
             else:
-                self.untracked_loc_fids.add(fid)
+                if len(self.untracked_loc_fids) < 2:
+                    self.untracked_loc_fids.add(fid)
                 self.current_hint = line if len(self.untracked_loc_fids) == 1 else None
             return True
 
@@ -640,10 +642,12 @@ def _match_function_start(
         return None
     if cur_func is not None and cur_func.flavor in ("llvm", "mlir", "ptx", "python", "javap"):
         return None
+    head = _strip_inline_comment(text).rstrip()
     is_demangled_ns = (
-        "::" in stripped
+        "::" in head
         and text[0] not in " \t.#;$@!/"
-        and _strip_inline_comment(text).rstrip().endswith(":")
+        and head.endswith(":")
+        and not head.endswith("::")
     )
     if _FUNC_LABEL_RE.match(text) or is_demangled_ns:
         if "; @line " in stripped:
@@ -667,11 +671,13 @@ def _match_function_start(
             )
         ):
             return None
-        raw_head = (
-            _strip_inline_comment(text).rstrip() if is_demangled_ns else stripped.split(":", 1)[0]
-        )
+        if head.endswith("::"):
+            return None
+        raw_head = head if is_demangled_ns else stripped.split(":", 1)[0]
+        if raw_head.endswith("::"):
+            return None
         name = _normalize_label_name(raw_head)
-        if not name or name in _SECTION_PSEUDO_LABELS:
+        if not name or name.endswith(":") or name in _SECTION_PSEUDO_LABELS:
             return None
         return name, _infer_label_flavor(compiler_hint, name), None
 
