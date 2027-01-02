@@ -738,7 +738,11 @@ export function findBundledCoreDir(
     return null;
   }
   const sep = platform === "win32" ? "\\" : "/";
-  const trimmed = extensionPath.replace(/[\\/]+$/, "");
+  let end = extensionPath.length;
+  while (end > 0 && (extensionPath[end - 1] === "/" || extensionPath[end - 1] === "\\")) {
+    end -= 1;
+  }
+  const trimmed = extensionPath.slice(0, end);
   const bundledDir = `${trimmed}${sep}bundled`;
   const entry = `${bundledDir}${sep}vice_core${sep}__main__.py`;
   return isRegularFile(entry) ? bundledDir : null;
