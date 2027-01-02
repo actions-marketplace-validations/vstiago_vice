@@ -192,6 +192,18 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
     vice-sync-face-13 vice-sync-face-14 vice-sync-face-15 vice-sync-face-16)
   "Ordered list of 16 theme-aware sync overlay faces.")
 
+(defface vice-cursor-sync
+  '((((class color) (background light)) :underline "#3b82f6" :extend t)
+    (((class color) (background dark))  :underline "#7aa2f7" :extend t)
+    (t :underline t :extend t))
+  "Subtle face highlighting the active line and its mapped counterparts."
+  :group 'vice)
+
+(defface vice-stale-face
+  '((t :inherit shadow))
+  "Face dimming stale compiler output after a transient compile error."
+  :group 'vice)
+
 (defconst vice--builtin-compilers
   '("auto"
     "clang" "clang++" "gcc" "g++"
@@ -285,8 +297,68 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defvar-local vice--closing nil
   "Re-entrancy guard preventing recursive `vice-close' during `kill-buffer-hook'.")
 
+(defconst vice--opcode-cache-max 512
+  "Maximum number of cached `explain_opcode' summaries for `eldoc'.")
+
+(defconst vice--max-elided-source-bytes (* 2 1024 1024)
+  "Maximum UTF-8 source byte size sent to `source_cost' for elided lines.")
+
+(defvar eldoc-documentation-functions)
+(defvar eldoc-documentation-function)
+
+(defvar vice--opcode-cache (make-hash-table :test 'equal)
+  "Bounded cache mapping `(COMPILER-ID . MNEMONIC)' to 1-line opcode summary.")
+
+(defvar vice--opcode-cache-keys nil
+  "Insertion-order queue of keys in `vice--opcode-cache' for FIFO eviction.")
+
+(defvar vice--opcode-inflight (make-hash-table :test 'equal)
+  "Set of `(COMPILER-ID . MNEMONIC)' keys with active `eldoc' RPC requests.")
+
+(defvar vice--in-cursor-sync nil
+  "Re-entrancy guard preventing recursive cursor-sync updates.")
+
 (defvar-local vice--sync-overlays nil
   "List of bidirectional sync overlays owned by vice in this buffer.")
+
+(defvar-local vice--cursor-sync-overlays nil
+  "List of active cursor-sync overlays owned by vice in this buffer.")
+
+(defvar-local vice--last-sync-line nil
+  "Last 1-based line number processed by `vice--cursor-sync-post-command'.")
+
+(defvar-local vice--src-to-asm-map nil
+  "Hash table mapping 1-based source lines to lists of 1-based asm lines.")
+
+(defvar-local vice--asm-to-src-map nil
+  "Hash table mapping 1-based asm lines to lists of 1-based source lines.")
+
+(defvar-local vice--mapped-min-line nil
+  "Lowest mapped 1-based source line in the latest compilation result.")
+
+(defvar-local vice--mapped-max-line nil
+  "Highest mapped 1-based source line in the latest compilation result.")
+
+(defvar-local vice--last-result nil
+  "Latest successful `compile' RPC result alist for the current source buffer.")
+
+(defvar-local vice--source-cost-cache nil
+  "Cached `source_cost' tables (`lines' and `elided') for the source buffer.")
+
+(defvar-local vice--has-rendered-output nil
+  "Non-nil once `vice--render-result' has displayed compiled output lines.")
+
+(defvar-local vice--stale-overlay nil
+  "Overlay dimming stale compiler output after a transient compile error.")
+
+(defvar-local vice--is-stale nil
+  "Non-nil when the current `vice-asm-mode' buffer shows stale output.")
+
+(defvar-local vice--stale-error nil
+  "Latest transient compile error string while output is marked stale.")
+
+(defvar-local vice--prev-eldoc-function nil
+  "Previous `eldoc-documentation-function' value saved on Emacs 27.")
 
 (defconst vice--asm-nonlocal-label-re
   (concat
@@ -381,7 +453,9 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
   (setq-local font-lock-defaults '(vice--asm-font-lock-keywords t))
   (setq-local imenu-generic-expression vice--asm-imenu-generic-expression)
   (setq-local outline-regexp vice--asm-outline-regexp)
-  (setq-local outline-level (lambda () 1)))
+  (setq-local outline-level (lambda () 1))
+  (vice--install-eldoc)
+  (add-hook 'post-command-hook #'vice--cursor-sync-post-command nil t))
 
 (defvar vice-command-map
   (let ((map (make-sparse-keymap)))
@@ -407,12 +481,17 @@ Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
   (if vice-mode
       (progn
         (add-hook 'after-change-functions #'vice--schedule-compile nil t)
-        (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t))
+        (add-hook 'post-command-hook #'vice--cursor-sync-post-command nil t)
+        (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t)
+        (vice--install-eldoc))
     (remove-hook 'after-change-functions #'vice--schedule-compile t)
+    (remove-hook 'post-command-hook #'vice--cursor-sync-post-command t)
     (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
+    (vice--remove-eldoc)
     (when (timerp vice--debounce-timer)
       (cancel-timer vice--debounce-timer)
       (setq vice--debounce-timer nil))
+    (vice--clear-cursor-sync-overlays (current-buffer))
     (vice--clear-overlays (current-buffer))
     (when (and (not vice--closing)
                vice--asm-buffer
@@ -436,6 +515,326 @@ Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
     (with-current-buffer buf
       (mapc #'delete-overlay vice--sync-overlays)
       (setq vice--sync-overlays nil))))
+
+(defun vice--clear-cursor-sync-overlays (buf)
+  "Remove active cursor-sync overlays in buffer BUF."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (mapc #'delete-overlay vice--cursor-sync-overlays)
+      (setq vice--cursor-sync-overlays nil))))
+
+(defun vice--make-cursor-sync-overlay (line)
+  "Create a cursor-sync highlight overlay at 1-based LINE."
+  (save-excursion
+    (goto-char (point-min))
+    (when (zerop (forward-line (1- line)))
+      (let* ((beg (line-beginning-position))
+             (end (min (point-max) (1+ (line-end-position))))
+             (ov (make-overlay beg end)))
+        (overlay-put ov 'face 'vice-cursor-sync)
+        (overlay-put ov 'priority 10)
+        (overlay-put ov 'vice-cursor-sync t)
+        (push ov vice--cursor-sync-overlays)
+        ov))))
+
+(defun vice--parse-line-key (raw-key)
+  "Parse JSON alist key RAW-KEY into a positive 1-based line number or 0."
+  (cond
+   ((integerp raw-key) (if (> raw-key 0) raw-key 0))
+   ((symbolp raw-key) (string-to-number (symbol-name raw-key)))
+   ((stringp raw-key) (string-to-number raw-key))
+   (t 0)))
+
+(defun vice--update-line-maps (src-buf asm-buf mappings)
+  "Rebuild O(1) bidirectional line lookup tables from MAPPINGS."
+  (let ((src-map (make-hash-table :test 'eql))
+        (asm-map (make-hash-table :test 'eql))
+        (src-to-asm (alist-get 'source_to_asm mappings))
+        (asm-to-src (alist-get 'asm_to_source mappings))
+        (min-line nil)
+        (max-line nil))
+    (dolist (entry src-to-asm)
+      (let ((sline (vice--parse-line-key (car entry)))
+            (alines (cl-remove-if-not #'integerp (cdr entry))))
+        (when (and (> sline 0) alines)
+          (puthash sline alines src-map)
+          (setq min-line (if min-line (min min-line sline) sline))
+          (setq max-line (if max-line (max max-line sline) sline))
+          (dolist (aline alines)
+            (when (> aline 0)
+              (let ((existing (gethash aline asm-map)))
+                (unless (memq sline existing)
+                  (puthash aline (append existing (list sline)) asm-map))))))))
+    (dolist (entry asm-to-src)
+      (let* ((aline (vice--parse-line-key (car entry)))
+             (val (cdr entry))
+             (sline (cond
+                     ((integerp val) val)
+                     ((and (listp val) (consp (car-safe val)))
+                      (let ((fid (alist-get 'file_id val)))
+                        (if (or (null fid) (= fid 0))
+                            (or (alist-get 'line val) 0)
+                          0)))
+                     (t 0))))
+        (when (and (> aline 0) (> sline 0))
+          (let ((existing (gethash aline asm-map)))
+            (unless (memq sline existing)
+              (puthash aline (append existing (list sline)) asm-map))))))
+    (when (buffer-live-p src-buf)
+      (with-current-buffer src-buf
+        (setq vice--src-to-asm-map src-map
+              vice--mapped-min-line min-line
+              vice--mapped-max-line max-line
+              vice--last-sync-line nil)))
+    (when (buffer-live-p asm-buf)
+      (with-current-buffer asm-buf
+        (setq vice--asm-to-src-map asm-map
+              vice--last-sync-line nil)))))
+
+(defun vice--cursor-sync-update (&optional force)
+  "Update cursor-sync overlays for the current buffer and its linked peer.
+When FORCE is non-nil, ignore `vice--last-sync-line'."
+  (unless vice--in-cursor-sync
+    (let* ((cur-buf (current-buffer))
+           (in-asm (derived-mode-p 'vice-asm-mode))
+           (peer-buf (if in-asm vice--source-buffer vice--asm-buffer))
+           (line-map (if in-asm vice--asm-to-src-map vice--src-to-asm-map))
+           (cur-line (line-number-at-pos)))
+      (when (and (buffer-live-p peer-buf)
+                 (hash-table-p line-map)
+                 (or force (not (eql cur-line vice--last-sync-line))))
+        (let ((vice--in-cursor-sync t))
+          (setq vice--last-sync-line cur-line)
+          (vice--clear-cursor-sync-overlays cur-buf)
+          (vice--clear-cursor-sync-overlays peer-buf)
+          (let ((mapped (gethash cur-line line-map)))
+            (when mapped
+              (with-current-buffer cur-buf
+                (vice--make-cursor-sync-overlay cur-line))
+              (with-current-buffer peer-buf
+                (dolist (mline mapped)
+                  (when (and (integerp mline) (> mline 0))
+                    (vice--make-cursor-sync-overlay mline)))))))))))
+
+(defun vice--cursor-sync-post-command ()
+  "Post-command hook keeping active cursor-sync overlays in lockstep."
+  (vice--cursor-sync-update))
+
+(defun vice--set-stale (asm-buf stale-p &optional reason)
+  "Toggle stale-output dimming overlay and status in ASM-BUF.
+When STALE-P is non-nil, dim existing output and note optional REASON."
+  (when (buffer-live-p asm-buf)
+    (with-current-buffer asm-buf
+      (if stale-p
+          (progn
+            (setq vice--is-stale t
+                  vice--stale-error reason
+                  mode-name "Vice-Asm (stale)"
+                  header-line-format
+                  (format "vice: stale output — %s" (or reason "compile error")))
+            (when (> (buffer-size) 0)
+              (if (overlayp vice--stale-overlay)
+                  (move-overlay vice--stale-overlay (point-min) (point-max) asm-buf)
+                (setq vice--stale-overlay (make-overlay (point-min) (point-max) asm-buf))
+                (overlay-put vice--stale-overlay 'face 'vice-stale-face)
+                (overlay-put vice--stale-overlay 'priority 20)
+                (overlay-put vice--stale-overlay 'vice-stale t))))
+        (when (overlayp vice--stale-overlay)
+          (delete-overlay vice--stale-overlay)
+          (setq vice--stale-overlay nil))
+        (setq vice--is-stale nil
+              vice--stale-error nil
+              mode-name "Vice-Asm"
+              header-line-format nil))
+      (force-mode-line-update))))
+
+(defun vice--cache-opcode-summary (key summary)
+  "Store SUMMARY (or `:not-found') under KEY with FIFO eviction."
+  (unless (gethash key vice--opcode-cache)
+    (while (>= (length vice--opcode-cache-keys) vice--opcode-cache-max)
+      (let ((oldest (pop vice--opcode-cache-keys)))
+        (remhash oldest vice--opcode-cache)))
+    (setq vice--opcode-cache-keys (nconc vice--opcode-cache-keys (list key))))
+  (puthash key summary vice--opcode-cache))
+
+(defun vice--format-opcode-summary (mnemonic result)
+  "Format a concise 1-line `eldoc' summary for MNEMONIC from RESULT."
+  (when (eq (alist-get 'found result) t)
+    (let* ((arch (alist-get 'arch result))
+           (summary (or (alist-get 'summary result)
+                        (cadr (alist-get 'lines result))
+                        (car (alist-get 'lines result))
+                        ""))
+           (clean (replace-regexp-in-string "[\r\n]+" " " (string-trim summary))))
+      (when (not (string-empty-p clean))
+        (if (and (stringp arch) (not (string-empty-p arch)))
+            (format "%s [%s]: %s" mnemonic arch clean)
+          (format "%s: %s" mnemonic clean))))))
+
+(defun vice--asm-mnemonic-at-point ()
+  "Return candidate instruction mnemonic at point in `vice-asm-mode', or nil."
+  (let ((sym (thing-at-point 'symbol t)))
+    (when (and sym
+               (string-match-p "\\`[A-Za-z][A-Za-z0-9_.]*\\'" sym)
+               (not (looking-at-p "[A-Za-z0-9_.]*:")))
+      sym)))
+
+(defun vice--boilerplate-line-p (line-text)
+  "Return non-nil when LINE-TEXT is blank, comment-only, or punctuation."
+  (let ((trimmed (string-trim (or line-text ""))))
+    (or (string-empty-p trimmed)
+        (string-match-p "\\`\\(//\\|/\\*\\|\\*/\\|\\*\\|#\\|;\\|--\\)" trimmed)
+        (string-match-p "\\`[{}();, \t]+\\'" trimmed))))
+
+(defun vice--format-source-cost-entry (entry)
+  "Format a `source_cost' line ENTRY alist into a 1-line `eldoc' string."
+  (let ((insns (or (alist-get 'instruction_count entry) 0))
+        (bytes (or (alist-get 'byte_count entry) 0))
+        (cycles (or (alist-get 'mca_latency entry) 0))
+        (inlined (or (alist-get 'inlined_instruction_count entry) 0)))
+    (when (> insns 0)
+      (let ((unit (if (= insns 1) "insn" "insns"))
+            (parts nil))
+        (when (> bytes 0) (push (format "%dB" bytes) parts))
+        (when (> cycles 0) (push (format "%dc" cycles) parts))
+        (when (> inlined 0) (push (format "+%d inl" inlined) parts))
+        (if parts
+            (format "vice: %d %s [%s]" insns unit (mapconcat #'identity (nreverse parts) " · "))
+          (format "vice: %d %s" insns unit))))))
+
+(defun vice--eldoc-source-summary (line)
+  "Return a 1-line `vice' cost summary for 1-based source LINE, or nil."
+  (let* ((cost-lines (and vice--source-cost-cache (alist-get 'lines vice--source-cost-cache)))
+         (cost-elided (and vice--source-cost-cache (alist-get 'elided vice--source-cost-cache)))
+         (entry (and (hash-table-p cost-lines) (gethash line cost-lines)))
+         (line-text (buffer-substring-no-properties
+                     (line-beginning-position) (line-end-position))))
+    (cond
+     (entry
+      (vice--format-source-cost-entry entry))
+     ((and (hash-table-p cost-elided) (gethash line cost-elided))
+      "vice: no directly attributed code (possibly folded or elided)")
+     ((and vice--last-result (hash-table-p vice--src-to-asm-map))
+      (let ((mapped (gethash line vice--src-to-asm-map)))
+        (if mapped
+            (let* ((asm-lines (alist-get 'lines vice--last-result))
+                   (count 0))
+              (if (and asm-lines (cl-some (lambda (ln) (alist-get 'kind ln)) asm-lines))
+                  (let ((by-num (make-hash-table :test 'eql)))
+                    (dolist (ln asm-lines)
+                      (let ((num (alist-get 'asm_line ln)))
+                        (when (integerp num) (puthash num ln by-num))))
+                    (dolist (al mapped)
+                      (let ((rec (gethash al by-num)))
+                        (when (or (null rec) (equal (alist-get 'kind rec) "instruction"))
+                          (setq count (1+ count))))))
+                (setq count (length mapped)))
+              (when (> count 0)
+                (format "vice: %d %s" count (if (= count 1) "insn" "insns"))))
+          (when (and vice--mapped-min-line vice--mapped-max-line
+                     (> line vice--mapped-min-line)
+                     (< line vice--mapped-max-line)
+                     (not (vice--boilerplate-line-p line-text)))
+            "vice: no directly attributed code (possibly folded or elided)"))))
+     (t nil))))
+
+(defun vice--eldoc-function (callback &rest _ignored)
+  "Provide non-blocking 1-line `eldoc' docs for `vice' buffers.
+In `vice-asm-mode', returns cached opcode summaries and optionally triggers
+one async `explain_opcode' RPC when CALLBACK is non-nil.  In source buffers,
+returns cached instruction/cost or elided-line summaries synchronously."
+  (if (derived-mode-p 'vice-asm-mode)
+      (let ((mnem (vice--asm-mnemonic-at-point)))
+        (when mnem
+          (let* ((src-buf vice--source-buffer)
+                 (cid (or (and (buffer-live-p src-buf)
+                               (buffer-local-value 'vice--compiler-id src-buf))
+                          "auto"))
+                 (key (cons cid (downcase mnem)))
+                 (cached (gethash key vice--opcode-cache :miss)))
+            (cond
+             ((eq cached :not-found) nil)
+             ((stringp cached) cached)
+             ((and vice--process
+                   (process-live-p vice--process)
+                   (not (gethash key vice--opcode-inflight)))
+              (puthash key t vice--opcode-inflight)
+              (let ((params `((mnemonic . ,mnem)
+                              (arch . "auto")
+                              (compiler_id . ,cid))))
+                (vice--rpc-request
+                 "explain_opcode"
+                 params
+                 (lambda (result err)
+                   (remhash key vice--opcode-inflight)
+                   (unless err
+                     (let ((summary (vice--format-opcode-summary mnem result)))
+                       (vice--cache-opcode-summary key (or summary :not-found))
+                       (when (and callback summary)
+                         (funcall callback summary)))))))
+              (and callback t))
+             (t nil)))))
+    (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+      (vice--eldoc-source-summary (line-number-at-pos)))))
+
+(defun vice--eldoc-function-legacy ()
+  "Emacs 27.1 `eldoc-documentation-function' adapter."
+  (let ((res (vice--eldoc-function nil)))
+    (and (stringp res) res)))
+
+(defun vice--install-eldoc ()
+  "Register `vice' documentation hook compatibly on Emacs 27.1+."
+  (if (boundp 'eldoc-documentation-functions)
+      (add-hook 'eldoc-documentation-functions #'vice--eldoc-function nil t)
+    (setq vice--prev-eldoc-function
+          (and (boundp 'eldoc-documentation-function) eldoc-documentation-function))
+    (setq-local eldoc-documentation-function #'vice--eldoc-function-legacy)))
+
+(defun vice--remove-eldoc ()
+  "Unregister `vice' documentation hook compatibly on Emacs 27.1+."
+  (if (boundp 'eldoc-documentation-functions)
+      (remove-hook 'eldoc-documentation-functions #'vice--eldoc-function t)
+    (when (and (boundp 'eldoc-documentation-function)
+               (eq eldoc-documentation-function #'vice--eldoc-function-legacy))
+      (setq-local eldoc-documentation-function vice--prev-eldoc-function))))
+
+(defun vice--store-source-cost (src-buf report)
+  "Index `source_cost' RPC REPORT into SRC-BUF's local cache."
+  (when (and (buffer-live-p src-buf) (eq (alist-get 'ok report) t))
+    (let ((lines-tbl (make-hash-table :test 'eql))
+          (elided-tbl (make-hash-table :test 'eql)))
+      (dolist (entry (alist-get 'lines report))
+        (let ((ln (alist-get 'line entry))
+              (fid (or (alist-get 'file_id entry) 0)))
+          (when (and (integerp ln) (> ln 0) (= fid 0))
+            (puthash ln entry lines-tbl))))
+      (dolist (ln (alist-get 'elided_lines report))
+        (when (and (integerp ln) (> ln 0))
+          (puthash ln t elided-tbl)))
+      (with-current-buffer src-buf
+        (setq vice--source-cost-cache
+              `((lines . ,lines-tbl) (elided . ,elided-tbl)))))))
+
+(defun vice--fetch-source-cost (src-buf asm-buf seq)
+  "Asynchronously request `source_cost' for SRC-BUF guarded by SEQ."
+  (when (and (buffer-live-p src-buf) vice--process (process-live-p vice--process))
+    (let* ((pane-id (format "emacs-%s" (buffer-name src-buf)))
+           (text (with-current-buffer src-buf
+                   (buffer-substring-no-properties (point-min) (point-max))))
+           (params `((pane_id . ,pane-id)
+                     (file_id . 0)
+                     ,@(when (<= (string-bytes text) vice--max-elided-source-bytes)
+                         `((source_text . ,text))))))
+      (vice--rpc-request
+       "source_cost"
+       params
+       (lambda (report err)
+         (when (and (not err)
+                    (buffer-live-p src-buf)
+                    (buffer-live-p asm-buf)
+                    (= seq (buffer-local-value 'vice--compile-seq src-buf))
+                    (eq asm-buf (buffer-local-value 'vice--asm-buffer src-buf)))
+           (vice--store-source-cost src-buf report)))))))
 
 (defun vice--make-line-overlay (line face-or-color)
   "Create a full-line background overlay at 1-based LINE with FACE-OR-COLOR.
@@ -665,26 +1064,44 @@ When CALLBACK is non-nil, call it with the updated choice list."
         (demangle . ,(if vice-demangle t :false))))))
 
 (defun vice--render-result (src-buf asm-buf result)
-  "Render `compile' RPC RESULT into read-only ASM-BUF and paint sync overlays."
+  "Render `compile' RPC RESULT into read-only ASM-BUF and paint sync overlays.
+When RESULT reports failure (`ok' is `:false') with no lines after prior
+output was rendered, retain previous output and dim it as stale."
   (when (buffer-live-p asm-buf)
     (let* ((lines (alist-get 'lines result))
            (mappings (alist-get 'mappings result))
            (src-to-asm (alist-get 'source_to_asm mappings))
            (diags (alist-get 'diagnostics result))
-           (text (if lines
-                     (mapconcat (lambda (ln) (or (alist-get 'text ln) "")) lines "\n")
-                   (if diags
-                       (mapconcat (lambda (d)
-                                    (format "; %s" (or (alist-get 'message d) "error")))
-                                  diags "\n")
-                     "; (no output)"))))
-      (with-current-buffer asm-buf
-        (let ((inhibit-read-only t)
-              (pos (point)))
-          (erase-buffer)
-          (insert text "\n")
-          (goto-char (min pos (point-max)))))
-      (vice--apply-sync-overlays src-buf asm-buf src-to-asm))))
+           (has-prev (buffer-local-value 'vice--has-rendered-output asm-buf))
+           (explicit-fail (eq (alist-get 'ok result) :false)))
+      (if (and explicit-fail (null lines) has-prev)
+          (let ((reason (or (and diags (alist-get 'message (car diags)))
+                            "compile error")))
+            (vice--set-stale asm-buf t reason))
+        (let ((text (if lines
+                        (mapconcat (lambda (ln) (or (alist-get 'text ln) "")) lines "\n")
+                      (if diags
+                          (mapconcat (lambda (d)
+                                       (format "; %s" (or (alist-get 'message d) "error")))
+                                     diags "\n")
+                        "; (no output)"))))
+          (with-current-buffer asm-buf
+            (let ((inhibit-read-only t)
+                  (pos (point)))
+              (erase-buffer)
+              (insert text "\n")
+              (goto-char (min pos (point-max))))
+            (setq vice--has-rendered-output (not (null lines))))
+          (vice--set-stale asm-buf nil)
+          (when (buffer-live-p src-buf)
+            (with-current-buffer src-buf
+              (setq vice--last-result (if lines result nil)
+                    vice--source-cost-cache nil)))
+          (vice--update-line-maps src-buf asm-buf mappings)
+          (vice--apply-sync-overlays src-buf asm-buf src-to-asm)
+          (when (buffer-live-p src-buf)
+            (with-current-buffer src-buf
+              (vice--cursor-sync-update t))))))))
 
 (defun vice--format-explain-result (mnemonic result)
   "Format `explain_opcode' RPC RESULT for MNEMONIC, handling JSON `:false'."
@@ -734,8 +1151,14 @@ When CALLBACK is non-nil, call it with the updated choice list."
                     (= seq (buffer-local-value 'vice--compile-seq src-buf))
                     (eq asm-buf (buffer-local-value 'vice--asm-buffer src-buf)))
            (if err
-               (message "vice error: %s" (or (alist-get 'message err) err))
-             (vice--render-result src-buf asm-buf result))))))))
+               (let ((msg (or (alist-get 'message err) (format "%s" err))))
+                 (when (buffer-local-value 'vice--has-rendered-output asm-buf)
+                   (vice--set-stale asm-buf t msg))
+                 (message "vice error: %s" msg))
+             (vice--render-result src-buf asm-buf result)
+             (when (and (alist-get 'lines result)
+                        (not (eq (alist-get 'ok result) :false)))
+               (vice--fetch-source-cost src-buf asm-buf seq)))))))))
 
 ;;;###autoload
 (defun vice-open (&optional compiler-id)
@@ -815,9 +1238,18 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
                   (cancel-timer vice--debounce-timer)
                   (setq vice--debounce-timer nil))
                 (remove-hook 'after-change-functions #'vice--schedule-compile t)
+                (remove-hook 'post-command-hook #'vice--cursor-sync-post-command t)
                 (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
+                (vice--remove-eldoc)
+                (vice--clear-cursor-sync-overlays src-buf)
                 (vice--clear-overlays src-buf)
-                (setq vice--asm-buffer nil)
+                (setq vice--asm-buffer nil
+                      vice--last-result nil
+                      vice--source-cost-cache nil
+                      vice--src-to-asm-map nil
+                      vice--mapped-min-line nil
+                      vice--mapped-max-line nil
+                      vice--last-sync-line nil)
                 (when (bound-and-true-p vice-mode)
                   (vice-mode -1)))
             (setq vice--closing nil)))))
@@ -827,9 +1259,16 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
           (setq vice--closing t)
           (unwind-protect
               (progn
+                (remove-hook 'post-command-hook #'vice--cursor-sync-post-command t)
                 (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
+                (vice--remove-eldoc)
+                (vice--set-stale asm-buf nil)
+                (vice--clear-cursor-sync-overlays asm-buf)
                 (vice--clear-overlays asm-buf)
-                (setq vice--source-buffer nil)
+                (setq vice--source-buffer nil
+                      vice--asm-to-src-map nil
+                      vice--has-rendered-output nil
+                      vice--last-sync-line nil)
                 (unless (and from-kill-hook (eq asm-buf trigger-buf))
                   (kill-buffer asm-buf)))
             (setq vice--closing nil)))))))
