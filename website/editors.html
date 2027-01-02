@@ -588,7 +588,7 @@
               <tr>
                 <td>Register family &amp; LLVM SSA highlighting</td>
                 <td class="yes">Yes</td>
-                <td class="yes">Yes</td>
+                <td class="yes">Yes (function-scoped, RISC-V/AMDGPU)</td>
                 <td class="no">—</td>
               </tr>
               <tr>
@@ -600,7 +600,7 @@
               <tr>
                 <td>Source cost heatmap</td>
                 <td class="yes">Yes (<code>:ViceSourceHeat</code>)</td>
-                <td class="yes">Yes</td>
+                <td class="yes">Yes (yields sync tint)</td>
                 <td class="no">—</td>
               </tr>
               <tr>
@@ -671,7 +671,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <ul class="vimdoc-list">
                 <li>Move the cursor in either pane to highlight matching source and assembly lines.</li>
                 <li>Hover any opcode (e.g. <code>imul</code>, <code>lea</code>, <code>vaddps</code>) for offline ISA docs (326 opcodes across 9 ISAs).</li>
-                <li>Click any register or SSA value (e.g. <code>eax</code>, <code>r8d</code>, <code>%0</code>) to highlight all occurrences.</li>
+                <li>Click any register or SSA value (e.g. <code>eax</code>, <code>r8d</code>, <code>a0</code>, <code>v[0:3]</code>, <code>%0</code>) to highlight occurrences inside the enclosing function (x86-64, ARM64, RISC-V, AMDGPU).</li>
                 <li>Press <code>Ctrl+K Alt+F</code> (<code>Cmd+K Alt+F</code>) for <strong><code>Vice: Set Compiler Flags</code></strong> or <code>Ctrl+K Shift+V</code> (<code>Cmd+K Shift+V</code>) for <strong><code>Vice: Compare Two Compilers / Flags</code></strong> (e.g. <code>-O0 vs -O3</code> or <code>clang -O2 vs gcc -O2</code>).</li>
                 <li>Hover any source line with an open <code>vice</code> pane for an instant 0 ms preview of emitted instructions (counts, optional cached cost, <strong>Reveal in Assembly</strong>, and <strong>Compare vs -O0</strong>).</li>
                 <li>Toggle inline overlays with <strong><code>Vice: Toggle Function CodeLens</code></strong>, <strong><code>Vice: Toggle Source Cost Heatmap</code></strong>, and <strong><code>Vice: Toggle Remarks</code></strong>.</li>
@@ -795,7 +795,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-vice-open">vice.open</a>
             </div>
             <div class="entry-body">
-              <p>Opens a read-only <code>vice://</code> side pane for the active editor using <code>vice.defaultCompiler</code>, recompiling asynchronously on edits with debounce, 16-color sync highlights, diagnostics, and opcode hover.</p>
+              <p>Opens a read-only <code>vice://</code> side pane in a deterministic adjacent column using <code>vice.defaultCompiler</code>, recompiling asynchronously on edits with debounce, 16-color sync highlights, diagnostics, and opcode hover. Active panes carry across file/directory renames, untitled-to-saved transitions, and window reloads without stealing focus.</p>
             </div>
           </article>
 
@@ -839,23 +839,23 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-source-heat" data-search="vice.togglesourceheat vice: toggle source cost heatmap source_cost">
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-source-heat" data-search="vice.togglesourceheat vice: toggle source cost heatmap source_cost mutual exclusion">
             <div class="entry-head">
               <code class="entry-sig">Vice: Toggle Source Cost Heatmap</code>
               <a class="vimdoc-tag" href="#cmd-vice-toggle-source-heat">vice.toggleSourceHeat</a>
             </div>
             <div class="entry-body">
-              <p>Fetches per-source-line cost data via the <code>source_cost</code> RPC and toggles gutter/overview-ruler heat plus <code>[N insns &middot; Bc &middot; Kc]</code> after-line badges on the source buffer.</p>
+              <p>Fetches per-source-line cost data via the <code>source_cost</code> RPC and toggles gutter/overview-ruler heat with a unified EOL badge. Automatically yields full-line 16-color sync fill on the source editor (demoting unheated mapped lines to subtle left borders while keeping the assembly pane synced) and shows a <code>heat</code> indicator in the status bar pill.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-remarks" data-search="vice.toggleremarks vice: toggle remarks optimization missed passed analysis all off">
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-remarks" data-search="vice.toggleremarks vice: toggle remarks optimization missed passed analysis all off unified eol">
             <div class="entry-head">
               <code class="entry-sig">Vice: Toggle Remarks</code>
               <a class="vimdoc-tag" href="#cmd-vice-toggle-remarks">vice.toggleRemarks</a>
             </div>
             <div class="entry-body">
-              <p>Toggles structured compiler optimization remarks (Clang optimization records, GCC <code>-fopt-info</code>, rustc <code>-C remark</code>) between <code>off</code> and <code>vice.remarksDefault</code>, rendering italic after-line annotations (missed &gt; passed &gt; analysis, <code>(+N)</code> for extras) with the full list on hover.</p>
+              <p>Toggles structured compiler optimization remarks (Clang optimization records, GCC <code>-fopt-info</code>, rustc <code>-C remark</code>) between <code>off</code> and <code>vice.remarksDefault</code>. Active remark and Source Cost Heatmap badges merge into a single coordinated end-of-line annotation joined with <code> &middot; </code> (missed &gt; passed &gt; analysis &gt; neutral, <code>(+N)</code> for extras) with combined hover details.</p>
             </div>
           </article>
 
