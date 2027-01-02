@@ -44,6 +44,7 @@
     "onCommand:vice.toggleMetrics",
     "onCommand:vice.toggleRemarks",
     "onCommand:vice.toggleSourceHeat",
+    "onCommand:vice.healthCheck",
     "onCommand:vice.close"
   ],
   "main": "./dist/extension.js",
@@ -86,6 +87,10 @@
         "title": "Vice: Toggle Source Cost Heatmap"
       },
       {
+        "command": "vice.healthCheck",
+        "title": "Vice: Check Health"
+      },
+      {
         "command": "vice.close",
         "title": "Vice: Close Compiler Output"
       }
@@ -97,7 +102,7 @@
           "type": "string",
           "scope": "application",
           "default": "",
-          "description": "Path to Python 3.11+ interpreter with vice-core installed (leave empty to auto-detect `vice`, or `python` on Windows / `python3` on POSIX)."
+          "description": "Path to Python 3.11+ interpreter (leave empty to auto-detect `vice` on PATH, then system Python 3.11+ using the bundled vice-core engine)."
         },
         "vice.defaultCompiler": {
           "type": "string",
@@ -153,6 +158,7 @@
     "compile": "tsc -p ./",
     "typecheck": "tsc --noEmit -p ./",
     "watch": "tsc -watch -p ./",
+    "package:stage": "node scripts/stage-core.js",
     "test": "npm run compile && node --test test/*.test.js"
   },
   "devDependencies": {

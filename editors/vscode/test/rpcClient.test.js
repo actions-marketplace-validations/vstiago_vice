@@ -166,6 +166,7 @@ test("vice.pythonPath is restricted to application scope and untrustedWorkspaces
   const { resolveGlobalPythonPath } = require("../dist/protocol");
   const pkg = require("../package.json");
 
+  assert.equal(pkg.dependencies, undefined, "VS Code extension must have zero runtime dependencies");
   assert.equal(
     pkg.contributes.configuration.properties["vice.pythonPath"].scope,
     "application",
@@ -181,6 +182,16 @@ test("vice.pythonPath is restricted to application scope and untrustedWorkspaces
       workspaceValue: "/workspace/bin/python",
     }),
     "/usr/bin/python3",
+  );
+  assert.equal(
+    resolveGlobalPythonPath(
+      {
+        globalValue: "/usr/bin/python3",
+        workspaceValue: "/workspace/bin/python",
+      },
+      false,
+    ),
+    "",
   );
   assert.equal(
     resolveGlobalPythonPath({
@@ -384,8 +395,9 @@ test("buildRpcCommandCandidates and selectRpcCommandCandidate handle platform fa
   const win = buildRpcCommandCandidates("", "win32");
   assert.deepEqual(
     win.map((c) => c.command),
-    ["vice", "python", "python3"],
+    ["vice", "py", "python", "python3"],
   );
+  assert.deepEqual(win[1].args, ["-3", "-m", "vice_core", "serve"]);
 
   const picked = selectRpcCommandCandidate(posix, (c) => c.command === "python3");
   assert.equal(picked.command, "python3");

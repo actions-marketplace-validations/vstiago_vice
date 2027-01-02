@@ -461,10 +461,14 @@ export interface ScopedSettingInspection<T> {
   defaultValue?: T;
 }
 
-/** Return only the user/application-scoped pythonPath, ignoring workspace overrides. */
+/** Return only the user/application-scoped pythonPath, ignoring workspace overrides and untrusted workspaces. */
 export function resolveGlobalPythonPath(
   inspected: ScopedSettingInspection<string> | null | undefined,
+  workspaceTrusted: boolean = true,
 ): string {
+  if (!workspaceTrusted) {
+    return "";
+  }
   const value = inspected?.globalValue;
   return typeof value === "string" ? value.trim() : "";
 }
@@ -480,10 +484,589 @@ export const PYTHON_PROBE_ARGS: readonly string[] = [
   "import sys, vice_core; sys.exit(0 if sys.version_info >= (3, 11) else 1)",
 ];
 
+/** Probe Python version, vice_core availability, and resolved sys.executable with no interpolated paths. */
+export const PYTHON_INFO_PROBE_ARGS: readonly string[] = [
+  "-c",
+  "import importlib.util, sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}|{int(importlib.util.find_spec(\"vice_core\") is not None)}|{sys.executable}')",
+];
+
+export type EngineSource =
+  | "pythonPath"
+  | "pythonPath+bundled"
+  | "vice-cli"
+  | "system-python"
+  | "system-python+bundled";
+
+export type EngineFailureReason =
+  | "configured_python_invalid"
+  | "python_missing"
+  | "python_too_old"
+  | "vice_core_missing";
+
+export interface ResolvedRpcCommand {
+  command: string;
+  args: string[];
+  env?: Record<string, string | undefined>;
+  source: EngineSource;
+  pythonVersion?: string;
+}
+
+export interface EngineProbeResult {
+  status: number | null;
+  stdout?: string;
+  error?: string;
+}
+
+export interface EngineDiscoveryResult {
+  candidate: ResolvedRpcCommand | null;
+  reason: EngineFailureReason | null;
+  notes: string[];
+}
+
+export interface ParsedPythonProbe {
+  major: number;
+  minor: number;
+  hasViceCore: boolean;
+  executable: string;
+}
+
+export interface EngineDiscoveryOptions {
+  globalPythonPath: string;
+  workspaceTrusted?: boolean;
+  platform?: string;
+  baseEnv?: Readonly<Record<string, string | undefined>>;
+  bundledDir?: string | null;
+  probe: (command: string, args: string[]) => EngineProbeResult;
+  resolveOnPath?: (command: string) => string | null;
+}
+
+export interface HealthResult {
+  version: string;
+  schema_version: number;
+  python: string;
+  platform: string;
+  compilers: CompilerDescriptor[];
+  demanglers?: Record<string, string | null>;
+  plugin_errors?: Array<{ plugin?: string; error?: string }>;
+  config_errors?: string[];
+}
+
+const WINDOWS_APPS_STUB_RE = /[\\/]Microsoft[\\/]WindowsApps[\\/]/i;
+
+/** Return true if a path points inside Microsoft\WindowsApps (Windows Store Python alias stubs). */
+export function isWindowsStorePythonStub(exePath: string): boolean {
+  return exePath.length > 0 && WINDOWS_APPS_STUB_RE.test(exePath);
+}
+
+/** Return true if Python version is 3.11 or newer. */
+export function isSupportedPythonVersion(major: number, minor: number): boolean {
+  return major > 3 || (major === 3 && minor >= 11);
+}
+
+/** Parse stdout from `PYTHON_INFO_PROBE_ARGS` (`major.minor|0/1|executable`). */
+export function parsePythonProbeOutput(stdout: string | undefined): ParsedPythonProbe | null {
+  if (!stdout) {
+    return null;
+  }
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((ln) => ln.trim())
+    .filter((ln) => ln.length > 0);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const match = /^(\d+)\.(\d+)\|([01])\|(.+)$/.exec(lines[i]);
+    if (match) {
+      return {
+        major: Number(match[1]),
+        minor: Number(match[2]),
+        hasViceCore: match[3] === "1",
+        executable: match[4].trim(),
+      };
+    }
+  }
+  return null;
+}
+
+function getEnvCaseInsensitive(
+  env: Readonly<Record<string, string | undefined>>,
+  target: string,
+  platform: string,
+): string | undefined {
+  if (platform !== "win32") {
+    return env[target];
+  }
+  const upper = target.toUpperCase();
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === upper) {
+      return env[key];
+    }
+  }
+  return undefined;
+}
+
+function isAbsolutePathEntry(dir: string, isWin: boolean): boolean {
+  if (isWin) {
+    return /^[A-Za-z]:[\\/]/.test(dir) || dir.startsWith("\\\\");
+  }
+  return dir.startsWith("/");
+}
+
+/**
+ * Resolve a bare command name on PATH while skipping non-absolute entries, Windows Store
+ * `WindowsApps` stubs, and shell-only `.cmd`/`.bat` scripts on Windows (`shell: false`).
+ * Returns the first matching non-stub regular file, or null if not found.
+ */
+export function resolveExecutableOnPath(
+  command: string,
+  env: Readonly<Record<string, string | undefined>>,
+  platform: string,
+  isRegularFile: (filePath: string) => boolean,
+): string | null {
+  if (!command) {
+    return null;
+  }
+  if (command.includes("/") || command.includes("\\")) {
+    return isWindowsStorePythonStub(command) ? null : command;
+  }
+  const pathVal = getEnvCaseInsensitive(env, "PATH", platform);
+  if (!pathVal) {
+    return null;
+  }
+  const isWin = platform === "win32";
+  const sep = isWin ? "\\" : "/";
+  const delimiter = isWin ? ";" : ":";
+  const rawExts = isWin
+    ? (getEnvCaseInsensitive(env, "PATHEXT", platform) || ".EXE;.COM")
+        .split(";")
+        .map((ext) => ext.trim())
+        .filter((ext) => {
+          const lower = ext.toLowerCase();
+          return lower.length > 0 && lower !== ".cmd" && lower !== ".bat";
+        })
+    : [""];
+  const lowerCmd = command.toLowerCase();
+  if (isWin && (lowerCmd.endsWith(".cmd") || lowerCmd.endsWith(".bat"))) {
+    return null;
+  }
+  const hasKnownExt = isWin && rawExts.some((ext) => lowerCmd.endsWith(ext.toLowerCase()));
+  const candidatesForDir = hasKnownExt ? [""] : rawExts;
+
+  for (const rawDir of pathVal.split(delimiter)) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir || !isAbsolutePathEntry(dir, isWin)) {
+      continue;
+    }
+    const baseDir = dir.endsWith("/") || dir.endsWith("\\") ? dir.slice(0, -1) : dir;
+    for (const ext of candidatesForDir) {
+      const fullPath = `${baseDir}${sep}${command}${ext}`;
+      if (isWindowsStorePythonStub(fullPath)) {
+        continue;
+      }
+      if (isRegularFile(fullPath)) {
+        return fullPath;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Return a shallow-cloned env map with `PYTHONSAFEPATH=1` set to avoid CWD `sys.path[0]` hijacking.
+ * Never mutates `baseEnv` and folds case-insensitive `PYTHONSAFEPATH` keys on Windows.
+ */
+export function buildSafePythonEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  platform: string = "linux",
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...baseEnv };
+  if (platform === "win32") {
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === "PYTHONSAFEPATH" && key !== "PYTHONSAFEPATH") {
+        delete env[key];
+      }
+    }
+  }
+  env.PYTHONSAFEPATH = "1";
+  return env;
+}
+
+/**
+ * Return a shallow-cloned env map with `PYTHONSAFEPATH=1` and `bundledDir` prepended to `PYTHONPATH`.
+ * Never mutates `baseEnv`, folds case-insensitive keys on Windows, and deduplicates entries
+ * (case-insensitively on Windows).
+ */
+export function buildEnvWithPythonPath(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  bundledDir: string,
+  platform: string = "linux",
+): Record<string, string | undefined> {
+  const env = buildSafePythonEnv(baseEnv, platform);
+  const isWin = platform === "win32";
+  const delimiter = isWin ? ";" : ":";
+  const existingVal = getEnvCaseInsensitive(env, "PYTHONPATH", platform) ?? "";
+  if (isWin) {
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === "PYTHONPATH" && key !== "PYTHONPATH") {
+        delete env[key];
+      }
+    }
+  }
+  const seen = new Set<string>([isWin ? bundledDir.toLowerCase() : bundledDir]);
+  const deduped: string[] = [bundledDir];
+  for (const rawPart of existingVal.split(delimiter)) {
+    const part = rawPart.trim();
+    if (!part) {
+      continue;
+    }
+    const key = isWin ? part.toLowerCase() : part;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    deduped.push(part);
+  }
+  env.PYTHONPATH = deduped.join(delimiter);
+  return env;
+}
+
+/** Return `<extensionPath>/bundled` iff `bundled/vice_core/__main__.py` is a regular file. */
+export function findBundledCoreDir(
+  extensionPath: string,
+  isRegularFile: (filePath: string) => boolean,
+  platform: string = "linux",
+): string | null {
+  if (!extensionPath) {
+    return null;
+  }
+  const sep = platform === "win32" ? "\\" : "/";
+  let end = extensionPath.length;
+  while (end > 0 && (extensionPath[end - 1] === "/" || extensionPath[end - 1] === "\\")) {
+    end -= 1;
+  }
+  const trimmed = extensionPath.slice(0, end);
+  const bundledDir = `${trimmed}${sep}bundled`;
+  const entry = `${bundledDir}${sep}vice_core${sep}__main__.py`;
+  return isRegularFile(entry) ? bundledDir : null;
+}
+
+/**
+ * Discover the `vice serve` command using strict priority:
+ * 1. Application-scoped `vice.pythonPath` (ignored in untrusted workspaces; authoritative if set).
+ * 2. `vice` CLI on `PATH`.
+ * 3. System Python 3.11+ (skipping Windows Store `WindowsApps` stubs) running bundled `vice_core`
+ *    via `PYTHONPATH` (or directly if `vice_core` is already importable).
+ */
+export function discoverRpcEngine(options: EngineDiscoveryOptions): EngineDiscoveryResult {
+  const platform = options.platform ?? "linux";
+  const workspaceTrusted = options.workspaceTrusted ?? true;
+  const baseEnv = options.baseEnv ?? {};
+  const bundledDir = options.bundledDir ?? null;
+  const notes: string[] = [];
+
+  const configured = workspaceTrusted ? options.globalPythonPath.trim() : "";
+  if (!workspaceTrusted && options.globalPythonPath.trim()) {
+    notes.push("ignored vice.pythonPath in untrusted workspace");
+  }
+
+  // 1. User/application-scoped vice.pythonPath (never falls through to other engines if set).
+  if (configured) {
+    if (isWindowsStorePythonStub(configured)) {
+      notes.push(`rejected vice.pythonPath Windows Store stub: ${configured}`);
+      return { candidate: null, reason: "configured_python_invalid", notes };
+    }
+    const res = options.probe(configured, [...PYTHON_INFO_PROBE_ARGS]);
+    if (res.status !== 0) {
+      notes.push(
+        `vice.pythonPath '${configured}' probe failed (status=${String(res.status)}${res.error ? `, ${res.error}` : ""})`,
+      );
+      return { candidate: null, reason: "configured_python_invalid", notes };
+    }
+    const parsed = parsePythonProbeOutput(res.stdout);
+    if (!parsed) {
+      notes.push(`vice.pythonPath '${configured}' returned unparseable probe output`);
+      return { candidate: null, reason: "configured_python_invalid", notes };
+    }
+    if (isWindowsStorePythonStub(parsed.executable)) {
+      notes.push(`rejected vice.pythonPath resolved Windows Store stub: ${parsed.executable}`);
+      return { candidate: null, reason: "configured_python_invalid", notes };
+    }
+    if (!isSupportedPythonVersion(parsed.major, parsed.minor)) {
+      notes.push(
+        `vice.pythonPath '${configured}' is Python ${parsed.major}.${parsed.minor} (< 3.11)`,
+      );
+      return { candidate: null, reason: "configured_python_invalid", notes };
+    }
+    const version = `${parsed.major}.${parsed.minor}`;
+    if (parsed.hasViceCore) {
+      return {
+        candidate: {
+          command: configured,
+          args: ["-P", "-m", "vice_core", "serve"],
+          env: buildSafePythonEnv(baseEnv, platform),
+          source: "pythonPath",
+          pythonVersion: version,
+        },
+        reason: null,
+        notes,
+      };
+    }
+    if (bundledDir) {
+      return {
+        candidate: {
+          command: configured,
+          args: ["-P", "-m", "vice_core", "serve"],
+          env: buildEnvWithPythonPath(baseEnv, bundledDir, platform),
+          source: "pythonPath+bundled",
+          pythonVersion: version,
+        },
+        reason: null,
+        notes,
+      };
+    }
+    notes.push(`vice.pythonPath '${configured}' does not have vice_core installed and no bundled core was found`);
+    return { candidate: null, reason: "configured_python_invalid", notes };
+  }
+
+  // 2. `vice` CLI on PATH
+  const viceCmd = options.resolveOnPath ? options.resolveOnPath("vice") : "vice";
+  if (viceCmd) {
+    const res = options.probe(viceCmd, ["--version"]);
+    if (res.status === 0) {
+      return {
+        candidate: {
+          command: viceCmd,
+          args: ["serve"],
+          source: "vice-cli",
+        },
+        reason: null,
+        notes,
+      };
+    }
+    notes.push(
+      `skipped 'vice' (status=${String(res.status)}${res.error ? `, ${res.error}` : ""})`,
+    );
+  } else {
+    notes.push("skipped 'vice' (not found on PATH)");
+  }
+
+  // 3. System Python 3.11+ running bundled vice_core via PYTHONPATH (or preinstalled vice_core).
+  const pythonSpecs: ReadonlyArray<{ command: string; prefixArgs: string[] }> =
+    platform === "win32"
+      ? [
+          { command: "py", prefixArgs: ["-3"] },
+          { command: "python", prefixArgs: [] },
+          { command: "python3", prefixArgs: [] },
+        ]
+      : [
+          { command: "python3", prefixArgs: [] },
+          { command: "python", prefixArgs: [] },
+        ];
+
+  let sawTooOld = false;
+  let sawMissingCore = false;
+
+  for (const spec of pythonSpecs) {
+    const label = [spec.command, ...spec.prefixArgs].join(" ");
+    let resolvedCmd: string | null = spec.command;
+    if (options.resolveOnPath) {
+      resolvedCmd = options.resolveOnPath(spec.command);
+      if (!resolvedCmd) {
+        notes.push(`skipped '${label}' (not found on PATH or Windows Store stub)`);
+        continue;
+      }
+    }
+    if (isWindowsStorePythonStub(resolvedCmd)) {
+      notes.push(`skipped '${label}' (Windows Store stub: ${resolvedCmd})`);
+      continue;
+    }
+    const res = options.probe(resolvedCmd, [...spec.prefixArgs, ...PYTHON_INFO_PROBE_ARGS]);
+    if (res.status !== 0) {
+      notes.push(
+        `skipped '${label}' (status=${String(res.status)}${res.error ? `, ${res.error}` : ""})`,
+      );
+      continue;
+    }
+    const parsed = parsePythonProbeOutput(res.stdout);
+    if (!parsed) {
+      notes.push(`skipped '${label}' (unparseable probe output)`);
+      continue;
+    }
+    if (isWindowsStorePythonStub(parsed.executable)) {
+      notes.push(`skipped '${label}' (resolved to Windows Store stub: ${parsed.executable})`);
+      continue;
+    }
+    if (!isSupportedPythonVersion(parsed.major, parsed.minor)) {
+      sawTooOld = true;
+      notes.push(`skipped '${label}' (Python ${parsed.major}.${parsed.minor} < 3.11)`);
+      continue;
+    }
+    const version = `${parsed.major}.${parsed.minor}`;
+    if (parsed.hasViceCore) {
+      return {
+        candidate: {
+          command: resolvedCmd,
+          args: [...spec.prefixArgs, "-P", "-m", "vice_core", "serve"],
+          env: buildSafePythonEnv(baseEnv, platform),
+          source: "system-python",
+          pythonVersion: version,
+        },
+        reason: null,
+        notes,
+      };
+    }
+    if (bundledDir) {
+      return {
+        candidate: {
+          command: resolvedCmd,
+          args: [...spec.prefixArgs, "-P", "-m", "vice_core", "serve"],
+          env: buildEnvWithPythonPath(baseEnv, bundledDir, platform),
+          source: "system-python+bundled",
+          pythonVersion: version,
+        },
+        reason: null,
+        notes,
+      };
+    }
+    sawMissingCore = true;
+    notes.push(`skipped '${label}' (Python ${version} found, but vice_core is not installed and no bundled core was found)`);
+  }
+
+  const reason: EngineFailureReason = sawMissingCore
+    ? "vice_core_missing"
+    : sawTooOld
+      ? "python_too_old"
+      : "python_missing";
+  return { candidate: null, reason, notes };
+}
+
+export const VICE_EDITORS_DOCS_URL = "https://vstiago.github.io/vice/editors.html#vscode";
+export const PYTHON_DOWNLOAD_URL = "https://www.python.org/downloads/";
+
+/** Return true when discovery ignored a configured global `vice.pythonPath` due to untrusted workspace. */
+export function isUntrustedPythonPathIgnored(
+  discovery: EngineDiscoveryResult | null | undefined,
+): boolean {
+  return discovery?.notes.some((n) => n.includes("untrusted workspace")) ?? false;
+}
+
+/** Return the platform-appropriate pip install command to pre-type (never auto-execute). */
+export function getViceInstallCommand(platform: string = "linux"): string {
+  return platform === "win32" ? "py -3 -m pip install vice-core" : "python3 -m pip install vice-core";
+}
+
+/** Build an actionable notification message when no `vice serve` engine can be launched. */
+export function buildMissingEngineMessage(
+  reason: EngineFailureReason | null,
+  configuredPythonPath: string = "",
+  untrustedIgnored: boolean = false,
+): string {
+  const trustSuffix = untrustedIgnored
+    ? " (configured vice.pythonPath is ignored in untrusted workspaces)."
+    : "";
+  if (reason === "configured_python_invalid") {
+    return `vice: Configured vice.pythonPath ('${configuredPythonPath.trim()}') could not launch vice-core (requires Python 3.11+). Update User settings or clear it to use auto-detection.`;
+  }
+  if (reason === "python_too_old") {
+    return `vice: Found Python, but Python 3.11+ is required to run vice-core. Install Python 3.11+ or configure vice.pythonPath in User settings.${trustSuffix}`;
+  }
+  if (reason === "vice_core_missing") {
+    return `vice: Python 3.11+ was found, but vice-core is not installed and no bundled core is present. Install vice-core or configure vice.pythonPath in User settings.${trustSuffix}`;
+  }
+  return `vice: Python 3.11+ or \`vice\` CLI was not found. Install Python 3.11+ or configure vice.pythonPath in User settings.${trustSuffix}`;
+}
+
+export interface MissingCompilerPrompt {
+  key: string;
+  message: string;
+  docsUrl: string;
+}
+
+/** Build a deduplicated warning prompt when a compiler toolchain is unavailable. */
+export function buildMissingCompilerPrompt(
+  compilerId: string,
+  filetype: string,
+  rawStderr?: string,
+): MissingCompilerPrompt {
+  const comp = compilerId.trim() || "auto";
+  const lang = filetype.trim() || "unknown";
+  const detail = (rawStderr ?? "")
+    .split(/\r?\n/)
+    .map((ln) => ln.trim())
+    .find((ln) => ln.length > 0);
+  const clipped = detail ? (detail.length > 200 ? `${detail.slice(0, 199)}…` : detail) : "";
+  const message = clipped
+    ? `vice: ${clipped}`
+    : `vice: No available compiler found for '${lang}' (${comp}). Install the toolchain on PATH or pick another compiler.`;
+  return {
+    key: `${comp}|${lang}`,
+    message,
+    docsUrl: VICE_EDITORS_DOCS_URL,
+  };
+}
+
+/** Return true iff an RPC error message represents a missing executable spawn failure (`ENOENT`). */
+export function isSpawnNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\bENOENT\b/i.test(msg);
+}
+
+/** Format a readable health-check report for the VS Code `vice` Output channel. */
+export function formatHealthReport(
+  discovery: EngineDiscoveryResult,
+  rpcHealth: HealthResult | null,
+  rpcError?: string,
+): string[] {
+  const lines: string[] = ["=== vice Health Check ==="];
+  if (discovery.candidate) {
+    const c = discovery.candidate;
+    const pyVer = c.pythonVersion ? ` (Python ${c.pythonVersion})` : "";
+    const pp = c.env?.PYTHONPATH ? ` [PYTHONPATH=${c.env.PYTHONPATH}]` : "";
+    lines.push(`Engine:   OK [${c.source}] -> ${c.command} ${c.args.join(" ")}${pyVer}${pp}`);
+  } else {
+    lines.push(`Engine:   MISSING (${discovery.reason ?? "unknown"})`);
+  }
+  if (discovery.notes.length > 0) {
+    lines.push("Discovery notes:");
+    for (const note of discovery.notes) {
+      lines.push(`  - ${note}`);
+    }
+  }
+  if (rpcError) {
+    lines.push(`RPC error: ${rpcError}`);
+  }
+  if (rpcHealth) {
+    lines.push(`Core:     vice-core ${rpcHealth.version} (schema v${rpcHealth.schema_version})`);
+    lines.push(`Runtime:  Python ${rpcHealth.python} (${rpcHealth.platform})`);
+    lines.push("Compilers:");
+    if (rpcHealth.compilers.length === 0) {
+      lines.push("  (none detected)");
+    } else {
+      for (const comp of rpcHealth.compilers) {
+        const status = comp.available ? "OK     " : "MISSING";
+        const target = comp.target ? ` [${comp.target}]` : "";
+        lines.push(`  ${status} ${comp.id}${target}${comp.executable ? ` -> ${comp.executable}` : ""}`);
+      }
+    }
+    if (rpcHealth.demanglers) {
+      lines.push("Demanglers:");
+      for (const [name, toolPath] of Object.entries(rpcHealth.demanglers)) {
+        lines.push(`  ${name}: ${toolPath ? `OK -> ${toolPath}` : "MISSING"}`);
+      }
+    }
+    for (const cerr of rpcHealth.config_errors ?? []) {
+      lines.push(`Config warning: ${cerr}`);
+    }
+    for (const perr of rpcHealth.plugin_errors ?? []) {
+      lines.push(`Plugin warning: ${perr.plugin ?? ""}: ${perr.error ?? ""}`);
+    }
+  }
+  return lines;
+}
+
 /**
  * Build ordered spawn candidates for `vice serve`.
  * When `globalPythonPath` is configured (application scope only), only that interpreter is used.
- * Otherwise tries `vice` on PATH, then platform-ordered `python3` / `python` interpreters.
+ * Otherwise tries `vice` on PATH, then platform-ordered Python interpreters (`py -3`, `python`,
+ * `python3` on Windows; `python3`, `python` on POSIX).
  */
 export function buildRpcCommandCandidates(
   globalPythonPath: string,
@@ -493,14 +1076,18 @@ export function buildRpcCommandCandidates(
   if (trimmed) {
     return [{ command: trimmed, args: ["-m", "vice_core", "serve"], probeArgs: [] }];
   }
-  const pythonNames = platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  if (platform === "win32") {
+    return [
+      { command: "vice", args: ["serve"], probeArgs: ["--version"] },
+      { command: "py", args: ["-3", "-m", "vice_core", "serve"], probeArgs: ["-3", ...PYTHON_PROBE_ARGS] },
+      { command: "python", args: ["-m", "vice_core", "serve"], probeArgs: [...PYTHON_PROBE_ARGS] },
+      { command: "python3", args: ["-m", "vice_core", "serve"], probeArgs: [...PYTHON_PROBE_ARGS] },
+    ];
+  }
   return [
     { command: "vice", args: ["serve"], probeArgs: ["--version"] },
-    ...pythonNames.map((command) => ({
-      command,
-      args: ["-m", "vice_core", "serve"],
-      probeArgs: [...PYTHON_PROBE_ARGS],
-    })),
+    { command: "python3", args: ["-m", "vice_core", "serve"], probeArgs: [...PYTHON_PROBE_ARGS] },
+    { command: "python", args: ["-m", "vice_core", "serve"], probeArgs: [...PYTHON_PROBE_ARGS] },
   ];
 }
 

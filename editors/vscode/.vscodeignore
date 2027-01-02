@@ -1,6 +1,13 @@
 src/**
 test/**
+scripts/**
 tsconfig.json
 .gitignore
 **/*.map
+*.vsix
 node_modules/**
+!bundled/**
+bundled/**/__pycache__/**
+bundled/**/*.pyc
+bundled/**/*.pyo
+bundled/**/*.pyd
