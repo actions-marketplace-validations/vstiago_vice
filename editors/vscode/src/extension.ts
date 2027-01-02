@@ -145,7 +145,9 @@ const colorBucketsBySourceUri = new Map<string, Map<number, number>>();
 const asmLinesCache = new Map<string, { version: number; lines: string[] }>();
 const debounceTimers = new Map<string, NodeJS.Timeout>();
 const handoffCleanupTimers = new Map<string, NodeJS.Timeout>();
+const handoffTokens = new Map<string, number>();
 let untitledHandoffs: UntitledHandoffEntry<PaneState[]>[] = [];
+let nextHandoffToken = 1;
 const shownMissingCompilers = new Set<string>();
 const switchingLanguageUris = new Map<string, number>();
 const HANDOFF_CLEANUP_DELAY_MS = 1500;
@@ -344,7 +346,12 @@ function updateHeatAndSync(srcKey: string, nextHeat: SourceHeatDecoration[]): vo
   if (primary && (wasSuspended !== nowSuspended || nowSuspended)) {
     applyPaneHighlights(primary);
   }
-  if (primary && wasSuspended !== nowSuspended) {
+  const active = vscode.window.activeTextEditor;
+  const isActiveTarget =
+    !active ||
+    active.document.uri.toString() === srcKey ||
+    panes.some((p) => p.asmUri.toString() === active.document.uri.toString());
+  if (primary && wasSuspended !== nowSuspended && isActiveTarget) {
     refreshStatusBarForPane(primary);
   }
 }
@@ -847,6 +854,13 @@ function migrateSourceSession(oldKey: string, newUri: vscode.Uri): boolean {
     clearTimeout(oldTimer);
     debounceTimers.delete(oldKey);
   }
+  const oldHandoffTimer = handoffCleanupTimers.get(oldKey);
+  if (oldHandoffTimer) {
+    clearTimeout(oldHandoffTimer);
+    handoffCleanupTimers.delete(oldKey);
+  }
+  handoffTokens.delete(oldKey);
+  untitledHandoffs = untitledHandoffs.filter((entry) => entry.oldUriStr !== oldKey);
 
   for (const pane of panes) {
     pane.sourceUri = newUri;
@@ -875,15 +889,27 @@ function migrateSourceSession(oldKey: string, newUri: vscode.Uri): boolean {
   return true;
 }
 
+function safeParseUri(raw: string): vscode.Uri | undefined {
+  try {
+    return vscode.Uri.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 function handleRenamedFiles(e: vscode.FileRenameEvent): void {
   for (const item of e.files) {
     const oldKey = item.oldUri.toString();
     const newKey = item.newUri.toString();
     const matches: Array<{ srcKey: string; destUri: vscode.Uri }> = [];
     for (const srcKey of panesBySourceUri.keys()) {
-      const remapped = remapRenamedUri(srcKey, oldKey, newKey);
-      if (remapped) {
-        matches.push({ srcKey, destUri: vscode.Uri.parse(remapped) });
+      const remapped = remapRenamedUri(srcKey, oldKey, newKey, process.platform);
+      if (!remapped) {
+        continue;
+      }
+      const destUri = safeParseUri(remapped);
+      if (destUri) {
+        matches.push({ srcKey, destUri });
       }
     }
     for (const { srcKey, destUri } of matches) {
@@ -901,6 +927,9 @@ function tryConsumeUntitledHandoff(doc: vscode.TextDocument): boolean {
     return false;
   }
   const text = doc.getText();
+  if (text.length === 0) {
+    return false;
+  }
   const nowMs = Date.now();
   const { matched, remaining } = takeMatchingUntitledHandoff(
     untitledHandoffs,
@@ -915,6 +944,7 @@ function tryConsumeUntitledHandoff(doc: vscode.TextDocument): boolean {
       clearTimeout(cleanupTimer);
       handoffCleanupTimers.delete(matched.oldUriStr);
     }
+    handoffTokens.delete(matched.oldUriStr);
     if (panesBySourceUri.has(matched.oldUriStr)) {
       return migrateSourceSession(matched.oldUriStr, doc.uri);
     }
@@ -948,21 +978,38 @@ function restoreOpenPanes(): void {
   if (openTabAsmUris.size === 0) {
     return;
   }
+  const usedPaneIds = new Set<string>();
+  for (const existingPane of panesByAsmUri.values()) {
+    usedPaneIds.add(existingPane.paneId);
+  }
   let restoredAny = false;
   for (const entry of persisted) {
     if (!openTabAsmUris.has(entry.asmUriStr) || panesByAsmUri.has(entry.asmUriStr)) {
       continue;
     }
-    const sourceUri = vscode.Uri.parse(entry.sourceUriStr);
-    const asmUri = vscode.Uri.parse(entry.asmUriStr);
+    const sourceUri = safeParseUri(entry.sourceUriStr);
+    const asmUri = safeParseUri(entry.asmUriStr);
+    if (!sourceUri || !asmUri) {
+      continue;
+    }
     const seqMatch = /\/vscode_pane_(\d+)\//.exec(entry.asmUriStr);
+    let paneId = "";
     if (seqMatch) {
       const seqNum = Number.parseInt(seqMatch[1], 10);
+      const candidateId = `vscode_pane_${seqMatch[1]}`;
       if (Number.isSafeInteger(seqNum) && seqNum >= paneSeq) {
         paneSeq = seqNum + 1;
       }
+      if (!usedPaneIds.has(candidateId)) {
+        paneId = candidateId;
+      }
     }
-    const paneId = seqMatch ? `vscode_pane_${seqMatch[1]}` : `vscode_pane_${paneSeq++}`;
+    if (!paneId) {
+      do {
+        paneId = `vscode_pane_${paneSeq++}`;
+      } while (usedPaneIds.has(paneId));
+    }
+    usedPaneIds.add(paneId);
     const pane: PaneState = {
       paneId,
       sourceUri,
@@ -978,13 +1025,28 @@ function restoreOpenPanes(): void {
     const list = panesBySourceUri.get(entry.sourceUriStr) ?? [];
     list.push(pane);
     panesBySourceUri.set(entry.sourceUriStr, list);
-    contentProvider?.update(asmUri, `; Restoring ${entry.compilerId} pane...\n`);
     restoredAny = true;
+
+    const outLang =
+      entry.compilerId === "auto" && entry.languageId
+        ? inferAutoOutputLanguageId(mapLanguageIdToFiletype(entry.languageId))
+        : selectOutputLanguageId(entry.compilerId);
+    void applyOutputLanguage(asmUri, entry.compilerId, undefined, outLang);
+
     const srcDoc = vscode.workspace.textDocuments.find(
       (d) => d.uri.toString() === entry.sourceUriStr && !d.isClosed,
     );
     if (srcDoc) {
+      contentProvider?.update(asmUri, `; Restoring ${entry.compilerId} pane...\n`);
       void compilePane(pane);
+    } else if (sourceUri.scheme === "file" && !fs.existsSync(sourceUri.fsPath)) {
+      pane.lastError = "Source file unavailable";
+      contentProvider?.update(
+        asmUri,
+        `; Source file unavailable — reopen ${path.basename(sourceUri.fsPath)} or run Vice: Open\n`,
+      );
+    } else {
+      contentProvider?.update(asmUri, `; Restoring ${entry.compilerId} pane...\n`);
     }
   }
   if (restoredAny) {
@@ -1021,6 +1083,8 @@ function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
     clearTimeout(handoffTimer);
     handoffCleanupTimers.delete(srcKey);
   }
+  handoffTokens.delete(srcKey);
+  untitledHandoffs = untitledHandoffs.filter((entry) => entry.oldUriStr !== srcKey);
   panesBySourceUri.delete(srcKey);
   lastSourceCostByUri.delete(srcKey);
   sourceCostSeqByUri.delete(srcKey);
@@ -1115,14 +1179,20 @@ function handleDocumentClosed(doc: vscode.TextDocument): void {
       },
       Date.now(),
     );
+    const token = nextHandoffToken++;
+    handoffTokens.set(uriStr, token);
     const prevTimer = handoffCleanupTimers.get(uriStr);
     if (prevTimer) {
       clearTimeout(prevTimer);
     }
     const timer = setTimeout(() => {
       handoffCleanupTimers.delete(uriStr);
+      if (handoffTokens.get(uriStr) !== token) {
+        return;
+      }
+      handoffTokens.delete(uriStr);
       untitledHandoffs = untitledHandoffs.filter((entry) => entry.oldUriStr !== uriStr);
-      if (panesBySourceUri.get(uriStr) === panes) {
+      if (panesBySourceUri.has(uriStr)) {
         finalizeClosedSourcePanes(uriStr, doc.uri);
       }
     }, HANDOFF_CLEANUP_DELAY_MS);
@@ -1208,6 +1278,7 @@ async function compilePane(pane: PaneState): Promise<void> {
     compilerId: pane.compilerId,
     extraArgs: pane.extraArgs,
     isCompiling: true,
+    heatActive: isSourceHeatActiveForKey(srcKey),
   });
   updateStatusBar(
     compilingSummary.text,
@@ -1336,6 +1407,7 @@ async function compilePane(pane: PaneState): Promise<void> {
         compilerId: compId,
         extraArgs: pane.extraArgs,
         isStale: true,
+        heatActive: isSourceHeatActiveForKey(srcKey),
       });
       updateStatusBar(
         staleSummary.text,
@@ -2360,7 +2432,20 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleCompile(e.document.uri)),
     vscode.workspace.onDidOpenTextDocument((doc) => {
-      tryConsumeUntitledHandoff(doc);
+      if (!tryConsumeUntitledHandoff(doc)) {
+        const existing = panesBySourceUri.get(doc.uri.toString());
+        if (existing) {
+          for (const pane of existing) {
+            if (
+              !pane.gitRef &&
+              !pane.lastResult &&
+              (!pane.lastError || pane.lastError === "Source file unavailable")
+            ) {
+              void compilePane(pane);
+            }
+          }
+        }
+      }
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       tryConsumeUntitledHandoff(doc);
@@ -2427,14 +2512,6 @@ export function activate(context: vscode.ExtensionContext): void {
         const existing = findVisibleEditor(targetUri.toString());
         if (existing) {
           editor = existing;
-          if (
-            existing !== vscode.window.activeTextEditor &&
-            typeof existing.viewColumn === "number" &&
-            existing.viewColumn >= vscode.ViewColumn.One &&
-            existing.viewColumn < vscode.ViewColumn.Nine
-          ) {
-            targetColumn = existing.viewColumn + 1;
-          }
         } else if (kind === "untitled") {
           const openDoc = vscode.workspace.textDocuments.find(
             (d) => d.uri.toString() === targetUri.toString() && !d.isClosed,
@@ -2902,6 +2979,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const secondary = currentPanes[plan.index];
         secondary.compilerId = compilerId;
         secondary.extraArgs = rewrite.args;
+        persistOpenPanes();
         void compilePane(secondary);
         await revealPaneEditor(secondary);
         return;
@@ -3029,6 +3107,7 @@ export function activate(context: vscode.ExtensionContext): void {
         clearTimeout(timer);
       }
       handoffCleanupTimers.clear();
+      handoffTokens.clear();
       untitledHandoffs = [];
       const asmUris = new Set<string>();
       for (const pane of panesByAsmUri.values()) {
@@ -3073,6 +3152,7 @@ export async function deactivate(): Promise<void> {
     clearTimeout(timer);
   }
   handoffCleanupTimers.clear();
+  handoffTokens.clear();
   untitledHandoffs = [];
   panesByAsmUri.clear();
   panesBySourceUri.clear();
