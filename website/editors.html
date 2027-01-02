@@ -635,10 +635,11 @@
 
         <div class="doc-subsection" id="vscode-install">
           <h3>Prerequisites &amp; Installation</h3>
-          <p>First install the stdlib-only <code>vice-core</code> engine (Python 3.11+):</p>
+          <p>Requires <strong>Python 3.11+</strong> (or <code>vice</code> on <code>PATH</code>). The published <code>.vsix</code> bundles the stdlib-only <code>vice_core</code> engine, so installing <code>vice-core</code> globally is optional:</p>
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
-            <pre class="vimdoc-code"><code>pip install vice-core
+            <pre class="vimdoc-code"><code># Optional: install the CLI globally (not required for the .vsix)
+pip install vice-core
 # Or from source:
 # pipx install git+https://github.com/vstiago/vice</code></pre>
           </div>
@@ -657,7 +658,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
           <p>Direct links: <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a> &middot; <a href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX Registry</a> &middot; <a href="https://github.com/vstiago/vice/releases">GitHub Releases</a> &middot; <a href="https://github.com/vstiago/vice/blob/main/editors/vscode/README.md">editors/vscode/README.md</a>.</p>
 
           <div class="callout">
-            <strong>Python &amp; zero-install discovery:</strong> The published <code>.vsix</code> bundles the stdlib-only <code>vice_core</code> package. When <code>vice.pythonPath</code> is left empty, the extension tries <code>vice</code> on <code>PATH</code> first, then system Python 3.11+ (<code>py -3</code>, <code>python</code>, <code>python3</code> on Windows; <code>python3</code>, <code>python</code> on POSIX, skipping Windows Store <code>WindowsApps</code> alias stubs) running the bundled core via <code>PYTHONPATH</code>. Because <code>vice.pythonPath</code> has <code>"scope": "application"</code>, untrusted workspaces and workspace settings cannot redirect the worker executable. On Remote SSH or WSL, put <code>vice</code> or <code>python3</code> on the remote <code>PATH</code> (recommended) or set <code>vice.pythonPath</code> in User/Application settings.
+            <strong>Python &amp; zero-install discovery:</strong> The published <code>.vsix</code> bundles the stdlib-only <code>vice_core</code> package. When <code>vice.pythonPath</code> is left empty, the extension tries <code>vice</code> on <code>PATH</code> first, then system Python 3.11+ (<code>py -3</code>, <code>python</code>, <code>python3</code> on Windows; <code>python3</code>, <code>python</code> on POSIX, skipping Windows Store <code>WindowsApps</code> alias stubs), using preinstalled <code>vice_core</code> if importable or the bundled core via <code>PYTHONPATH</code> otherwise. Because <code>vice.pythonPath</code> has <code>"scope": "application"</code>, untrusted workspaces and workspace settings cannot redirect the worker executable. On Remote SSH or WSL, put <code>vice</code> or <code>python3</code> on the remote <code>PATH</code> (recommended) or set <code>vice.pythonPath</code> in User/Application settings.
           </div>
         </div>
 

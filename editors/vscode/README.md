@@ -16,9 +16,9 @@ pip install vice-core
 Discovery order when `vice.pythonPath` is configured or unset:
 1. User/application `vice.pythonPath` (`"scope": "application"` — ignored in workspace settings and untrusted workspaces).
 2. `vice` on `PATH`.
-3. System Python 3.11+ (`py -3`, `python`, `python3` on Windows; `python3`, `python` on POSIX — skipping Windows Store `WindowsApps` alias stubs) running the bundled `vice_core` via `PYTHONPATH`.
+3. System Python 3.11+ (`py -3`, `python`, `python3` on Windows; `python3`, `python` on POSIX — skipping Windows Store `WindowsApps` alias stubs), using preinstalled `vice_core` if importable or the bundled `vice_core` via `PYTHONPATH` otherwise.
 
-If Python 3.11+ or a compiler for the current language is missing, `vice` shows an actionable notification with options to open a setup terminal (pre-typed command only — never auto-executed), open `vice.pythonPath` User settings, run **`Vice: Check Health`**, or open the **`vice`** Output channel.
+If Python 3.11+ or a compiler for the current language is missing, `vice` shows an actionable notification with options to open a setup terminal (pre-typed command only when Python 3.11+ is present without `vice_core` — never auto-executed), download Python 3.11+, open `vice.pythonPath` User settings, run **`Vice: Check Health`**, or open the **`vice`** Output channel.
 
 > **`vice.pythonPath` & Remote SSH / WSL**: `vice.pythonPath` uses `"scope": "application"` so untrusted repositories cannot redirect the worker executable through workspace settings. On Remote SSH or WSL, either put `vice` / `python3` on the remote host's `PATH` (recommended) or configure `vice.pythonPath` in your User/Application settings instead of `.vscode/settings.json`.
 
@@ -32,7 +32,7 @@ If Python 3.11+ or a compiler for the current language is missing, `vice` shows 
    - **Click any register or SSA value** (e.g. `eax`, `r8d`, `%0`) to highlight all occurrences.
    - Run **`Vice: Set Compiler Flags`** (e.g. `-O3 -march=native`) or **`Vice: Compare Two Compilers / Flags`** (e.g. `-O0 vs -O3` or `clang -O2 vs gcc -O2`) from the Command Palette.
    - Toggle overlays with **`Vice: Toggle Instruction Count CodeLens`**, **`Vice: Toggle Source Cost Heatmap`**, and **`Vice: Toggle Remarks`**.
-   - Check **Output → `vice`** (`Ctrl+Shift+U`) if the worker or compiler fails to start.
+   - Run **`Vice: Check Health`** or check **Output → `vice`** (`Ctrl+Shift+U`) if the worker or compiler fails to start.
 
 ## Features
 
@@ -44,6 +44,7 @@ If Python 3.11+ or a compiler for the current language is missing, `vice` shows 
 - **Instruction Count CodeLens (`Vice: Toggle Instruction Count CodeLens`)**: Displays `[N insns]` above mapped source lines.
 - **Source Cost Heatmap (`Vice: Toggle Source Cost Heatmap`)**: Fetches per-source-line costs via `source_cost` (`vice.showSourceHeat`) and renders gutter/overview-ruler heat plus `[N insns · Bc · Kc]` after-line badges.
 - **Optimization Remarks (`Vice: Toggle Remarks`)**: Collects structured Clang/GCC/rustc optimization remarks (`vice.remarks` / `vice.remarksDefault`) and renders them as italic after-line decorations (missed > passed > analysis, `(+N)` for more) with the full list on hover.
+- **Health Check & Guided Recovery (`Vice: Check Health`)**: Re-runs engine discovery, queries available compilers and demanglers via the `health` RPC, prints diagnostics to the `vice` Output channel, and surfaces actionable recovery prompts when Python 3.11+ or a compiler is missing.
 - **Diagnostics, Output Channel & Workspace Trust**: Maps compiler errors/warnings to VS Code Problems, logs worker stderr/lifecycle events to the `vice` Output channel, and exposes `Vice: Trust Project Config`. `vice.pythonPath` is restricted to user/application scope and is ignored in workspace settings and untrusted workspaces.
 
 ### Side-by-Side Compiler & Flag Comparison
