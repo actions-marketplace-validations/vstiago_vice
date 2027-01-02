@@ -307,6 +307,11 @@
           "default": false,
           "description": "Show per-source-line cost heatmap (gutter/overview-ruler heat and [N insns · Bc · Kc] badges)."
         },
+        "vice.dimDeadLines": {
+          "type": "boolean",
+          "default": false,
+          "description": "Softly dim source lines inside compiled functions with no directly attributed code (possibly folded or elided)."
+        },
         "vice.remarks": {
           "type": "string",
           "enum": ["off", "missed", "passed", "analysis", "all"],

@@ -8,6 +8,7 @@ import * as vscode from "vscode";
 import {
   CompilationResult,
   DiffResult,
+  ELIDED_LINE_HOVER_TEXT,
   EolBadgeDecoration,
   EolBadgeKind,
   HeatLevel,
@@ -101,6 +102,7 @@ export class ViceDecorationManager implements vscode.Disposable {
   private readonly eolTypes: Record<EolBadgeKind, vscode.TextEditorDecorationType>;
   private readonly heatTypes: Record<HeatLevel, vscode.TextEditorDecorationType>;
   private readonly staleDim: vscode.TextEditorDecorationType;
+  private readonly deadLineDim: vscode.TextEditorDecorationType;
   private readonly cursorSyncLine: vscode.TextEditorDecorationType;
 
   constructor() {
@@ -194,6 +196,11 @@ export class ViceDecorationManager implements vscode.Disposable {
       opacity: "0.55",
     });
 
+    this.deadLineDim = vscode.window.createTextEditorDecorationType({
+      isWholeLine: true,
+      opacity: "0.55",
+    });
+
     this.cursorSyncLine = vscode.window.createTextEditorDecorationType({
       isWholeLine: true,
       borderWidth: "1px 0 1px 0",
@@ -214,6 +221,27 @@ export class ViceDecorationManager implements vscode.Disposable {
     }
     const lastLine = editor.document.lineCount - 1;
     editor.setDecorations(this.staleDim, [new vscode.Range(0, 0, lastLine, 0)]);
+  }
+
+  /** Softly dim source lines with no directly attributed code (no background conflict). */
+  public applyDeadLines(
+    editor: vscode.TextEditor | undefined,
+    lines0: readonly number[],
+  ): void {
+    if (!editor) {
+      return;
+    }
+    const opts: vscode.DecorationOptions[] = [];
+    const hover = new vscode.MarkdownString().appendText(ELIDED_LINE_HOVER_TEXT);
+    for (const line0 of lines0) {
+      if (line0 >= 0 && line0 < editor.document.lineCount) {
+        opts.push({
+          range: editor.document.lineAt(line0).range,
+          hoverMessage: hover,
+        });
+      }
+    }
+    editor.setDecorations(this.deadLineDim, opts);
   }
 
   /** Highlight the currently cursor-synced 0-based lines without stealing focus. */
@@ -408,6 +436,7 @@ export class ViceDecorationManager implements vscode.Disposable {
       editor.setDecorations(dt, []);
     }
     editor.setDecorations(this.staleDim, []);
+    editor.setDecorations(this.deadLineDim, []);
     editor.setDecorations(this.cursorSyncLine, []);
   }
 
@@ -429,6 +458,7 @@ export class ViceDecorationManager implements vscode.Disposable {
       dt.dispose();
     }
     this.staleDim.dispose();
+    this.deadLineDim.dispose();
     this.cursorSyncLine.dispose();
   }
 }
