@@ -2209,6 +2209,8 @@ export function formatOptRewriteLabel(
 export const ACTION_HUB_COMMAND = "vice.actionHub";
 export const FLAG_HISTORY_STORAGE_KEY = "vice.flagHistory";
 export const MAX_FLAG_HISTORY = 20;
+export const MAX_FLAG_HISTORY_ENTRY_LENGTH = 1024;
+export const MAX_BANNER_UNTRUSTED_FILES = 3;
 
 export interface CompilerListResult {
   compilers: CompilerDescriptor[];
@@ -2437,6 +2439,7 @@ export function extractOptBadge(compilerId: string, args: readonly string[]): st
 export interface StatusBarSummaryParams {
   compilerId: string;
   extraArgs: readonly string[];
+  suffix?: string;
   isStale?: boolean;
   isFailed?: boolean;
   isCompiling?: boolean;
@@ -2452,17 +2455,69 @@ export interface StatusBarSummary {
 export function formatStatusBarSummary(params: StatusBarSummaryParams): StatusBarSummary {
   const compId = params.compilerId.trim() || "auto";
   const optBadge = extractOptBadge(compId, params.extraArgs);
-  const core = optBadge ? `${compId} · ${optBadge}` : compId;
+  const displayComp = params.suffix ? `${compId}${params.suffix}` : compId;
+  const core = optBadge ? `${displayComp} · ${optBadge}` : displayComp;
   if (params.isCompiling) {
     return { text: `$(sync~spin) ${core}`, isWarning: false, isError: false };
   }
   if (params.isFailed) {
-    return { text: `$(error) ${compId} failed`, isWarning: false, isError: true };
+    return { text: `$(error) ${displayComp} failed`, isWarning: false, isError: true };
   }
   if (params.isStale) {
     return { text: `$(warning) ${core} (stale)`, isWarning: true, isError: false };
   }
   return { text: `$(chip) ${core}`, isWarning: false, isError: false };
+}
+
+/** Sanitize a git snapshot label to a single line so comment headers cannot inject extra lines. */
+export function sanitizeSingleLineLabel(raw: string | undefined, fallback = "HEAD"): string {
+  if (typeof raw !== "string") {
+    return fallback;
+  }
+  const cleaned = raw.replace(/[\r\n]+/g, " ").trim();
+  return cleaned || fallback;
+}
+
+/**
+ * Shift 1-based semantic diff cue line numbers by `lineOffset` (e.g. `1` for Git snapshot panes
+ * whose editor buffer starts with a 1-line comment header) and return 0-based line entries.
+ */
+export function shiftDiffCueLines(
+  cues: DiffResult["left_cues"],
+  lineOffset = 0,
+): Array<{ line0: number; kind: "added" | "removed" | "changed" }> {
+  const safeOffset = Number.isSafeInteger(lineOffset) && lineOffset > 0 ? lineOffset : 0;
+  const out: Array<{ line0: number; kind: "added" | "removed" | "changed" }> = [];
+  for (const [lineStr, kind] of Object.entries(cues)) {
+    const lnum = Number.parseInt(lineStr, 10);
+    if (!Number.isSafeInteger(lnum) || lnum < 1) {
+      continue;
+    }
+    out.push({ line0: lnum + safeOffset - 1, kind });
+  }
+  return out;
+}
+
+/** Re-quote compiler args containing whitespace so Edit Raw Flags round-trips cleanly. */
+export function formatFlagsForInput(args: readonly string[]): string {
+  if (!Array.isArray(args)) {
+    return "";
+  }
+  return args
+    .map((arg) => {
+      if (typeof arg !== "string") {
+        return "";
+      }
+      if (arg.length === 0) {
+        return '""';
+      }
+      if (/[ \t\r\n]/.test(arg) && !arg.includes('"')) {
+        return `"${arg}"`;
+      }
+      return arg;
+    })
+    .filter((tok) => tok.length > 0)
+    .join(" ");
 }
 
 /**
@@ -2510,7 +2565,7 @@ export function splitCompilerFlags(raw: string): string[] {
   return args;
 }
 
-/** Defensively parse persisted MRU flag history from VS Code globalState. */
+/** Defensively parse persisted MRU flag history from VS Code globalState (drops oversized items). */
 export function parseFlagHistory(raw: unknown, maxItems = MAX_FLAG_HISTORY): string[] {
   if (!Array.isArray(raw)) {
     return [];
@@ -2523,7 +2578,7 @@ export function parseFlagHistory(raw: unknown, maxItems = MAX_FLAG_HISTORY): str
       continue;
     }
     const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) {
+    if (!trimmed || trimmed.length > MAX_FLAG_HISTORY_ENTRY_LENGTH || seen.has(trimmed)) {
       continue;
     }
     seen.add(trimmed);
@@ -2535,7 +2590,7 @@ export function parseFlagHistory(raw: unknown, maxItems = MAX_FLAG_HISTORY): str
   return out;
 }
 
-/** Push a flag string to the front of an MRU history list (deduplicated, capped). */
+/** Push a flag string to the front of an MRU history list (deduplicated, bounded length & count). */
 export function pushFlagHistory(
   history: readonly string[],
   entry: string,
@@ -2544,7 +2599,7 @@ export function pushFlagHistory(
   const limit = maxItems > 0 ? Math.floor(maxItems) : MAX_FLAG_HISTORY;
   const trimmed = typeof entry === "string" ? entry.trim() : "";
   const cleaned = parseFlagHistory(history, limit);
-  if (!trimmed) {
+  if (!trimmed || trimmed.length > MAX_FLAG_HISTORY_ENTRY_LENGTH) {
     return cleaned;
   }
   return [trimmed, ...cleaned.filter((item) => item !== trimmed)].slice(0, limit);
@@ -2586,6 +2641,90 @@ export type ActionHubItem =
       level?: string;
     };
 
+function optBadgeMatchesLevel(compilerId: string, badge: string | null, level: string): boolean {
+  if (badge === null) {
+    return false;
+  }
+  if (badge === `-O${level}` || badge === `opt-level=${level}`) {
+    return true;
+  }
+  const canonical = canonicalOptCompilerId(compilerId);
+  if (canonical === "msvc") {
+    const map: Readonly<Record<string, string>> = {
+      "/Od": "0",
+      "-Od": "0",
+      "/Og": "0",
+      "-Og": "0",
+      "/O1": "1",
+      "-O1": "1",
+      "/O2": "2",
+      "-O2": "2",
+      "/Os": "s",
+      "-Os": "s",
+      "/Oz": "z",
+      "-Oz": "z",
+    };
+    return map[badge] === level;
+  }
+  if (canonical === "zig") {
+    const map: Readonly<Record<string, string>> = {
+      "-ODebug": "0",
+      "-OReleaseSafe": "1",
+      "-OReleaseFast": "2",
+      "-OReleaseSmall": "s",
+    };
+    return map[badge] === level;
+  }
+  if (canonical === "swift") {
+    const map: Readonly<Record<string, string>> = {
+      "-Onone": "0",
+      "-O": "2",
+      "-Osize": "s",
+    };
+    return map[badge] === level;
+  }
+  if (canonical === "ocaml") {
+    return badge === "-Oclassic" && level === "0";
+  }
+  if (canonical === "nim") {
+    const map: Readonly<Record<string, string>> = {
+      "--opt:none": "0",
+      "-opt:none": "0",
+      "--opt:speed": "2",
+      "-opt:speed": "2",
+      "--opt:size": "s",
+      "-opt:size": "s",
+    };
+    return map[badge] === level;
+  }
+  if (canonical === "odin") {
+    const map: Readonly<Record<string, string>> = {
+      "-o:none": "0",
+      "--o:none": "0",
+      "-o:size": "s",
+      "--o:size": "s",
+      "-o:speed": "2",
+      "--o:speed": "2",
+      "-o:aggressive": "3",
+      "--o:aggressive": "3",
+    };
+    return map[badge] === level;
+  }
+  if (canonical === "python-dis" || canonical === "python-ast") {
+    const map: Readonly<Record<string, string>> = {
+      "-O": "1",
+      "--optimize=1": "1",
+      "-OO": "2",
+      "--optimize=2": "2",
+    };
+    return map[badge] === level;
+  }
+  if (canonical === "spirv") {
+    return badge === "-Od" && level === "0";
+  }
+  return false;
+}
+
 /** Build structured QuickPick groups for the Status Bar Action Hub. */
 export function buildActionHubItems(state: ActionHubState): ActionHubItem[] {
   const items: ActionHubItem[] = [];
@@ -2594,17 +2733,7 @@ export function buildActionHubItems(state: ActionHubState): ActionHubItem[] {
   if (supportsOptLevelClient(state.compilerId)) {
     items.push({ kind: "separator", label: "Optimization Level" });
     for (const opt of OPT_LEVEL_CHOICES) {
-      const isCurrent =
-        currentOptBadge !== null &&
-        (currentOptBadge === opt.label ||
-          currentOptBadge === `opt-level=${opt.level}` ||
-          (opt.level === "0" &&
-            (currentOptBadge === "/Od" ||
-              currentOptBadge === "-Od" ||
-              currentOptBadge === "-ODebug" ||
-              currentOptBadge === "-Onone" ||
-              currentOptBadge === "--opt:none" ||
-              currentOptBadge === "-o:none")));
+      const isCurrent = optBadgeMatchesLevel(state.compilerId, currentOptBadge, opt.level);
       items.push({
         kind: "action",
         id: "optLevel",
@@ -2797,32 +2926,66 @@ function pathBasename(filePath: string): string {
 }
 
 /** Format a discovered config path compactly relative to `baseDir` (fallback: basename). */
-export function formatDisplayPath(filePath: string, baseDir?: string): string {
+export function formatDisplayPath(
+  filePath: string,
+  baseDir?: string,
+  platform = "linux",
+): string {
   const normFile = filePath.replace(/\\/g, "/");
   if (baseDir) {
     const normBase = trimTrailingSlashes(baseDir.replace(/\\/g, "/"));
-    if (normBase && normFile.startsWith(`${normBase}/`)) {
-      return normFile.slice(normBase.length + 1);
-    }
-    if (normBase && normFile.toLowerCase().startsWith(`${normBase.toLowerCase()}/`)) {
-      return normFile.slice(normBase.length + 1);
+    if (normBase) {
+      if (normFile.startsWith(`${normBase}/`)) {
+        return normFile.slice(normBase.length + 1);
+      }
+      if (
+        platform === "win32" &&
+        normFile.toLowerCase().startsWith(`${normBase.toLowerCase()}/`)
+      ) {
+        return normFile.slice(normBase.length + 1);
+      }
     }
   }
   return pathBasename(filePath);
+}
+
+export interface UntrustedBannerPlan {
+  message: string;
+  requiresReview: boolean;
+  primaryAction: "Trust & Use" | "Review & Trust…";
+}
+
+/**
+ * Build the 1-time non-blocking warning banner plan for untrusted configs.
+ * When more than `MAX_BANNER_UNTRUSTED_FILES` are discovered, forces review via QuickPick
+ * instead of blind-trusting hidden truncated entries.
+ */
+export function buildUntrustedBannerPlan(
+  untrustedPaths: readonly string[],
+  baseDir?: string,
+  platform = "linux",
+): UntrustedBannerPlan {
+  if (untrustedPaths.length === 0) {
+    return { message: "", requiresReview: false, primaryAction: "Trust & Use" };
+  }
+  const labels = untrustedPaths.map((p) => formatDisplayPath(p, baseDir, platform));
+  const shown = labels.slice(0, MAX_BANNER_UNTRUSTED_FILES).join(", ");
+  const requiresReview = labels.length > MAX_BANNER_UNTRUSTED_FILES;
+  const extra = requiresReview ? ` (+${labels.length - MAX_BANNER_UNTRUSTED_FILES} more)` : "";
+  return {
+    message: `vice: Untrusted project config detected (${shown}${extra}). Project flags are ignored until trusted.`,
+    requiresReview,
+    primaryAction: requiresReview ? "Review & Trust…" : "Trust & Use",
+  };
 }
 
 /** Build the 1-time non-blocking warning banner message for untrusted configs. */
 export function buildUntrustedBannerMessage(
   untrustedPaths: readonly string[],
   baseDir?: string,
+  platform = "linux",
 ): string {
-  if (untrustedPaths.length === 0) {
-    return "";
-  }
-  const labels = untrustedPaths.map((p) => formatDisplayPath(p, baseDir));
-  const shown = labels.slice(0, 3).join(", ");
-  const extra = labels.length > 3 ? ` (+${labels.length - 3} more)` : "";
-  return `vice: Untrusted project config detected (${shown}${extra}). Project flags are ignored until trusted.`;
+  return buildUntrustedBannerPlan(untrustedPaths, baseDir, platform).message;
 }
 
 export type TrustQuickPickItem =
@@ -2841,9 +3004,12 @@ export type TrustQuickPickItem =
 export function buildTrustQuickPickItems(
   discovery: UntrustedDiscoveryResult,
   baseDir?: string,
+  platform = "linux",
 ): TrustQuickPickItem[] {
-  const untrustedSet = new Set(discovery.untrusted);
-  const trustedCandidates = discovery.candidates.filter((p) => !untrustedSet.has(p));
+  const untrustedSet = new Set(discovery.untrusted.map((p) => normalizePathKey(p, platform)));
+  const trustedCandidates = discovery.candidates.filter(
+    (p) => !untrustedSet.has(normalizePathKey(p, platform)),
+  );
   const items: TrustQuickPickItem[] = [];
 
   if (discovery.untrusted.length > 0) {
@@ -2852,7 +3018,7 @@ export function buildTrustQuickPickItems(
       items.push({
         kind: "file",
         label: `$(shield) ${pathBasename(filePath)}`,
-        description: `${formatDisplayPath(filePath, baseDir)} (untrusted)`,
+        description: `${formatDisplayPath(filePath, baseDir, platform)} (untrusted)`,
         detail: filePath,
         filePath,
         untrusted: true,
@@ -2866,7 +3032,7 @@ export function buildTrustQuickPickItems(
       items.push({
         kind: "file",
         label: `$(check) ${pathBasename(filePath)}`,
-        description: `${formatDisplayPath(filePath, baseDir)} (trusted)`,
+        description: `${formatDisplayPath(filePath, baseDir, platform)} (trusted)`,
         detail: filePath,
         filePath,
         untrusted: false,
@@ -2900,14 +3066,38 @@ export interface ComparePresetItem {
   disabled?: boolean;
 }
 
-/** Build Step 1 presets for `vice.compare`. */
+const C_FAMILY_FILETYPES: ReadonlySet<string> = new Set([
+  "c",
+  "cpp",
+  "objc",
+  "objcpp",
+  "objective-c",
+  "objective-cpp",
+]);
+
+const NO_OPT_AUTO_FILETYPES: ReadonlySet<string> = new Set([
+  "go",
+  "java",
+  "javascript",
+  "sql",
+  "mlir",
+]);
+
+/** Build Step 1 presets for `vice.compare`, gated by compiler and source filetype. */
 export function buildComparePresets(opts: {
   compilerId: string;
   isSavedFile: boolean;
+  filetype?: string;
+  hasExtraArgs?: boolean;
   availableCompilers?: ReadonlySet<string>;
 }): ComparePresetItem[] {
   const items: ComparePresetItem[] = [];
-  const optSupported = supportsOptLevelClient(opts.compilerId);
+  const rawComp = opts.compilerId.trim().toLowerCase();
+  const ft = typeof opts.filetype === "string" ? opts.filetype.trim().toLowerCase() : "";
+  const optSupported =
+    !rawComp || rawComp === "auto"
+      ? !NO_OPT_AUTO_FILETYPES.has(ft)
+      : supportsOptLevelClient(opts.compilerId);
   const compLabel = opts.compilerId || "auto";
 
   if (optSupported) {
@@ -2923,25 +3113,30 @@ export function buildComparePresets(opts: {
     });
   }
 
-  const avail = opts.availableCompilers;
-  const hasClang = !avail || avail.has("clang");
-  const hasGcc = !avail || avail.has("gcc");
-  const clangGccMissing: string[] = [];
-  if (!hasClang) {
-    clangGccMissing.push("clang");
+  const showClangGcc = !ft || C_FAMILY_FILETYPES.has(ft);
+  if (showClangGcc) {
+    const avail = opts.availableCompilers;
+    const hasClang = !avail || avail.has("clang");
+    const hasGcc = !avail || avail.has("gcc");
+    const clangGccMissing: string[] = [];
+    if (!hasClang) {
+      clangGccMissing.push("clang");
+    }
+    if (!hasGcc) {
+      clangGccMissing.push("gcc");
+    }
+    items.push({
+      id: "preset:clang-gcc",
+      label: "$(arrow-swap) clang vs gcc",
+      description:
+        clangGccMissing.length > 0
+          ? `unavailable (${clangGccMissing.join(", ")} not installed)`
+          : opts.hasExtraArgs
+            ? "Compare LLVM Clang against GCC (preserves current flags)"
+            : "Compare LLVM Clang against GCC",
+      disabled: clangGccMissing.length > 0,
+    });
   }
-  if (!hasGcc) {
-    clangGccMissing.push("gcc");
-  }
-  items.push({
-    id: "preset:clang-gcc",
-    label: "$(arrow-swap) clang vs gcc",
-    description:
-      clangGccMissing.length > 0
-        ? `unavailable (${clangGccMissing.join(", ")} not installed)`
-        : "Compare LLVM Clang against GCC",
-    disabled: clangGccMissing.length > 0,
-  });
 
   items.push({
     id: "preset:git-head",

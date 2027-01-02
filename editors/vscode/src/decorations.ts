@@ -12,6 +12,7 @@ import {
   RemarkKind,
   SourceHeatDecoration,
   TextSpan,
+  shiftDiffCueLines,
 } from "./protocol";
 
 /** After-line remark colours matching the Vim/Neovim ViceRemark* defaults. */
@@ -293,6 +294,7 @@ export class ViceDecorationManager implements vscode.Disposable {
   public applyDiffCues(
     editor: vscode.TextEditor | undefined,
     cues: DiffResult["left_cues"],
+    lineOffset = 0,
   ): void {
     if (!editor) {
       return;
@@ -300,12 +302,11 @@ export class ViceDecorationManager implements vscode.Disposable {
     const added: vscode.Range[] = [];
     const removed: vscode.Range[] = [];
     const changed: vscode.Range[] = [];
-    for (const [lineStr, kind] of Object.entries(cues)) {
-      const lnum = Number.parseInt(lineStr, 10);
-      if (!Number.isFinite(lnum) || lnum < 1 || lnum > editor.document.lineCount) {
+    for (const { line0, kind } of shiftDiffCueLines(cues, lineOffset)) {
+      if (line0 < 0 || line0 >= editor.document.lineCount) {
         continue;
       }
-      const range = new vscode.Range(lnum - 1, 0, lnum - 1, 0);
+      const range = new vscode.Range(line0, 0, line0, 0);
       if (kind === "added") {
         added.push(range);
       } else if (kind === "removed") {
