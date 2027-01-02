@@ -478,3 +478,212 @@ test("rename migration, untitled handoff, and persisted pane validation behave s
   assert.deepEqual(parsed[1].extraArgs, ["-O1"]); // NUL arg stripped
   assert.equal(parsed[2].sourceUriStr, "vscode-remote://ssh-remote+host/work/r.rs");
 });
+
+test("multi-block LLVM IR, MLIR, Mach-O local labels, and objdump hex offsets preserve function bounds", () => {
+  // Multi-block LLVM IR: column-0 basic-block labels must NOT split enclosing `define`.
+  const llvmIr = [
+    "define i32 @foo(i32 %x) {", // 0
+    "entry:", // 1
+    "  %c = icmp sgt i32 %x, 0", // 2
+    "  br i1 %c, label %if.then, label %exit", // 3
+    "if.then:", // 4
+    "  %r = add i32 %x, 1", // 5
+    "  br label %exit", // 6
+    "exit:", // 7
+    "  ret i32 %x", // 8
+    "}", // 9
+    "define i32 @bar(i32 %x) {", // 10
+    "entry:", // 11
+    "  ret i32 %x", // 12
+    "}", // 13
+  ];
+  assert.deepEqual(inferEnclosingFunctionBounds(llvmIr, 5), { startLine0: 0, endLine0: 9 });
+  assert.deepEqual(
+    findRegisterOrSsaSpans(llvmIr, 2, 21).map((s) => s.line),
+    [0, 2, 5, 8],
+  );
+  assert.deepEqual(inferEnclosingFunctionBounds(llvmIr, 12), { startLine0: 10, endLine0: 13 });
+
+  // Multi-block MLIR: `^bb0:` / `^bb1:` must NOT split enclosing `func.func`.
+  const mlir = [
+    "func.func @add(%arg0: i32) -> i32 {", // 0
+    "^bb0:", // 1
+    "  cf.br ^bb1", // 2
+    "^bb1:", // 3
+    "  return %arg0 : i32", // 4
+    "}", // 5
+    "func.func @other(%arg0: i32) -> i32 {", // 6
+    "  return %arg0 : i32", // 7
+    "}", // 8
+  ];
+  assert.deepEqual(inferEnclosingFunctionBounds(mlir, 4), { startLine0: 0, endLine0: 5 });
+  assert.deepEqual(
+    findRegisterOrSsaSpans(mlir, 4, 10).map((s) => s.line),
+    [0, 4],
+  );
+
+  // Mach-O local labels (`Ltmp0:`, `Lfunc_begin0:`, `l_str:`, `lC0:`, `ltmp0:`).
+  const macho = [
+    "_my_func:", // 0
+    "Lfunc_begin0:", // 1
+    "  mov eax, edi", // 2
+    "Ltmp0:", // 3
+    "  add eax, 1", // 4
+    "l_str:", // 5
+    "lC0:", // 6
+    "ltmp0:", // 7
+    "  ret", // 8
+    "_other:", // 9
+    "  mov eax, 9", // 10
+  ];
+  assert.deepEqual(inferEnclosingFunctionBounds(macho, 4), { startLine0: 0, endLine0: 8 });
+  assert.deepEqual(
+    findRegisterOrSsaSpans(macho, 2, 7).map((s) => s.line),
+    [2, 4],
+  );
+
+  // Unindented objdump hex offsets must NOT split function bounds.
+  const objOffsets = [
+    "0000000000000000 <alpha>:", // 0
+    "0: 89 f8 mov eax, edi", // 1
+    "1a4: mov eax, ebx", // 2
+    "0000000000000010 <beta>:", // 3
+    "10: mov eax, esi", // 4
+  ];
+  assert.deepEqual(inferEnclosingFunctionBounds(objOffsets, 2), { startLine0: 0, endLine0: 2 });
+  assert.deepEqual(
+    findRegisterOrSsaSpans(objOffsets, 2, 10).map((s) => s.line),
+    [1, 2],
+  );
+  // Real hex-named function label `dead:` still acts as a boundary.
+  const hexNameFn = ["dead:", "  mov eax, 1", "cafe:", "  mov eax, 2"];
+  assert.deepEqual(inferEnclosingFunctionBounds(hexNameFn, 1), { startLine0: 0, endLine0: 1 });
+  assert.deepEqual(inferEnclosingFunctionBounds(hexNameFn, 3), { startLine0: 2, endLine0: 3 });
+});
+
+test("remapRenamedUri normalizes Windows casing, %3A drive encoding, and separators", () => {
+  assert.equal(remapRenamedUri("", "file:///a", "file:///b"), null);
+  assert.equal(remapRenamedUri("file:///a", "", "file:///b"), null);
+  assert.equal(remapRenamedUri("file:///a", "file:///a", ""), null);
+
+  // Windows %3A vs :, drive letter casing, and destination casing preservation.
+  assert.equal(
+    remapRenamedUri(
+      "file:///C%3A/Repo/src/Main.cpp",
+      "file:///c:/repo/src",
+      "file:///C:/Repo/core",
+      "win32",
+    ),
+    "file:///C:/Repo/core/Main.cpp",
+  );
+  // Backslash separators
+  assert.equal(
+    remapRenamedUri(
+      "C:\\Repo\\src\\sub\\file.cpp",
+      "c:\\repo\\src",
+      "C:\\Repo\\core",
+      "win32",
+    ),
+    "C:/Repo/core/sub/file.cpp",
+  );
+  // Exact file rename case-insensitive
+  assert.equal(
+    remapRenamedUri(
+      "file:///c%3A/Repo/Old.cpp",
+      "file:///C:/repo/old.cpp",
+      "file:///C:/Repo/New.cpp",
+      "win32",
+    ),
+    "file:///C:/Repo/New.cpp",
+  );
+  // Segment boundary enforced on win32 (`src` must NOT match `src2`)
+  assert.equal(
+    remapRenamedUri(
+      "file:///C:/Repo/src2/Main.cpp",
+      "file:///c:/repo/src",
+      "file:///C:/Repo/core",
+      "win32",
+    ),
+    null,
+  );
+  // Case-only no-op on win32 returns null
+  assert.equal(
+    remapRenamedUri(
+      "file:///c:/repo/a.cpp",
+      "file:///C%3A/Repo/a.cpp",
+      "file:///c:/repo/a.cpp",
+      "win32",
+    ),
+    null,
+  );
+});
+
+test("parsePersistedPanes rejects malformed types, prototype-polluted objects, oversized fields, and control chars", () => {
+  assert.deepEqual(parsePersistedPanes(null), []);
+  assert.deepEqual(parsePersistedPanes(undefined), []);
+  assert.deepEqual(parsePersistedPanes({}), []);
+  assert.deepEqual(parsePersistedPanes("not-an-array"), []);
+
+  const inherited = Object.create({
+    asmUriStr: "vice://output/vscode_pane_99/inh.s",
+    sourceUriStr: "file:///workspace/inh.cpp",
+    compilerId: "clang",
+    extraArgs: ["-O2"],
+    languageId: "cpp",
+  });
+
+  const manyArgs = Array.from({ length: 80 }, (_, i) => `-DARG_${i}=1`);
+  const parsed = parsePersistedPanes([
+    null,
+    42,
+    ["vice://output/vscode_pane_1/a.s", "file:///a.c", "clang"],
+    inherited,
+    // Oversized URIs (>2048)
+    {
+      asmUriStr: `vice://output/vscode_pane_2/${"a".repeat(2050)}.s`,
+      sourceUriStr: "file:///workspace/a.c",
+      compilerId: "clang",
+    },
+    {
+      asmUriStr: "vice://output/vscode_pane_3/a.s",
+      sourceUriStr: `file:///workspace/${"b".repeat(2050)}.c`,
+      compilerId: "clang",
+    },
+    // Oversized compilerId (>128)
+    {
+      asmUriStr: "vice://output/vscode_pane_4/a.s",
+      sourceUriStr: "file:///workspace/a.c",
+      compilerId: "c".repeat(129),
+    },
+    // Control chars in extraArgs (\r, \n, ESC) and oversized args (>512 chars / >64 count)
+    {
+      asmUriStr: "vice://output/vscode_pane_5/ok.s",
+      sourceUriStr: "file:///workspace/ok.c",
+      compilerId: "clang",
+      extraArgs: ["-O2", "bad\narg", "bad\rarg", "bad\x1barg", "x".repeat(513), ...manyArgs],
+    },
+  ]);
+
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].asmUriStr, "vice://output/vscode_pane_5/ok.s");
+  assert.equal(parsed[0].extraArgs.length, 64);
+  assert.equal(parsed[0].extraArgs[0], "-O2");
+  assert.equal(parsed[0].extraArgs[1], "-DARG_0=1");
+
+  // composeEolBadges ignores prototype keys such as "toString" / "__proto__" via Object.hasOwn.
+  const badges = composeEolBadges(
+    [],
+    [
+      {
+        line: 0,
+        kind: "toString",
+        label: "proto test",
+        hover: ["proto hover"],
+        count: 1,
+      },
+    ],
+  );
+  assert.equal(badges.length, 1);
+  assert.equal(badges[0].kind, "neutral");
+});
+
