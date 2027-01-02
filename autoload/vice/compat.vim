@@ -331,7 +331,23 @@ function! vice#compat#set_heat_overlay(bufnr, overlay, active) abort
   return l:is_active
 endfunction
 
+function! vice#compat#forget_buffer(bufnr) abort
+  let l:bkey = string(a:bufnr)
+  if has_key(s:saved_sync_items, l:bkey)
+    call remove(s:saved_sync_items, l:bkey)
+  endif
+  if has_key(s:heat_active_bufs, l:bkey)
+    call remove(s:heat_active_bufs, l:bkey)
+  endif
+  call s:prune_heat_sync_caches()
+endfunction
+
+function! vice#compat#has_cached_sync(bufnr) abort
+  return has_key(s:saved_sync_items, string(a:bufnr))
+endfunction
+
 function! vice#compat#clear_highlights(bufnr) abort
+  call s:prune_heat_sync_caches()
   let l:bkey = string(a:bufnr)
   if has_key(s:saved_sync_items, l:bkey)
     call remove(s:saved_sync_items, l:bkey)
@@ -339,7 +355,10 @@ function! vice#compat#clear_highlights(bufnr) abort
   call s:clear_sync_render(a:bufnr)
 endfunction
 
+" Replaces any existing sync highlights on a:bufnr with a:items (or defers
+" rendering while a heat overlay is active on a:bufnr).
 function! vice#compat#highlight_lines(bufnr, items) abort
+  call s:prune_heat_sync_caches()
   if !bufexists(a:bufnr)
     return
   endif
@@ -713,13 +732,16 @@ function! vice#compat#show_peek(lines, ft, ...) abort
   if has('nvim') && exists('*nvim_open_win') && !empty(nvim_list_uis())
     let l:split_lines = vice#compat#split_lines(a:lines)
     let l:buf = nvim_create_buf(v:false, v:true)
+    call setbufvar(l:buf, '&buftype', 'nofile')
+    call setbufvar(l:buf, '&swapfile', 0)
+    call setbufvar(l:buf, '&modeline', 0)
+    call setbufvar(l:buf, '&bufhidden', 'wipe')
     call nvim_buf_set_lines(l:buf, 0, -1, v:false, l:split_lines)
     call setbufvar(l:buf, '&filetype', l:ft)
     call setbufvar(l:buf, '&modifiable', 0)
-    call setbufvar(l:buf, '&bufhidden', 'wipe')
-    call setbufvar(l:buf, '&modeline', 0)
     let l:cfg = vice#compat#compute_hover_layout(l:split_lines, &columns, &lines, screenrow(), screencol())
     let s:hover_winid = nvim_open_win(l:buf, v:false, l:cfg)
+    let l:wid = s:hover_winid
     let s:hover_origin_buf = l:origin_buf
     let s:hover_origin_line = l:origin_line
     silent! call win_execute(s:hover_winid, 'setlocal nowrap nospell nonumber norelativenumber')
@@ -728,7 +750,7 @@ function! vice#compat#show_peek(lines, ft, ...) abort
     augroup ViceHoverClose
       autocmd!
       autocmd CursorMoved,CursorMovedI,InsertEnter,WinEnter * call s:maybe_close_hover()
-      autocmd BufLeave * call timer_start(0, {-> s:maybe_close_hover()})
+      execute 'autocmd BufLeave * call timer_start(0, {-> s:hover_winid == ' . l:wid . ' ? s:maybe_close_hover() : 0})'
       execute 'autocmd BufWipeout <buffer=' . l:buf . '> call vice#compat#close_hover()'
     augroup END
     return
@@ -736,7 +758,7 @@ function! vice#compat#show_peek(lines, ft, ...) abort
 
   if !has('nvim') && exists('*popup_atcursor') && has('popupwin')
     try
-      let s:hover_winid = popup_atcursor(a:lines, {
+      let s:hover_winid = popup_atcursor(vice#compat#split_lines(a:lines), {
             \ 'border': [],
             \ 'padding': [0, 1, 0, 1],
             \ 'moved': 'any',
@@ -1060,9 +1082,8 @@ function! vice#compat#set_jumps(bufnr, gutter_map) abort
   return l:applied
 endfunction
 
-function! vice#compat#clear_heatmap(bufnr) abort
+function! s:clear_heatmap_render(bufnr) abort
   if !bufexists(a:bufnr)
-    call vice#compat#set_heat_overlay(a:bufnr, 'heatmap', 0)
     return
   endif
   if has('nvim')
@@ -1073,6 +1094,10 @@ function! vice#compat#clear_heatmap(bufnr) abort
       silent! call prop_remove({'type': 'ViceHeatProp', 'bufnr': a:bufnr, 'all': 1})
     endif
   endif
+endfunction
+
+function! vice#compat#clear_heatmap(bufnr) abort
+  call s:clear_heatmap_render(a:bufnr)
   call vice#compat#set_heat_overlay(a:bufnr, 'heatmap', 0)
 endfunction
 
@@ -1080,8 +1105,9 @@ function! vice#compat#set_heatmap(bufnr, metrics) abort
   if !bufexists(a:bufnr)
     return 0
   endif
-  call vice#compat#clear_heatmap(a:bufnr)
+  call s:clear_heatmap_render(a:bufnr)
   if empty(a:metrics)
+    call vice#compat#set_heat_overlay(a:bufnr, 'heatmap', 0)
     return 0
   endif
 
