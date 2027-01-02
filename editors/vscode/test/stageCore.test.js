@@ -117,6 +117,25 @@ test("stageCore rejects missing source, symlink source, nested dest, and missing
     }
     if (hasSymlink) {
       assert.throws(() => stageCore({ srcDir: symSrc, destDir: dest }), /symlink source/);
+
+      // Non-existent dest traversing a symlink into source must fail.
+      const symLinkToSrc = path.join(tmp, "link-to-src");
+      fs.symlinkSync(validSrc, symLinkToSrc, "dir");
+      assert.throws(
+        () => stageCore({ srcDir: validSrc, destDir: path.join(symLinkToSrc, "nested", "out") }),
+        /must not be inside source/,
+      );
+
+      // Required file behind a symlinked intermediate directory must fail.
+      const realDataDir = path.join(tmp, "real-data");
+      writeFile(path.join(realDataDir, "opcodes.json"), "{}");
+      const symDataSrc = path.join(tmp, "sym-data-src");
+      writeFile(path.join(symDataSrc, "__main__.py"), "");
+      fs.symlinkSync(realDataDir, path.join(symDataSrc, "data"), "dir");
+      assert.throws(
+        () => stageCore({ srcDir: symDataSrc, destDir: dest }),
+        /must not be a symlink/,
+      );
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

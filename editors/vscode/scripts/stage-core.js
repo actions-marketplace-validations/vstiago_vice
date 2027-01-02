@@ -25,6 +25,55 @@ function isPathInside(parent, child) {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+function resolveRealOrParent(targetPath) {
+  let cur = path.resolve(targetPath);
+  const tail = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return path.join(real, ...tail.reverse());
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) {
+        return path.resolve(targetPath);
+      }
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function assertRegularFileInsideNoSymlinks(rootDir, realRootDir, relFile, label) {
+  const parts = relFile.split(/[\\/]+/).filter((p) => p.length > 0);
+  if (parts.length === 0 || parts.some((p) => p === "." || p === "..") || path.isAbsolute(relFile)) {
+    throw new Error(`Invalid required file path (${label}): ${relFile}`);
+  }
+  let cur = rootDir;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = path.join(cur, parts[i]);
+    let stat;
+    try {
+      stat = fs.lstatSync(cur);
+    } catch {
+      throw new Error(`Required file missing from ${label}: ${relFile}`);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Required path component must not be a symlink (${label}): ${relFile}`);
+    }
+    const isLast = i === parts.length - 1;
+    if (isLast && !stat.isFile()) {
+      throw new Error(`Required file must be a regular file (${label}): ${relFile}`);
+    }
+    if (!isLast && !stat.isDirectory()) {
+      throw new Error(`Required path parent must be a directory (${label}): ${relFile}`);
+    }
+  }
+  const realCandidate = fs.realpathSync(cur);
+  if (!isPathInside(realRootDir, realCandidate)) {
+    throw new Error(`Required file escapes ${label}: ${relFile}`);
+  }
+}
+
 function stageCore(options = {}) {
   const srcDir = path.resolve(options.srcDir || DEFAULT_SRC_DIR);
   const destDir = path.resolve(options.destDir || DEFAULT_DEST_DIR);
@@ -33,7 +82,7 @@ function stageCore(options = {}) {
   let srcStat;
   try {
     srcStat = fs.lstatSync(srcDir);
-  } catch (err) {
+  } catch {
     throw new Error(`Source directory not found: ${srcDir}`);
   }
   if (srcStat.isSymbolicLink()) {
@@ -44,22 +93,14 @@ function stageCore(options = {}) {
   }
 
   const realSrcDir = fs.realpathSync(srcDir);
-  if (isPathInside(srcDir, destDir) || isPathInside(realSrcDir, destDir)) {
+  const realDestDir = resolveRealOrParent(destDir);
+  if (isPathInside(srcDir, destDir) || isPathInside(realSrcDir, realDestDir)) {
     throw new Error(`Destination directory must not be inside source directory: ${destDir}`);
   }
 
-  // Verify required entry/data files exist as regular files before wiping destDir.
+  // Verify required entry/data files exist as regular files inside srcDir with no symlink hops.
   for (const relFile of requiredFiles) {
-    const candidate = path.join(srcDir, relFile);
-    let stat;
-    try {
-      stat = fs.lstatSync(candidate);
-    } catch {
-      throw new Error(`Required file missing from source directory: ${relFile}`);
-    }
-    if (!stat.isFile() || stat.isSymbolicLink()) {
-      throw new Error(`Required file must be a regular file: ${relFile}`);
-    }
+    assertRegularFileInsideNoSymlinks(srcDir, realSrcDir, relFile, "source directory");
   }
 
   fs.rmSync(destDir, { recursive: true, force: true });
@@ -103,6 +144,11 @@ function stageCore(options = {}) {
   }
 
   copyRecursive(srcDir, destDir);
+
+  const realPostDestDir = fs.realpathSync(destDir);
+  for (const relFile of requiredFiles) {
+    assertRegularFileInsideNoSymlinks(destDir, realPostDestDir, relFile, "destination directory");
+  }
 
   return { srcDir, destDir, copiedFiles, skippedSymlinks };
 }

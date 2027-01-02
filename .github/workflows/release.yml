@@ -212,6 +212,7 @@ jobs:
                       [
                           sys.executable,
                           "-s",
+                          "-P",
                           "-c",
                           "import os, vice_core; print(os.path.realpath(vice_core.__file__))",
                       ],
@@ -225,13 +226,13 @@ jobs:
                   if not loaded.startswith(os.path.realpath(bundled) + os.sep):
                       raise SystemExit(f"Expected bundled vice_core import, got: {loaded}")
                   subprocess.run(
-                      [sys.executable, "-s", "-m", "vice_core", "--version"],
+                      [sys.executable, "-s", "-P", "-m", "vice_core", "--version"],
                       cwd=tmp,
                       env=env,
                       check=True,
                   )
                   subprocess.run(
-                      [sys.executable, "-s", "-m", "vice_core", "explain", "imul", "--format", "json"],
+                      [sys.executable, "-s", "-P", "-m", "vice_core", "explain", "imul", "--format", "json"],
                       cwd=tmp,
                       env=env,
                       check=True,

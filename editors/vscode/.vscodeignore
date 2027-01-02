@@ -7,3 +7,7 @@ tsconfig.json
 *.vsix
 node_modules/**
 !bundled/**
+bundled/**/__pycache__/**
+bundled/**/*.pyc
+bundled/**/*.pyo
+bundled/**/*.pyd
