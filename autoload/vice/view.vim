@@ -1930,7 +1930,8 @@ function! s:is_likely_elided(sess, pane, src_line) abort
   if type(get(a:pane, 'last_result', v:null)) != v:t_dict || !get(a:pane.last_result, 'ok', 0)
     return 0
   endif
-  let l:s2a = get(get(a:pane.last_result, 'mappings', {}), 'source_to_asm', {})
+  let l:mappings = get(a:pane.last_result, 'mappings', {})
+  let l:s2a = type(l:mappings) == v:t_dict ? get(l:mappings, 'source_to_asm', {}) : {}
   if type(l:s2a) != v:t_dict || empty(l:s2a)
     return 0
   endif
@@ -1975,7 +1976,8 @@ function! vice#view#peek_lines_for(sess, pane, src_line) abort
   if empty(a:pane) || type(get(a:pane, 'last_result', v:null)) != v:t_dict || !get(a:pane.last_result, 'ok', 0)
     return []
   endif
-  let l:s2a = get(get(a:pane.last_result, 'mappings', {}), 'source_to_asm', {})
+  let l:mappings = get(a:pane.last_result, 'mappings', {})
+  let l:s2a = type(l:mappings) == v:t_dict ? get(l:mappings, 'source_to_asm', {}) : {}
   let l:asm_lnums = type(l:s2a) == v:t_dict ? get(l:s2a, string(a:src_line), []) : []
   let l:all_lines = get(a:pane.last_result, 'lines', [])
 
@@ -2024,7 +2026,8 @@ function! vice#view#peek_line() abort
       call vice#compat#notify('No compiled output available to peek.', 'warn')
       return []
     endif
-    let l:a2s = get(get(l:pane.last_result, 'mappings', {}), 'asm_to_source', {})
+    let l:mappings = get(l:pane.last_result, 'mappings', {})
+    let l:a2s = type(l:mappings) == v:t_dict ? get(l:mappings, 'asm_to_source', {}) : {}
     let l:loc = type(l:a2s) == v:t_dict ? get(l:a2s, string(l:cur_line), v:null) : v:null
     if type(l:loc) == v:t_dict && get(l:loc, 'file_id', -1) == 0
       let l:src_line = s:to_int(get(l:loc, 'line', 0), 0)
@@ -2068,7 +2071,8 @@ function! vice#view#cursor_summary(...) abort
     if type(get(l:pane, 'last_result', v:null)) != v:t_dict || !get(l:pane.last_result, 'ok', 0)
       return ''
     endif
-    let l:a2s = get(get(l:pane.last_result, 'mappings', {}), 'asm_to_source', {})
+    let l:mappings = get(l:pane.last_result, 'mappings', {})
+    let l:a2s = type(l:mappings) == v:t_dict ? get(l:mappings, 'asm_to_source', {}) : {}
     let l:loc = type(l:a2s) == v:t_dict ? get(l:a2s, string(l:lnum), v:null) : v:null
     if type(l:loc) != v:t_dict
       return ''
@@ -2111,7 +2115,8 @@ function! vice#view#cursor_summary(...) abort
     endfor
   endif
 
-  let l:s2a = get(get(l:pane.last_result, 'mappings', {}), 'source_to_asm', {})
+  let l:mappings = get(l:pane.last_result, 'mappings', {})
+  let l:s2a = type(l:mappings) == v:t_dict ? get(l:mappings, 'source_to_asm', {}) : {}
   let l:asm_lnums = type(l:s2a) == v:t_dict ? get(l:s2a, string(l:lnum), []) : []
   if !empty(l:asm_lnums)
     let l:insns = s:count_mapped_insns(l:pane.last_result, l:asm_lnums)
