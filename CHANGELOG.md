@@ -10,35 +10,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [0.10.0] - 2027-01-02 — M18 Release
 
 ### Added & Changed
-- **Shared Indexing, Multi-Build DB Switcher & Elided-Line Classification (`#411`, `#412`, `#413`)**:
+- **Shared Indexing, Multi-Build DB Switcher & Elided-Line Classification (#411, #412, #413)**:
   - Added `src/vice_core/symbols.py` and the `pane_symbols` JSON-RPC handler extracting function spans and per-function label definitions/references across all 28 built-in adapters.
   - Added `src/vice_core/opt_level.py` and the `rewrite_opt_level` RPC helper for safe, policy-aligned optimization-level flag rewriting.
   - Added the async, trust-gated `list_compile_dbs` RPC handler and optional `CompileRequest.compile_db_path` override for explicit `compile_commands.json` switching (blocked in untrusted MCP calls).
-  - Added pure stdlib `classify_elided_lines()` / `elided_lines` classification in `src/vice_core/source_cost.py` (with optional `source_text` and `language` on the `source_cost` RPC) for opt-in dimming of dead or optimized-out source lines.
-- **VS Code Zero-Friction Onboarding, Bundled Engine & Native Chrome (`#404`, `#405`)**:
+  - Added pure stdlib `classify_elided_lines()` / `elided_lines` classification in `src/vice_core/source_cost.py` (with optional `source_text` and `language` on the `source_cost` RPC) for opt-in dimming of source lines with no directly attributed code (possibly folded, if-converted, hoisted, or elided).
+- **VS Code Zero-Friction Onboarding, Bundled Engine & Native Chrome (#404, #405)**:
   - Added a zero-dependency staging script (`editors/vscode/scripts/stage-core.js`, `npm run package:stage`) to bundle `src/vice_core/` into the `.vsix` package alongside zero-install Python 3.11+ discovery, guided recovery prompts, and engine health reporting.
   - Added native VS Code discoverability chrome (`editor/title` buttons, context menus, keybindings, and a 3-step Getting Started walkthrough) and 3-tier TextMate grammars (`vice-asm`, `vice-ir`, `vice-bytecode`) with compiler-output routing.
-- **VS Code Native IDE Ergonomics, Source Hover & Visual Layering (`#407`, `#408`, `#409`)**:
-  - Replaced per-line CodeLens with clickable function-level CodeLens (reveal assembly / compare vs `-O0`) and added 0 ms source-line hover previews with safe RFC 3986 command URIs and cache tagging.
+- **VS Code Native IDE Ergonomics, Source Hover & Visual Layering (#407, #408, #409)**:
+  - Replaced per-line CodeLens with clickable function-level CodeLens (`N insns · M BB | Focus`) and added 0 ms source-line hover previews (`Reveal in Assembly` / `Compare vs -O0`) with safe RFC 3986 command URIs and cache tagging.
   - Upgraded the VS Code Status Bar into an Action Hub QuickPick and replaced raw Compare/Trust prompts with preset-driven compare (`-O0 vs -O3`, `-O0 vs -O2`, `Clang vs GCC`, `Current vs Git HEAD`, plus 2-step custom picker), bounded flag history, and an untrusted-workspace banner.
   - Unified the EOL badge composer, added Heat-vs-Sync mutual exclusion, scoped register highlights to the enclosing function (arch-aware across IR/MLIR/Mach-O/ELF/COFF), and hardened rename, reload, and untitled-buffer session resilience.
-- **Native Vim, Neovim & Emacs Ergonomics & Cross-Editor Navigation (`#415`, `#416`, `#417`)**:
-  - Upgraded `editors/emacs/vice.el` into an idiomatic package with `vice-mode`, `vice-command-map`, `font-lock`, `imenu`, `outline`, `eldoc`, bidirectional cursor sync, stale-output dimming, Python 3.11+ fallback, `xref` integration, Build DB selector, and `vice-dim-dead-lines`.
+- **Native Vim, Neovim & Emacs Ergonomics & Cross-Editor Navigation (#415, #416, #417)**:
+  - Upgraded `editors/emacs/vice.el` into an idiomatic package with `vice-mode`, `vice-command-map`, `font-lock`, `imenu`, `outline`, `eldoc`, bidirectional cursor sync, stale-output dimming, and safe Python 3.11+ fallback.
   - Added `:ViceOpt` (`<Plug>(ViceOptCycle)`), pre-filled `<Plug>(ViceFlags)`, `:ViceCompiler`, `:VicePeek`, Heat-vs-Sync mutual exclusion, and `vice#view#cursor_summary()` for Vim 8.2 `'statusline'` integration across Vim and Neovim.
-  - Wired `pane_symbols` navigation (`gr` / `gO` in Vim/Neovim, `xref` in Emacs, symbol navigation in VS Code), workspace `compile_commands.json` Build DB pickers (`:ViceBuildDir` / Emacs / VS Code), and opt-in dead-line dimming (`:ViceToggleDeadLines`, `vice-dim-dead-lines`, `vice.dimDeadLines`) across all four editors.
-- **Website, Extension Metadata, Docs & Release Tooling (`#397`–`#402`, `#419`)**:
+  - Wired `pane_symbols` navigation (`gr` / `gO` in Vim/Neovim, `xref` in Emacs, symbol navigation in VS Code), workspace `compile_commands.json` Build DB pickers (`:ViceBuildDir`, `vice-select-build-db`, VS Code QuickPick), and opt-in elided-line dimming (`:ViceToggleDeadLines`, `vice-toggle-dead-lines` / `vice-dim-dead-lines`, `vice.dimDeadLines`) across all four editors.
+- **Website, Extension Metadata, Docs & Release Tooling (#397–#402, #419)**:
   - Added `website/editors.html` for VS Code & Emacs documentation, refreshed homepage links, `og-card.png`, and social metadata, and added `tests/unit/test_website_and_metadata.py` to enforce cross-client docs/metadata parity.
-  - Audited and synced M18 documentation across `doc/vice.txt`, regenerated `website/docs.html`, `website/index.html`, `README.md`, `editors/vscode/README.md`, `editors/emacs/README.md`, and `docs/WBS.md`.
-  - Switched Open VSX publishing to OIDC Trusted Publishing (`#397`), bumped `actions/github-script` to `v9` (`#399`), and consolidated macOS CI jobs (`#401`).
+  - Audited and synced M18 documentation across `doc/vice.txt` (regenerated `website/docs.html`), `website/index.html`, `README.md`, `editors/vscode/README.md`, `editors/emacs/README.md`, and `docs/WBS.md`.
+  - Switched Open VSX publishing to OIDC Trusted Publishing (#397), bumped `actions/github-script` to `v9` (#399), and consolidated macOS CI jobs (#401).
 
-### Fixed & Hardened
-- **Pre-release Review Polish & Stability (`#447`)**:
+### Fixed
+- **Pre-release Review Polish & Stability (#447)**:
   - Tightened `source_cost` elided-line scanning, Python disassembly header matching, `vice cost` language forwarding, symbol/opt-level edge cases, build-DB error reporting, and `vice-core` input validation.
   - Hardened VS Code post-await abort cleanup, `build-db` staleness guards, and large-stderr test awaiting; hardened Emacs Windows Store stub detection and `invocation-directory` fallback; and gated Vim build-DB notices on updated pane count.
-- **Security & Trust Boundaries**:
-  - Preserved strict workspace confinement, symlink refusal, and trust verification for `list_compile_dbs` and `CompileRequest.compile_db_path`, blocking caller-supplied `compile_db_path` overrides in untrusted MCP requests.
-  - Isolated VS Code bundled-core Python launches with `-P` / `PYTHONSAFEPATH`, enforced strict symlink checks during `.vsix` staging (`stage-core.js`), kept `vice.pythonPath` at application scope, and kept untrusted-workspace execution safeguards in place.
-  - Sanitized dynamic inputs across editor URI construction, Vim `feedkeys`, and RPC/symbol parsing, eliminated backtracking regexes in Elisp docstring checks (`#400`) and VS Code glue patterns, and kept `vice-core`, VS Code, and Emacs free of runtime third-party dependencies.
+
+### Security Hardening
+- Preserved strict workspace confinement, symlink refusal, and trust verification for `list_compile_dbs` and `CompileRequest.compile_db_path`, blocking caller-supplied `compile_db_path` overrides in untrusted MCP requests.
+- Isolated VS Code bundled-core Python launches with `-P` / `PYTHONSAFEPATH`, enforced strict symlink checks during `.vsix` staging (`stage-core.js`), kept `vice.pythonPath` at application scope, and kept untrusted-workspace execution safeguards in place.
+- Sanitized dynamic inputs across editor URI construction, Vim `feedkeys`, and RPC/symbol parsing, eliminated backtracking regexes in Elisp docstring checks (#400) and VS Code glue patterns, and kept `vice-core`, VS Code, and Emacs free of runtime third-party dependencies.
 
 ---
 
