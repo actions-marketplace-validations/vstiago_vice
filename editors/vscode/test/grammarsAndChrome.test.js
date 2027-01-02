@@ -9,6 +9,8 @@ const {
   EXTENSION_TO_FILETYPE,
   LANGUAGE_ID_MAP,
   OUTPUT_LANGUAGE_IDS,
+  classifyOpenTargetUri,
+  inferAutoOutputLanguageId,
   selectOutputLanguageId,
   withLanguageSwitchGuard,
 } = require("../dist/protocol");
@@ -142,25 +144,68 @@ test("selectOutputLanguageId covers every registered adapter ID and alias in reg
   assert.equal(selectOutputLanguageId(undefined, undefined), "vice-asm");
 });
 
-test("withLanguageSwitchGuard suppresses close window and always clears on resolve or reject", async () => {
-  const active = new Set();
+test("classifyOpenTargetUri allows file/untitled/vscode-remote and rejects unsafe schemes", () => {
+  assert.equal(classifyOpenTargetUri("file"), "file");
+  assert.equal(classifyOpenTargetUri("FILE"), "file");
+  assert.equal(classifyOpenTargetUri("untitled"), "untitled");
+  assert.equal(classifyOpenTargetUri("vscode-remote"), "remote");
+  assert.equal(classifyOpenTargetUri("VSCODE-REMOTE"), "remote");
+  for (const bad of ["vice", "http", "https", "command", "data", "javascript", ""]) {
+    assert.equal(classifyOpenTargetUri(bad), "reject", `Scheme '${bad}' must be rejected`);
+  }
+});
+
+test("inferAutoOutputLanguageId picks the expected initial grammar tier for auto mode", () => {
+  for (const ft of ["python", "java", "javascript", "lua", "sql"]) {
+    assert.equal(inferAutoOutputLanguageId(ft), "vice-bytecode", ft);
+  }
+  for (const ft of ["mlir", "glsl", "hlsl", "opencl"]) {
+    assert.equal(inferAutoOutputLanguageId(ft), "vice-ir", ft);
+  }
+  for (const ft of ["c", "cpp", "rust", "go", "zig", "cuda"]) {
+    assert.equal(inferAutoOutputLanguageId(ft), "vice-asm", ft);
+  }
+});
+
+test("withLanguageSwitchGuard ref-counts overlapping switches and clears on resolve or reject", async () => {
+  const active = new Map();
   const uri = "vice://output/pane_1/main.cpp.auto.s";
 
   const value = await withLanguageSwitchGuard(uri, active, async () => {
-    assert.equal(active.has(uri), true);
+    assert.equal(active.get(uri), 1);
     return "switched";
   });
   assert.equal(value, "switched");
   assert.equal(active.has(uri), false);
 
-  await assert.rejects(
-    () =>
-      withLanguageSwitchGuard(uri, active, async () => {
-        assert.equal(active.has(uri), true);
-        throw new Error("closed concurrently");
-      }),
-    /closed concurrently/,
-  );
+  // Overlapping concurrent switches keep the guard active until both unwind.
+  let releaseFirst;
+  let releaseSecond;
+  const firstDone = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const secondDone = new Promise((resolve) => {
+    releaseSecond = resolve;
+  });
+
+  const p1 = withLanguageSwitchGuard(uri, active, async () => {
+    await firstDone;
+    return "first";
+  });
+  assert.equal(active.get(uri), 1);
+
+  const p2 = withLanguageSwitchGuard(uri, active, async () => {
+    await secondDone;
+    throw new Error("second failed");
+  });
+  assert.equal(active.get(uri), 2);
+
+  releaseFirst();
+  assert.equal(await p1, "first");
+  assert.equal(active.get(uri), 1);
+
+  releaseSecond();
+  await assert.rejects(() => p2, /second failed/);
   assert.equal(active.has(uri), false);
 });
 
@@ -206,7 +251,7 @@ test("TextMate grammars are valid JSON, compile cleanly, avoid nested quantifier
     }
   }
 
-  // Targeted match checks against representative output shapes
+  // Targeted match checks against representative real parser output shapes
   const asm = JSON.parse(
     fs.readFileSync(path.join(VSCODE_DIR, "syntaxes", "vice-asm.tmLanguage.json"), "utf8"),
   );
@@ -217,6 +262,50 @@ test("TextMate grammars are valid JSON, compile cleanly, avoid nested quantifier
   assert.equal(new RegExp(hashComment.match).test("\tmov\tw0, #42"), false);
   assert.equal(new RegExp(hashComment.match).test("\tadd\tx0, x0, #0x10"), false);
 
+  const objdumpTab = asm.repository["objdump-header"].patterns.find(
+    (p) => p.name === "meta.instruction.objdump.vice-asm",
+  );
+  const tabMatch = new RegExp(objdumpTab.match).exec("       2: 0f af c7                     \timul\teax, edi");
+  assert.ok(tabMatch);
+  assert.equal(tabMatch[1], "2:");
+  assert.equal(tabMatch[2], "imul");
+
+  const objdumpSpaced = asm.repository["objdump-header"].patterns.find(
+    (p) => p.name === "meta.instruction.objdump.spaced.vice-asm",
+  );
+  const spacedMatch = new RegExp(objdumpSpaced.match).exec("     0: 89 f8                    mov eax, edi");
+  assert.ok(spacedMatch);
+  assert.equal(spacedMatch[1], "0:");
+  assert.equal(spacedMatch[2], "mov");
+
+  const objdumpLong = asm.repository["objdump-header"].patterns.find(
+    (p) => p.name === "meta.instruction.objdump.long.vice-asm",
+  );
+  const longMatch = new RegExp(objdumpLong.match).exec(
+    "     6: 66 2e 0f 1f 84 00 00 00 00 00 add eax, edi",
+  );
+  assert.ok(longMatch);
+  assert.equal(longMatch[1], "6:");
+  assert.equal(longMatch[2], "add");
+
+  const demangledLabel = asm.repository.labels.patterns.find(
+    (p) => p.name === "entity.name.function.label.demangled.vice-asm",
+  );
+  assert.ok(new RegExp(demangledLabel.match).test("vice_demo::square(int):"));
+  assert.equal(new RegExp(demangledLabel.match).test("  mov eax, ebx ; foo:"), false);
+
+  const asmHex = asm.repository.numbers.patterns.find((p) => p.name === "constant.numeric.hex.vice-asm");
+  assert.equal(new RegExp(asmHex.match).exec("\tadd\tx0, x0, #0x10")?.[0], "#0x10");
+  assert.equal(new RegExp(asmHex.match).exec("\tmovq\t$0x10, %rax")?.[0], "$0x10");
+  assert.equal(new RegExp(asmHex.match).exec("\tmov\tx0, -0x10")?.[0], "-0x10");
+
+  const asmBin = asm.repository.numbers.patterns.find((p) => p.name === "constant.numeric.binary.vice-asm");
+  assert.equal(new RegExp(asmBin.match).exec("\tand\tw0, w0, #0b101")?.[0], "#0b101");
+
+  const asmInt = asm.repository.numbers.patterns.find((p) => p.name === "constant.numeric.integer.vice-asm");
+  assert.equal(new RegExp(asmInt.match).exec("\tmov\tw0, #-1")?.[0], "#-1");
+  assert.equal(new RegExp(asmInt.match).test("#0x10"), false);
+
   const asmReg = asm.repository.registers.patterns.find(
     (p) => p.name === "variable.other.register.att.vice-asm",
   );
@@ -225,12 +314,14 @@ test("TextMate grammars are valid JSON, compile cleanly, avoid nested quantifier
   const asmGpu = asm.repository.registers.patterns.find(
     (p) => p.name === "variable.other.register.arm-rv-gpu.vice-asm",
   );
-  assert.ok(new RegExp(asmGpu.match).test("s_load_b128 s[0:3], s[4:5], 0x0"));
+  assert.equal(new RegExp(asmGpu.match).exec("s_load_b128 s[0:3], s[4:5], 0x0")?.[0], "s[0:3]");
   assert.ok(new RegExp(asmGpu.match).test("IMAD.MOV.U32 R1, RZ, RZ, c[0x0][0x28]"));
 
   const ir = JSON.parse(
     fs.readFileSync(path.join(VSCODE_DIR, "syntaxes", "vice-ir.tmLanguage.json"), "utf8"),
   );
+  const irIncludes = ir.patterns.map((p) => p.include);
+  assert.ok(irIncludes.indexOf("#opcodes") < irIncludes.indexOf("#keywords"));
   const irSsa = ir.repository.identifiers.patterns.find(
     (p) => p.name === "variable.other.ssa.vice-ir",
   );
@@ -238,6 +329,7 @@ test("TextMate grammars are valid JSON, compile cleanly, avoid nested quantifier
   const irDialect = ir.repository.opcodes.patterns.find(
     (p) => p.name === "support.function.dialect.vice-ir",
   );
+  assert.equal(new RegExp(irDialect.match).exec("  func.func @main()")?.[0], "func.func");
   assert.ok(new RegExp(irDialect.match).test("    %0 = memref.load %arg0[%iv] : memref<4xf32>"));
   const irSpirv = ir.repository.opcodes.patterns.find(
     (p) => p.name === "support.function.spirv.vice-ir",
@@ -251,19 +343,50 @@ test("TextMate grammars are valid JSON, compile cleanly, avoid nested quantifier
   const bc = JSON.parse(
     fs.readFileSync(path.join(VSCODE_DIR, "syntaxes", "vice-bytecode.tmLanguage.json"), "utf8"),
   );
+  const bcIncludes = bc.patterns.map((p) => p.include);
+  assert.ok(bcIncludes.indexOf("#headers") < bcIncludes.indexOf("#comments"));
+  assert.ok(bcIncludes.indexOf("#comments") < bcIncludes.indexOf("#ast-nodes"));
+  const bcHdr = bc.repository.headers.patterns.find(
+    (p) => p.name === "meta.section.header.vice-bytecode",
+  );
+  assert.ok(new RegExp(bcHdr.match).test("-- BYTECODE -- math.lua:1-3"));
+  const bcJavap = bc.repository.headers.patterns.find(
+    (p) => p.name === "meta.section.header.javap.vice-bytecode",
+  );
+  assert.ok(new RegExp(bcJavap.match).test("    Code:"));
+  assert.ok(new RegExp(bcJavap.match).test("    LineNumberTable:"));
+
+  const bcOffset = bc.repository.offsets.patterns.find(
+    (p) => p.name === "constant.numeric.offset.vice-bytecode",
+  );
+  assert.ok(new RegExp(bcOffset.match).test("  4 | >>   14  RETURN_VALUE"));
+  assert.ok(new RegExp(bcOffset.match).test("  4:1 |    2  LOAD_CONST  1"));
+  const bcLuajit = bc.repository.offsets.patterns.find(
+    (p) => p.name === "storage.modifier.line-tag.vice-bytecode",
+  );
+  assert.ok(new RegExp(bcLuajit.match).test("  0001  ADDVV    2   0   1"));
+  assert.ok(new RegExp(bcLuajit.match).test("  0002 [2] RET1     2   2"));
+
   const bcUpper = bc.repository.opcodes.patterns.find(
     (p) => p.name === "support.function.opcode.upper.vice-bytecode",
   );
   assert.ok(new RegExp(bcUpper.match).test("  4:1 |    2  LOAD_CONST  1"));
-  assert.ok(new RegExp(bcUpper.match).test("0001    ADDVV    2   0   1"));
+  assert.ok(new RegExp(bcUpper.match).test("  0001  ADDVV    2   0   1"));
   const bcJvm = bc.repository.opcodes.patterns.find(
     (p) => p.name === "support.function.opcode.jvm.vice-bytecode",
   );
   assert.ok(new RegExp(bcJvm.match).test("       1: invokespecial #1"));
+  assert.ok(new RegExp(bcJvm.match).test("       2: baload"));
+  assert.ok(new RegExp(bcJvm.match).test("       3: castore"));
   const bcV8 = bc.repository.opcodes.patterns.find(
     (p) => p.name === "support.function.opcode.v8.vice-bytecode",
   );
   assert.ok(new RegExp(bcV8.match).test("   18 S> 0x481e6c88390 @    0 : 0b 04  Ldar a1"));
+  const bcVdbe = bc.repository.opcodes.patterns.find(
+    (p) => p.name === "support.function.opcode.vdbe.vice-bytecode",
+  );
+  assert.ok(new RegExp(bcVdbe.match).test("0 | OpenRead 0 2 0 3"));
+  assert.ok(new RegExp(bcVdbe.match).test("4 | ResultRow 1 2 0"));
 });
 
 test("package.json contributes chrome, non-conflicting keybindings, walkthrough, and grammars safely", () => {
@@ -334,6 +457,7 @@ test("package.json contributes chrome, non-conflicting keybindings, walkthrough,
   assert.equal(wt.id, "vice.gettingStarted");
   assert.equal(wt.steps.length, 3);
   for (const step of wt.steps) {
+    assert.ok(step.description.includes("\n\n["), `Walkthrough step ${step.id} should separate command button with blank line`);
     assert.ok(step.media && typeof step.media.markdown === "string");
     const mdPath = path.join(VSCODE_DIR, step.media.markdown);
     assert.ok(fs.existsSync(mdPath), `Missing walkthrough markdown: ${step.media.markdown}`);
