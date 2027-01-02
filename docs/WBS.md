@@ -41,7 +41,7 @@
 
 ### [18.5] Documentation Sync & `v0.10.0` Release Prep — [#418](https://github.com/vstiago/vice/issues/418)
 - [x] `18.5.1` Update `website/editors.html`, `website/index.html`, `doc/vice.txt`, `website/docs.html` & extension READMEs for M18 — [#419](https://github.com/vstiago/vice/issues/419) · `P1` · `area:docs`
-- [ ] `18.5.2` Refresh demos/screenshots, verify full CI matrix, update `CHANGELOG.md` & cut `v0.10.0` — [#420](https://github.com/vstiago/vice/issues/420) · `P1` · `area:release`
+- [ ] `18.5.2` Refresh demos/screenshots, verify full CI matrix, update `CHANGELOG.md` & cut `v0.10.0` — [#420](https://github.com/vstiago/vice/issues/420) · `P1` · `area:release` *(version bump, `CHANGELOG.md`, `SECURITY.md` & local release-prep checks complete; manual GUI screenshot refresh and `v0.10.0` tag push pending)*
 
 ---
 
