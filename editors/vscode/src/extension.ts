@@ -24,10 +24,14 @@ import {
   PYTHON_DOWNLOAD_URL,
   PaneSymbolsResult,
   REVEAL_ASM_COMMAND,
+  RemarkDecoration,
   RemarksMode,
   ResolvedRpcCommand,
   RewriteOptLevelResult,
+  SESSION_STATE_STORAGE_KEY,
   SourceCostReport,
+  SourceHeatDecoration,
+  UntitledHandoffEntry,
   buildActionHubItems,
   buildComparePresets,
   buildMissingCompilerPrompt,
@@ -36,6 +40,7 @@ import {
   buildTrustQuickPickItems,
   buildUntrustedBannerPlan,
   classifyOpenTargetUri,
+  composeEolBadges,
   computeRemarkDecorations,
   computeSourceHeatDecorations,
   discoverRpcEngine,
@@ -53,23 +58,30 @@ import {
   mapAsmLineToSourceLine,
   mapLanguageIdToFiletype,
   mapSourceLineToAsmLines,
+  migrateMapKey,
   nextRemarksMode,
   normalizePathKey,
   parseCompareSpec,
   parseCompilerListResponse,
   parseFlagHistory,
   parseGitSnapshotResponse,
+  parsePersistedPanes,
   parseUntrustedDiscoveryResponse,
   planComparePaneReuse,
   planCompareVsO0Pane,
   pushFlagHistory,
+  recordUntitledHandoff,
+  remapRenamedUri,
+  resolveCompareViewColumns,
   resolveExecutableOnPath,
   resolveGlobalPythonPath,
   sanitizeSingleLineLabel,
   selectOutputLanguageId,
   shouldApplyCompileResult,
+  shouldSuspendSourceSyncFill,
   sortCompilersForPicker,
   splitCompilerFlags,
+  takeMatchingUntitledHandoff,
   validateCompareVsO0Args,
   validateRevealAsmArgs,
   withLanguageSwitchGuard,
@@ -122,6 +134,8 @@ interface CachedPaneSymbolsEntry {
 
 const lastSourceCostByUri = new Map<string, CachedSourceCostEntry>();
 const sourceCostSeqByUri = new Map<string, number>();
+const lastHeatDecorationsByUri = new Map<string, SourceHeatDecoration[]>();
+const lastRemarkDecorationsByUri = new Map<string, RemarkDecoration[]>();
 const paneSymbolsBySourceUri = new Map<string, CachedPaneSymbolsEntry>();
 const paneSymbolsSeqBySourceUri = new Map<string, number>();
 const lastDiffBySourceUri = new Map<string, DiffResult>();
@@ -130,8 +144,11 @@ const compareSeqBySourceUri = new Map<string, number>();
 const colorBucketsBySourceUri = new Map<string, Map<number, number>>();
 const asmLinesCache = new Map<string, { version: number; lines: string[] }>();
 const debounceTimers = new Map<string, NodeJS.Timeout>();
+const handoffCleanupTimers = new Map<string, NodeJS.Timeout>();
+let untitledHandoffs: UntitledHandoffEntry<PaneState[]>[] = [];
 const shownMissingCompilers = new Set<string>();
 const switchingLanguageUris = new Map<string, number>();
+const HANDOFF_CLEANUP_DELAY_MS = 1500;
 const checkedUntrustedSources = new Set<string>();
 const inFlightUntrustedSources = new Set<string>();
 const notifiedUntrustedPaths = new Set<string>();
@@ -295,20 +312,60 @@ function resetStatusBar(): void {
   statusBar.hide();
 }
 
-/** Re-render remark decorations for a source document from all of its panes. */
+function isSourceHeatActiveForKey(srcKey: string): boolean {
+  const heatItems = lastHeatDecorationsByUri.get(srcKey) ?? [];
+  return shouldSuspendSourceSyncFill(showSourceHeat, heatItems.length);
+}
+
+function renderEolBadges(srcKey: string): void {
+  if (!decorations) {
+    return;
+  }
+  const heatItems = lastHeatDecorationsByUri.get(srcKey) ?? [];
+  const remarkItems = lastRemarkDecorationsByUri.get(srcKey) ?? [];
+  decorations.applyEolBadges(findVisibleEditor(srcKey), composeEolBadges(heatItems, remarkItems));
+}
+
+function updateHeatAndSync(srcKey: string, nextHeat: SourceHeatDecoration[]): void {
+  if (!decorations) {
+    return;
+  }
+  const wasSuspended = isSourceHeatActiveForKey(srcKey);
+  if (nextHeat.length > 0) {
+    lastHeatDecorationsByUri.set(srcKey, nextHeat);
+  } else {
+    lastHeatDecorationsByUri.delete(srcKey);
+  }
+  decorations.applySourceHeat(findVisibleEditor(srcKey), nextHeat);
+  renderEolBadges(srcKey);
+  const nowSuspended = isSourceHeatActiveForKey(srcKey);
+  const panes = panesBySourceUri.get(srcKey) ?? [];
+  const primary = panes[0];
+  if (primary && (wasSuspended !== nowSuspended || nowSuspended)) {
+    applyPaneHighlights(primary);
+  }
+  if (primary && wasSuspended !== nowSuspended) {
+    refreshStatusBarForPane(primary);
+  }
+}
+
+/** Re-render unified EOL annotations after remarks update for a source document. */
 function refreshRemarks(sourceUri: vscode.Uri): void {
   if (!decorations) {
     return;
   }
   const srcKey = sourceUri.toString();
   const panes = panesBySourceUri.get(srcKey) ?? [];
-  decorations.applyRemarks(
-    findVisibleEditor(srcKey),
-    computeRemarkDecorations(
-      panes.map((p) => p.lastResult),
-      remarksMode,
-    ),
+  const nextRemarks = computeRemarkDecorations(
+    panes.map((p) => p.lastResult),
+    remarksMode,
   );
+  if (nextRemarks.length > 0) {
+    lastRemarkDecorationsByUri.set(srcKey, nextRemarks);
+  } else {
+    lastRemarkDecorationsByUri.delete(srcKey);
+  }
+  renderEolBadges(srcKey);
 }
 
 /** Fetch and render source-side cost heatmap decorations for a source document. */
@@ -319,17 +376,16 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
   const key = sourceUri.toString();
   const seq = (sourceCostSeqByUri.get(key) ?? 0) + 1;
   sourceCostSeqByUri.set(key, seq);
-  const findSrcEditor = () => findVisibleEditor(key);
   if (!showSourceHeat) {
     lastSourceCostByUri.delete(key);
-    decorations.applySourceHeat(findSrcEditor(), []);
+    updateHeatAndSync(key, []);
     return;
   }
   const panes = panesBySourceUri.get(key) ?? [];
   const okPane = panes.find((p) => p.lastResult?.ok);
   if (!okPane || !okPane.lastResult) {
     lastSourceCostByUri.delete(key);
-    decorations.applySourceHeat(findSrcEditor(), []);
+    updateHeatAndSync(key, []);
     return;
   }
   const targetResult = okPane.lastResult;
@@ -361,7 +417,7 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
     } catch {
       if (sourceCostSeqByUri.get(key) === seq) {
         lastSourceCostByUri.delete(key);
-        decorations.applySourceHeat(findSrcEditor(), []);
+        updateHeatAndSync(key, []);
       }
       return;
     }
@@ -369,7 +425,7 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
   if (!showSourceHeat || !panesBySourceUri.has(key) || sourceCostSeqByUri.get(key) !== seq) {
     return;
   }
-  decorations.applySourceHeat(findSrcEditor(), computeSourceHeatDecorations(report));
+  updateHeatAndSync(key, computeSourceHeatDecorations(report));
 }
 
 function applyPaneHighlights(pane: PaneState, syncSiblings = false): void {
@@ -384,16 +440,23 @@ function applyPaneHighlights(pane: PaneState, syncSiblings = false): void {
     decorations.applyStaleDim(asmEditor, false);
     if (isPrimary) {
       colorBucketsBySourceUri.delete(srcKey);
+      lastHeatDecorationsByUri.delete(srcKey);
+      lastRemarkDecorationsByUri.delete(srcKey);
       const srcEditor = findVisibleEditor(srcKey);
       decorations.clearEditor(srcEditor);
     }
     return;
   }
   if (isPrimary) {
+    const heatItems = lastHeatDecorationsByUri.get(srcKey) ?? [];
+    const suspendSourceFill = shouldSuspendSourceSyncFill(showSourceHeat, heatItems.length);
+    const sourceHeatLines = suspendSourceFill ? new Set(heatItems.map((h) => h.line)) : undefined;
     const buckets = decorations.applySyncHighlights(
       findVisibleEditor(srcKey),
       asmEditor,
       pane.lastResult,
+      undefined,
+      { suspendSourceFill, sourceHeatLines },
     );
     colorBucketsBySourceUri.set(srcKey, buckets);
     if (syncSiblings) {
@@ -418,6 +481,7 @@ function applyPaneHighlights(pane: PaneState, syncSiblings = false): void {
 }
 
 function refreshStatusBarForPane(pane: PaneState): void {
+  const heatActive = isSourceHeatActiveForKey(pane.sourceUri.toString());
   if (pane.gitRef && pane.gitLines) {
     const compId = pane.compilerId;
     const summary = formatStatusBarSummary({
@@ -425,10 +489,11 @@ function refreshStatusBarForPane(pane: PaneState): void {
       suffix: ` (${pane.gitRef})`,
       extraArgs: pane.extraArgs,
       isStale: pane.isStale,
+      heatActive,
     });
     updateStatusBar(
       summary.text,
-      `vice: Git snapshot ${pane.gitLabel ?? pane.gitRef} (${pane.gitLines.length} lines)${pane.isStale ? " — stale" : ""}\nClick to open Action Hub`,
+      `vice: Git snapshot ${pane.gitLabel ?? pane.gitRef} (${pane.gitLines.length} lines)${pane.isStale ? " — stale" : ""}${heatActive ? "\nSource heat active (sync tint yielded)" : ""}\nClick to open Action Hub`,
       ACTION_HUB_COMMAND,
       summary.isWarning ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined,
     );
@@ -440,11 +505,13 @@ function refreshStatusBarForPane(pane: PaneState): void {
       compilerId: compId,
       extraArgs: pane.extraArgs,
       isStale: pane.isStale,
+      heatActive,
     });
+    const heatNote = heatActive ? "\nSource heat active (sync tint yielded)" : "";
     if (pane.isStale) {
       updateStatusBar(
         summary.text,
-        `Showing previous output (latest compile failed: ${pane.lastError ?? "error"})\nClick to open Action Hub`,
+        `Showing previous output (latest compile failed: ${pane.lastError ?? "error"})${heatNote}\nClick to open Action Hub`,
         ACTION_HUB_COMMAND,
         new vscode.ThemeColor("statusBarItem.warningBackground"),
       );
@@ -455,7 +522,7 @@ function refreshStatusBarForPane(pane: PaneState): void {
     const flags = pane.extraArgs.length > 0 ? `\nFlags: ${pane.extraArgs.join(" ")}` : "";
     updateStatusBar(
       summary.text,
-      `vice: ${compId}${target} — ${insns} instructions${flags}\nClick to open Action Hub`,
+      `vice: ${compId}${target} — ${insns} instructions${flags}${heatNote}\nClick to open Action Hub`,
       ACTION_HUB_COMMAND,
     );
     return;
@@ -714,15 +781,251 @@ function closeTabsForUris(uriStrings: ReadonlySet<string>, closeAllViceTabs = fa
   }
 }
 
+function persistOpenPanes(): void {
+  if (!extensionContext) {
+    return;
+  }
+  const raw = [];
+  for (const pane of panesByAsmUri.values()) {
+    if (pane.gitRef) {
+      continue;
+    }
+    const srcDoc = vscode.workspace.textDocuments.find(
+      (d) => d.uri.toString() === pane.sourceUri.toString(),
+    );
+    raw.push({
+      asmUriStr: pane.asmUri.toString(),
+      sourceUriStr: pane.sourceUri.toString(),
+      compilerId: pane.compilerId,
+      extraArgs: [...pane.extraArgs],
+      ...(srcDoc?.languageId ? { languageId: srcDoc.languageId } : {}),
+    });
+  }
+  const validated = parsePersistedPanes(raw);
+  void extensionContext.workspaceState.update(SESSION_STATE_STORAGE_KEY, validated);
+}
+
+function migrateSourceSession(oldKey: string, newUri: vscode.Uri): boolean {
+  const newKey = newUri.toString();
+  if (oldKey === newKey) {
+    return false;
+  }
+  const panes = panesBySourceUri.get(oldKey);
+  if (!panes || panes.length === 0) {
+    return false;
+  }
+  // If destination already tracks an active session, close it cleanly before migrating.
+  const overwritten = panesBySourceUri.get(newKey);
+  if (overwritten && overwritten !== panes) {
+    const asmUris = new Set<string>();
+    for (const oldPane of overwritten) {
+      const asmKey = oldPane.asmUri.toString();
+      asmUris.add(asmKey);
+      panesByAsmUri.delete(asmKey);
+      asmLinesCache.delete(asmKey);
+      cancelPaneRpc(oldPane.paneId);
+      contentProvider?.delete(oldPane.asmUri);
+    }
+    clearSourceSession(newKey, newUri);
+    closeTabsForUris(asmUris);
+  }
+
+  const oldUri = panes[0].sourceUri;
+  migrateMapKey(panesBySourceUri, oldKey, newKey);
+  migrateMapKey(lastSourceCostByUri, oldKey, newKey);
+  migrateMapKey(sourceCostSeqByUri, oldKey, newKey);
+  migrateMapKey(lastHeatDecorationsByUri, oldKey, newKey);
+  migrateMapKey(lastRemarkDecorationsByUri, oldKey, newKey);
+  migrateMapKey(paneSymbolsBySourceUri, oldKey, newKey);
+  migrateMapKey(paneSymbolsSeqBySourceUri, oldKey, newKey);
+  migrateMapKey(lastDiffBySourceUri, oldKey, newKey);
+  migrateMapKey(diffSeqBySourceUri, oldKey, newKey);
+  migrateMapKey(compareSeqBySourceUri, oldKey, newKey);
+  migrateMapKey(colorBucketsBySourceUri, oldKey, newKey);
+  const oldTimer = debounceTimers.get(oldKey);
+  if (oldTimer) {
+    clearTimeout(oldTimer);
+    debounceTimers.delete(oldKey);
+  }
+
+  for (const pane of panes) {
+    pane.sourceUri = newUri;
+  }
+  diagCollection?.delete(oldUri);
+  codeLensProvider?.setSymbols(oldUri, null);
+  const symEntry = paneSymbolsBySourceUri.get(newKey);
+  if (symEntry && panes[0].lastResult?.ok && symEntry.result === panes[0].lastResult) {
+    codeLensProvider?.setSymbols(newUri, {
+      asmUriStr: panes[0].asmUri.toString(),
+      symbols: symEntry.symbols,
+      result: panes[0].lastResult,
+    });
+  }
+  persistOpenPanes();
+  applyPaneHighlights(panes[0], true);
+  if (panes.length === 2) {
+    applyCachedDiff(newUri);
+  }
+  renderEolBadges(newKey);
+  for (const pane of panes) {
+    if (!pane.gitRef) {
+      void compilePane(pane);
+    }
+  }
+  return true;
+}
+
+function handleRenamedFiles(e: vscode.FileRenameEvent): void {
+  for (const item of e.files) {
+    const oldKey = item.oldUri.toString();
+    const newKey = item.newUri.toString();
+    const matches: Array<{ srcKey: string; destUri: vscode.Uri }> = [];
+    for (const srcKey of panesBySourceUri.keys()) {
+      const remapped = remapRenamedUri(srcKey, oldKey, newKey);
+      if (remapped) {
+        matches.push({ srcKey, destUri: vscode.Uri.parse(remapped) });
+      }
+    }
+    for (const { srcKey, destUri } of matches) {
+      migrateSourceSession(srcKey, destUri);
+    }
+  }
+}
+
+function tryConsumeUntitledHandoff(doc: vscode.TextDocument): boolean {
+  if (doc.uri.scheme !== "file" || doc.isClosed) {
+    return false;
+  }
+  const destKey = doc.uri.toString();
+  if (panesBySourceUri.has(destKey)) {
+    return false;
+  }
+  const text = doc.getText();
+  const nowMs = Date.now();
+  const { matched, remaining } = takeMatchingUntitledHandoff(
+    untitledHandoffs,
+    text,
+    doc.languageId,
+    nowMs,
+  );
+  untitledHandoffs = remaining;
+  if (matched) {
+    const cleanupTimer = handoffCleanupTimers.get(matched.oldUriStr);
+    if (cleanupTimer) {
+      clearTimeout(cleanupTimer);
+      handoffCleanupTimers.delete(matched.oldUriStr);
+    }
+    if (panesBySourceUri.has(matched.oldUriStr)) {
+      return migrateSourceSession(matched.oldUriStr, doc.uri);
+    }
+  }
+  return false;
+}
+
+function restoreOpenPanes(): void {
+  if (!extensionContext) {
+    return;
+  }
+  const persisted = parsePersistedPanes(
+    extensionContext.workspaceState.get(SESSION_STATE_STORAGE_KEY),
+  );
+  if (persisted.length === 0) {
+    return;
+  }
+  const openTabAsmUris = new Set<string>();
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      if (tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === VICE_SCHEME) {
+        openTabAsmUris.add(tab.input.uri.toString());
+      }
+    }
+  }
+  for (const doc of vscode.workspace.textDocuments) {
+    if (doc.uri.scheme === VICE_SCHEME && !doc.isClosed) {
+      openTabAsmUris.add(doc.uri.toString());
+    }
+  }
+  if (openTabAsmUris.size === 0) {
+    return;
+  }
+  let restoredAny = false;
+  for (const entry of persisted) {
+    if (!openTabAsmUris.has(entry.asmUriStr) || panesByAsmUri.has(entry.asmUriStr)) {
+      continue;
+    }
+    const sourceUri = vscode.Uri.parse(entry.sourceUriStr);
+    const asmUri = vscode.Uri.parse(entry.asmUriStr);
+    const seqMatch = /\/vscode_pane_(\d+)\//.exec(entry.asmUriStr);
+    if (seqMatch) {
+      const seqNum = Number.parseInt(seqMatch[1], 10);
+      if (Number.isSafeInteger(seqNum) && seqNum >= paneSeq) {
+        paneSeq = seqNum + 1;
+      }
+    }
+    const paneId = seqMatch ? `vscode_pane_${seqMatch[1]}` : `vscode_pane_${paneSeq++}`;
+    const pane: PaneState = {
+      paneId,
+      sourceUri,
+      asmUri,
+      compilerId: entry.compilerId,
+      extraArgs: [...entry.extraArgs],
+      lastResult: null,
+      lastError: null,
+      isStale: false,
+      gate: { latestSeq: 0, lastAppliedSeq: 0, lastAppliedTick: -1 },
+    };
+    panesByAsmUri.set(entry.asmUriStr, pane);
+    const list = panesBySourceUri.get(entry.sourceUriStr) ?? [];
+    list.push(pane);
+    panesBySourceUri.set(entry.sourceUriStr, list);
+    contentProvider?.update(asmUri, `; Restoring ${entry.compilerId} pane...\n`);
+    restoredAny = true;
+    const srcDoc = vscode.workspace.textDocuments.find(
+      (d) => d.uri.toString() === entry.sourceUriStr && !d.isClosed,
+    );
+    if (srcDoc) {
+      void compilePane(pane);
+    }
+  }
+  if (restoredAny) {
+    persistOpenPanes();
+  }
+}
+
+function finalizeClosedSourcePanes(uriStr: string, sourceUri: vscode.Uri): void {
+  const panes = panesBySourceUri.get(uriStr);
+  if (!panes) {
+    return;
+  }
+  const asmUris = new Set<string>();
+  for (const pane of panes) {
+    const asmKey = pane.asmUri.toString();
+    asmUris.add(asmKey);
+    panesByAsmUri.delete(asmKey);
+    asmLinesCache.delete(asmKey);
+    cancelPaneRpc(pane.paneId);
+    contentProvider?.delete(pane.asmUri);
+  }
+  clearSourceSession(uriStr, sourceUri);
+  closeTabsForUris(asmUris);
+}
+
 function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
   const timer = debounceTimers.get(srcKey);
   if (timer) {
     clearTimeout(timer);
     debounceTimers.delete(srcKey);
   }
+  const handoffTimer = handoffCleanupTimers.get(srcKey);
+  if (handoffTimer) {
+    clearTimeout(handoffTimer);
+    handoffCleanupTimers.delete(srcKey);
+  }
   panesBySourceUri.delete(srcKey);
   lastSourceCostByUri.delete(srcKey);
   sourceCostSeqByUri.delete(srcKey);
+  lastHeatDecorationsByUri.delete(srcKey);
+  lastRemarkDecorationsByUri.delete(srcKey);
   paneSymbolsBySourceUri.delete(srcKey);
   paneSymbolsSeqBySourceUri.delete(srcKey);
   lastDiffBySourceUri.delete(srcKey);
@@ -735,6 +1038,7 @@ function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
   if (panesBySourceUri.size === 0) {
     resetStatusBar();
   }
+  persistOpenPanes();
 }
 
 function closeAsmPane(uriStr: string): void {
@@ -780,6 +1084,7 @@ function closeAsmPane(uriStr: string): void {
   }
   refreshRemarks(pane.sourceUri);
   refreshStatusBarForPane(remaining[0]);
+  persistOpenPanes();
 }
 
 function handleDocumentClosed(doc: vscode.TextDocument): void {
@@ -797,17 +1102,34 @@ function handleDocumentClosed(doc: vscode.TextDocument): void {
   if (!panes) {
     return;
   }
-  const asmUris = new Set<string>();
-  for (const pane of panes) {
-    const asmKey = pane.asmUri.toString();
-    asmUris.add(asmKey);
-    panesByAsmUri.delete(asmKey);
-    asmLinesCache.delete(asmKey);
-    cancelPaneRpc(pane.paneId);
-    contentProvider?.delete(pane.asmUri);
+  // Give untitled-to-saved transitions a brief window to hand off panes seamlessly.
+  if (doc.uri.scheme === "untitled") {
+    untitledHandoffs = recordUntitledHandoff(
+      untitledHandoffs,
+      {
+        oldUriStr: uriStr,
+        text: doc.getText(),
+        languageId: doc.languageId,
+        createdAtMs: Date.now(),
+        payload: panes,
+      },
+      Date.now(),
+    );
+    const prevTimer = handoffCleanupTimers.get(uriStr);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    const timer = setTimeout(() => {
+      handoffCleanupTimers.delete(uriStr);
+      untitledHandoffs = untitledHandoffs.filter((entry) => entry.oldUriStr !== uriStr);
+      if (panesBySourceUri.get(uriStr) === panes) {
+        finalizeClosedSourcePanes(uriStr, doc.uri);
+      }
+    }, HANDOFF_CLEANUP_DELAY_MS);
+    handoffCleanupTimers.set(uriStr, timer);
+    return;
   }
-  clearSourceSession(uriStr, doc.uri);
-  closeTabsForUris(asmUris);
+  finalizeClosedSourcePanes(uriStr, doc.uri);
 }
 
 /** Fetch and cache function symbols for the primary pane, stale-guarded by seq and pane identity. */
@@ -1208,9 +1530,13 @@ function handleCursorSelection(e: vscode.TextEditorSelectionChangeEvent): void {
     if (!cached || cached.version !== e.textEditor.document.version) {
       asmLinesCache.set(uriStr, { version: e.textEditor.document.version, lines });
     }
-    decorations.applyRegisterSpans(e.textEditor, findRegisterOrSsaSpans(lines, pos.line, pos.character));
-
     const pane = panesByAsmUri.get(uriStr);
+    const archHint = pane?.lastResult?.compiler?.target || pane?.compilerId;
+    decorations.applyRegisterSpans(
+      e.textEditor,
+      findRegisterOrSsaSpans(lines, pos.line, pos.character, undefined, archHint),
+    );
+
     if (!pane?.lastResult?.ok) {
       decorations.applyCursorSyncLines(e.textEditor, []);
       return;
@@ -1346,6 +1672,7 @@ async function openPane(
     preserveFocus: true,
     preview: false,
   });
+  persistOpenPanes();
   await compilePane(pane);
   if (!sourceEditor.document.isUntitled && sourceEditor.document.fileName) {
     void checkUntrustedConfigsForSource(sourceEditor.document.uri, sourceEditor.document.fileName);
@@ -1679,6 +2006,7 @@ async function promptAndSetFlags(panes: readonly PaneState[]): Promise<void> {
     }
     clearGitSnapshot(pane);
     pane.extraArgs = [...nextArgs];
+    persistOpenPanes();
     await compilePane(pane);
   }
 }
@@ -1756,6 +2084,7 @@ async function applyCompareSides(
   const existing = panesBySourceUri.get(srcKey) ?? [];
   const plan = planComparePaneReuse(existing.length);
 
+  const cols = resolveCompareViewColumns(editor.viewColumn);
   if (plan === "reuse_both") {
     const [pLeft, pRight] = existing;
     clearGitSnapshot(pLeft);
@@ -1764,6 +2093,7 @@ async function applyCompareSides(
     pLeft.extraArgs = [...left.args];
     pRight.compilerId = right.compiler;
     pRight.extraArgs = [...right.args];
+    persistOpenPanes();
     await Promise.all([compilePane(pLeft), compilePane(pRight)]);
     return;
   }
@@ -1772,21 +2102,19 @@ async function applyCompareSides(
     clearGitSnapshot(pLeft);
     pLeft.compilerId = left.compiler;
     pLeft.extraArgs = [...left.args];
+    persistOpenPanes();
     const leftEditor = findVisibleEditor(pLeft.asmUri.toString());
-    const rightCol =
-      typeof leftEditor?.viewColumn === "number" &&
-      leftEditor.viewColumn >= vscode.ViewColumn.One &&
-      leftEditor.viewColumn < vscode.ViewColumn.Nine
-        ? leftEditor.viewColumn + 1
-        : vscode.ViewColumn.Beside;
+    const rightCol = leftEditor?.viewColumn
+      ? resolveCompareViewColumns(leftEditor.viewColumn).mirror
+      : cols.right;
     await Promise.all([
       compilePane(pLeft),
       openPane(editor, right.compiler, [...right.args], rightCol),
     ]);
     return;
   }
-  await openPane(editor, left.compiler, [...left.args], vscode.ViewColumn.Two);
-  await openPane(editor, right.compiler, [...right.args], vscode.ViewColumn.Three);
+  await openPane(editor, left.compiler, [...left.args], cols.left);
+  await openPane(editor, right.compiler, [...right.args], cols.right);
 }
 
 async function rewriteArgsForLevel(
@@ -1898,6 +2226,7 @@ async function openActionHub(): Promise<void> {
         }
         clearGitSnapshot(targetPane);
         targetPane.extraArgs = rewrite.args;
+        persistOpenPanes();
         await compilePane(targetPane);
       } catch (err) {
         void vscode.window.showWarningMessage(
@@ -1917,6 +2246,7 @@ async function openActionHub(): Promise<void> {
       }
       clearGitSnapshot(targetPane);
       targetPane.compilerId = selected.id;
+      persistOpenPanes();
       await compilePane(targetPane);
       return;
     }
@@ -2029,6 +2359,13 @@ export function activate(context: vscode.ExtensionContext): void {
       codeLensProvider,
     ),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleCompile(e.document.uri)),
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      tryConsumeUntitledHandoff(doc);
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      tryConsumeUntitledHandoff(doc);
+    }),
+    vscode.workspace.onDidRenameFiles((e) => handleRenamedFiles(e)),
     vscode.workspace.onDidCloseTextDocument((doc) => handleDocumentClosed(doc)),
     vscode.window.onDidChangeVisibleTextEditors(() => reapplyVisibleDecorations()),
     vscode.workspace.onDidGrantWorkspaceTrust(() => {
@@ -2138,6 +2475,7 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showWarningMessage("vice: Open a source file before running Vice: Open.");
         return;
       }
+      targetColumn = resolveCompareViewColumns(editor.viewColumn).mirror;
       shownEngineMissingKey = null;
       const defaultCompiler = vscode.workspace
         .getConfiguration("vice")
@@ -2267,7 +2605,7 @@ export function activate(context: vscode.ExtensionContext): void {
             editor,
             primaryCompilerId,
             [...primaryExtraArgs],
-            vscode.ViewColumn.Two,
+            resolveCompareViewColumns(editor.viewColumn).left,
           );
           if (!isCurrentCompare()) {
             return;
@@ -2316,12 +2654,9 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         const leftEditor = findVisibleEditor(primaryPane.asmUri.toString());
-        const rightCol =
-          typeof leftEditor?.viewColumn === "number" &&
-          leftEditor.viewColumn >= vscode.ViewColumn.One &&
-          leftEditor.viewColumn < vscode.ViewColumn.Nine
-            ? leftEditor.viewColumn + 1
-            : vscode.ViewColumn.Beside;
+        const rightCol = leftEditor?.viewColumn
+          ? resolveCompareViewColumns(leftEditor.viewColumn).mirror
+          : resolveCompareViewColumns(editor.viewColumn).right;
         const paneId = `vscode_pane_${paneSeq++}`;
         const asmUri = buildAsmUri(doc.uri, paneId, `${snapCompiler}.HEAD`);
         const asmKey = asmUri.toString();
@@ -2594,12 +2929,9 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const primaryEditor = findVisibleEditor(primaryPane.asmUri.toString());
-      const targetColumn =
-        typeof primaryEditor?.viewColumn === "number" &&
-        primaryEditor.viewColumn >= vscode.ViewColumn.One &&
-        primaryEditor.viewColumn < vscode.ViewColumn.Nine
-          ? primaryEditor.viewColumn + 1
-          : vscode.ViewColumn.Beside;
+      const targetColumn = resolveCompareViewColumns(
+        primaryEditor?.viewColumn ?? srcEditor.viewColumn,
+      ).mirror;
       await openPane(srcEditor, compilerId, rewrite.args, targetColumn);
     }),
     vscode.commands.registerCommand("vice.toggleRemarks", async (mode?: unknown) => {
@@ -2693,6 +3025,11 @@ export function activate(context: vscode.ExtensionContext): void {
         clearTimeout(timer);
       }
       debounceTimers.clear();
+      for (const timer of handoffCleanupTimers.values()) {
+        clearTimeout(timer);
+      }
+      handoffCleanupTimers.clear();
+      untitledHandoffs = [];
       const asmUris = new Set<string>();
       for (const pane of panesByAsmUri.values()) {
         asmUris.add(pane.asmUri.toString());
@@ -2705,6 +3042,8 @@ export function activate(context: vscode.ExtensionContext): void {
       panesBySourceUri.clear();
       lastSourceCostByUri.clear();
       sourceCostSeqByUri.clear();
+      lastHeatDecorationsByUri.clear();
+      lastRemarkDecorationsByUri.clear();
       paneSymbolsBySourceUri.clear();
       paneSymbolsSeqBySourceUri.clear();
       lastDiffBySourceUri.clear();
@@ -2715,10 +3054,14 @@ export function activate(context: vscode.ExtensionContext): void {
       contentProvider?.clear();
       codeLensProvider?.clear();
       diagCollection?.clear();
+      persistOpenPanes();
       resetStatusBar();
       closeTabsForUris(asmUris, true);
     }),
   );
+
+  // Silently re-attach any already-open `vice://` tabs preserved across window reload.
+  restoreOpenPanes();
 }
 
 export async function deactivate(): Promise<void> {
@@ -2726,10 +3069,17 @@ export async function deactivate(): Promise<void> {
     clearTimeout(timer);
   }
   debounceTimers.clear();
+  for (const timer of handoffCleanupTimers.values()) {
+    clearTimeout(timer);
+  }
+  handoffCleanupTimers.clear();
+  untitledHandoffs = [];
   panesByAsmUri.clear();
   panesBySourceUri.clear();
   lastSourceCostByUri.clear();
   sourceCostSeqByUri.clear();
+  lastHeatDecorationsByUri.clear();
+  lastRemarkDecorationsByUri.clear();
   paneSymbolsBySourceUri.clear();
   paneSymbolsSeqBySourceUri.clear();
   lastDiffBySourceUri.clear();
