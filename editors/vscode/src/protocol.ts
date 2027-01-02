@@ -327,17 +327,63 @@ export function selectOutputLanguageId(
   return "vice-asm";
 }
 
-/** Guard a URI against transient close events fired during `setTextDocumentLanguage`. */
+export type OpenTargetKind = "file" | "untitled" | "remote" | "reject";
+
+/** Classify a URI scheme passed to `vice.open` (from toolbar, context menu, or Explorer). */
+export function classifyOpenTargetUri(scheme: string): OpenTargetKind {
+  switch (scheme.toLowerCase()) {
+    case "file":
+      return "file";
+    case "untitled":
+      return "untitled";
+    case "vscode-remote":
+      return "remote";
+    default:
+      return "reject";
+  }
+}
+
+const BYTECODE_FILETYPES: ReadonlySet<string> = new Set([
+  "python",
+  "java",
+  "javascript",
+  "lua",
+  "sql",
+]);
+
+const IR_FILETYPES: ReadonlySet<string> = new Set(["mlir", "glsl", "hlsl", "opencl"]);
+
+/** Infer an initial output grammar for `compilerId === "auto"` from the source filetype. */
+export function inferAutoOutputLanguageId(filetype: string): OutputLanguageId {
+  const ft = filetype.trim().toLowerCase();
+  if (BYTECODE_FILETYPES.has(ft)) {
+    return "vice-bytecode";
+  }
+  if (IR_FILETYPES.has(ft)) {
+    return "vice-ir";
+  }
+  return "vice-asm";
+}
+
+/**
+ * Ref-count a URI while `setTextDocumentLanguage` may emit transient close+open events.
+ * Callers should re-check whether the document is still open once the count reaches 0.
+ */
 export async function withLanguageSwitchGuard<T>(
   uriStr: string,
-  switchingUris: Set<string>,
+  switchingCounts: Map<string, number>,
   action: () => Promise<T>,
 ): Promise<T> {
-  switchingUris.add(uriStr);
+  switchingCounts.set(uriStr, (switchingCounts.get(uriStr) ?? 0) + 1);
   try {
     return await action();
   } finally {
-    switchingUris.delete(uriStr);
+    const next = (switchingCounts.get(uriStr) ?? 1) - 1;
+    if (next <= 0) {
+      switchingCounts.delete(uriStr);
+    } else {
+      switchingCounts.set(uriStr, next);
+    }
   }
 }
 
