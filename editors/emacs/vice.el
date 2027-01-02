@@ -273,6 +273,9 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defconst vice--flags-history-max 50
   "Maximum number of entries retained in `vice-flags-history'.")
 
+(defconst vice--flags-history-entry-max 4096
+  "Maximum character length retained for a `vice-flags-history' entry.")
+
 (defvar vice--compilers-refreshed nil
   "Non-nil after auto-refreshing compilers for the active worker session.")
 
@@ -373,8 +376,8 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
   (concat
    "\\(?:"
    "[AC-KM-Zac-km-z_][A-Za-z0-9_.$@]*"
-   "\\|L\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\|B\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\)?\\)?"
-   "\\|B\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\|B[0-9]*[A-Za-z_.$@][A-Za-z0-9_.$@]*\\)?"
+   "\\|[Ll]\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\|[Bb]\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\)?\\)?"
+   "\\|[Bb]\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\|[Bb][A-Za-z_.$@][A-Za-z0-9_.$@]*\\)?"
    "\\)")
   "Regexp matching top-level labels while skipping local labels.")
 
@@ -583,9 +586,11 @@ Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
              (sline (cond
                      ((integerp val) val)
                      ((and (listp val) (consp (car-safe val)))
-                      (let ((fid (alist-get 'file_id val)))
-                        (if (or (null fid) (= fid 0))
-                            (or (alist-get 'line val) 0)
+                      (let ((fid (alist-get 'file_id val))
+                            (line-val (alist-get 'line val)))
+                        (if (and (or (null fid) (and (integerp fid) (eql fid 0)))
+                                 (integerp line-val))
+                            line-val
                           0)))
                      (t 0))))
         (when (and (> aline 0) (> sline 0))
@@ -619,6 +624,7 @@ When FORCE is non-nil, ignore `vice--last-sync-line'."
           (setq vice--last-sync-line cur-line)
           (vice--clear-cursor-sync-overlays cur-buf)
           (vice--clear-cursor-sync-overlays peer-buf)
+          (setf (buffer-local-value 'vice--last-sync-line peer-buf) nil)
           (let ((mapped (gethash cur-line line-map)))
             (when mapped
               (with-current-buffer cur-buf
@@ -630,7 +636,11 @@ When FORCE is non-nil, ignore `vice--last-sync-line'."
 
 (defun vice--cursor-sync-post-command ()
   "Post-command hook keeping active cursor-sync overlays in lockstep."
-  (vice--cursor-sync-update))
+  (let* ((in-asm (derived-mode-p 'vice-asm-mode))
+         (peer-buf (if in-asm vice--source-buffer vice--asm-buffer))
+         (line-map (if in-asm vice--asm-to-src-map vice--src-to-asm-map)))
+    (when (and (buffer-live-p peer-buf) (hash-table-p line-map))
+      (vice--cursor-sync-update))))
 
 (defun vice--set-stale (asm-buf stale-p &optional reason)
   "Toggle stale-output dimming overlay and status in ASM-BUF.
@@ -643,7 +653,10 @@ When STALE-P is non-nil, dim existing output and note optional REASON."
                   vice--stale-error reason
                   mode-name "Vice-Asm (stale)"
                   header-line-format
-                  (format "vice: stale output — %s" (or reason "compile error")))
+                  (let* ((raw (or reason "compile error"))
+                         (one-line (replace-regexp-in-string "[\r\n]+" " " raw))
+                         (escaped (replace-regexp-in-string "%" "%%" one-line t t)))
+                    (format "vice: stale output — %s" escaped)))
             (when (> (buffer-size) 0)
               (if (overlayp vice--stale-overlay)
                   (move-overlay vice--stale-overlay (point-min) (point-max) asm-buf)
@@ -685,8 +698,13 @@ When STALE-P is non-nil, dim existing output and note optional REASON."
 
 (defun vice--asm-mnemonic-at-point ()
   "Return candidate instruction mnemonic at point in `vice-asm-mode', or nil."
-  (let ((sym (thing-at-point 'symbol t)))
+  (let* ((face (get-text-property (point) 'face))
+         (faces (if (listp face) face (list face)))
+         (sym (and (not (memq 'font-lock-comment-face faces))
+                   (not (memq 'font-lock-string-face faces))
+                   (thing-at-point 'symbol t))))
     (when (and sym
+               (<= (length sym) 64)
                (string-match-p "\\`[A-Za-z][A-Za-z0-9_.]*\\'" sym)
                (not (looking-at-p "[A-Za-z0-9_.]*:")))
       sym)))
@@ -759,10 +777,21 @@ returns cached instruction/cost or elided-line summaries synchronously."
       (let ((mnem (vice--asm-mnemonic-at-point)))
         (when mnem
           (let* ((src-buf vice--source-buffer)
-                 (cid (or (and (buffer-live-p src-buf)
+                 (last-res (and (buffer-live-p src-buf)
+                                (buffer-local-value 'vice--last-result src-buf)))
+                 (comp-info (and last-res (alist-get 'compiler last-res)))
+                 (resolved-cid (and comp-info (alist-get 'id comp-info)))
+                 (resolved-target (and comp-info (alist-get 'target comp-info)))
+                 (cid (or (and (stringp resolved-cid)
+                               (not (string-empty-p resolved-cid))
+                               resolved-cid)
+                          (and (buffer-live-p src-buf)
                                (buffer-local-value 'vice--compiler-id src-buf))
                           "auto"))
-                 (key (cons cid (downcase mnem)))
+                 (target (and (stringp resolved-target)
+                              (not (string-empty-p resolved-target))
+                              resolved-target))
+                 (key (list cid (or target "") (downcase mnem)))
                  (cached (gethash key vice--opcode-cache :miss)))
             (cond
              ((eq cached :not-found) nil)
@@ -771,20 +800,21 @@ returns cached instruction/cost or elided-line summaries synchronously."
                    (process-live-p vice--process)
                    (not (gethash key vice--opcode-inflight)))
               (puthash key t vice--opcode-inflight)
-              (let ((params `((mnemonic . ,mnem)
-                              (arch . "auto")
-                              (compiler_id . ,cid))))
-                (vice--rpc-request
-                 "explain_opcode"
-                 params
-                 (lambda (result err)
-                   (remhash key vice--opcode-inflight)
-                   (unless err
-                     (let ((summary (vice--format-opcode-summary mnem result)))
-                       (vice--cache-opcode-summary key (or summary :not-found))
-                       (when (and callback summary)
-                         (funcall callback summary)))))))
-              (and callback t))
+              (let* ((params `((mnemonic . ,mnem)
+                               (arch . "auto")
+                               (compiler_id . ,cid)
+                               ,@(when target `((target . ,target)))))
+                     (req-id (vice--rpc-request
+                              "explain_opcode"
+                              params
+                              (lambda (result err)
+                                (remhash key vice--opcode-inflight)
+                                (unless err
+                                  (let ((summary (vice--format-opcode-summary mnem result)))
+                                    (vice--cache-opcode-summary key (or summary :not-found))
+                                    (when (and callback summary)
+                                      (funcall callback summary))))))))
+                (and callback req-id t)))
              (t nil)))))
     (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
       (vice--eldoc-source-summary (line-number-at-pos)))))
@@ -796,15 +826,17 @@ returns cached instruction/cost or elided-line summaries synchronously."
 
 (defun vice--install-eldoc ()
   "Register `vice' documentation hook compatibly on Emacs 27.1+."
-  (if (boundp 'eldoc-documentation-functions)
+  (if (>= emacs-major-version 28)
       (add-hook 'eldoc-documentation-functions #'vice--eldoc-function nil t)
-    (setq vice--prev-eldoc-function
-          (and (boundp 'eldoc-documentation-function) eldoc-documentation-function))
+    (unless (and (boundp 'eldoc-documentation-function)
+                 (eq eldoc-documentation-function #'vice--eldoc-function-legacy))
+      (setq vice--prev-eldoc-function
+            (and (boundp 'eldoc-documentation-function) eldoc-documentation-function)))
     (setq-local eldoc-documentation-function #'vice--eldoc-function-legacy)))
 
 (defun vice--remove-eldoc ()
   "Unregister `vice' documentation hook compatibly on Emacs 27.1+."
-  (if (boundp 'eldoc-documentation-functions)
+  (if (>= emacs-major-version 28)
       (remove-hook 'eldoc-documentation-functions #'vice--eldoc-function t)
     (when (and (boundp 'eldoc-documentation-function)
                (eq eldoc-documentation-function #'vice--eldoc-function-legacy))
@@ -1006,10 +1038,11 @@ Returns a plist with `:cmd', `:version', and `:has-vice-core', or nil."
                "print('%d.%d|%d' % (sys.version_info[0], sys.version_info[1], "
                "1 if importlib.util.find_spec('vice_core') else 0))"))
              (args (append (cdr cmd-prefix) (list "-P" "-c" probe-code)))
+             (default-directory (or (file-name-directory resolved) invocation-directory))
              (process-environment (cons "PYTHONSAFEPATH=1" process-environment)))
         (with-temp-buffer
           (let ((status (condition-case nil
-                            (apply #'call-process resolved nil t nil args)
+                            (apply #'call-process resolved nil '(t nil) nil args)
                           (error nil))))
             (when (eql status 0)
               (let ((lines (nreverse (split-string (buffer-string) "\r?\n" t "[ \t]+"))))
@@ -1070,6 +1103,10 @@ and falls back to Python 3.11+ running `-P -m vice_core serve'."
     (condition-case err
         (let* ((resolved (vice--resolve-command))
                (cmd (plist-get resolved :cmd))
+               (default-directory
+                (or (and (stringp (car-safe cmd))
+                         (file-name-directory (car cmd)))
+                    temporary-file-directory))
                (process-environment (if (plist-get resolved :python-fallback)
                                         (cons "PYTHONSAFEPATH=1" process-environment)
                                       process-environment)))
@@ -1325,11 +1362,10 @@ output was rendered, retain previous output and dim it as stale."
   "Format compiler ARGS list as an editable flag string for `vice-set-flags'."
   (mapconcat
    (lambda (arg)
-     (if (string-match-p "[ \t\n\r'\"]" arg)
-         (let ((escaped (replace-regexp-in-string "\"" "\\\\\"" arg)))
-           (when (string-suffix-p "\\" escaped)
-             (setq escaped (concat escaped "\\")))
-           (format "\"%s\"" escaped))
+     (if (or (string-empty-p arg) (string-match-p "[ \t\n\r'\"]" arg))
+         (let* ((esc (replace-regexp-in-string "\\(\\\\*\\)\"" "\\1\\1\\\\\"" arg t))
+                (esc (replace-regexp-in-string "\\\\+\\'" "\\&\\&" esc t)))
+           (format "\"%s\"" esc))
        arg))
    args
    " "))
@@ -1354,6 +1390,9 @@ availability and target annotations."
          (asm-name (format "*vice: %s*" (buffer-name src-buf)))
          (asm-buf (get-buffer-create asm-name)))
     (with-current-buffer asm-buf
+      (vice--set-stale asm-buf nil)
+      (vice--clear-cursor-sync-overlays asm-buf)
+      (vice--clear-overlays asm-buf)
       (vice-asm-mode)
       (setq vice--source-buffer src-buf)
       (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t))
@@ -1370,6 +1409,12 @@ availability and target annotations."
    (list (read-string "Compiler flags: "
                       (vice--join-flags vice--extra-args)
                       'vice-flags-history)))
+  (setq vice-flags-history
+        (cl-remove-if
+         (lambda (entry)
+           (or (not (stringp entry))
+               (> (length entry) vice--flags-history-entry-max)))
+         vice-flags-history))
   (when (> (length vice-flags-history) vice--flags-history-max)
     (setq vice-flags-history (cl-subseq vice-flags-history 0 vice--flags-history-max)))
   (setq vice--extra-args (vice--split-flags flags))
