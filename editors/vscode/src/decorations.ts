@@ -1,32 +1,46 @@
 /**
- * 16-color light/dark bidirectional sync decorations, semantic diff markers,
- * register/SSA highlight and optimization-remark decorations for VS Code.
+ * 16-color light/dark bidirectional sync decorations, Heat-vs-Sync mutual exclusion,
+ * semantic diff markers, register/SSA highlight, and unified EOL badge (heat + remarks)
+ * decorations for VS Code.
  */
 
 import * as vscode from "vscode";
 import {
   CompilationResult,
   DiffResult,
+  EolBadgeDecoration,
+  EolBadgeKind,
   HeatLevel,
-  RemarkDecoration,
-  RemarkKind,
   SourceHeatDecoration,
   TextSpan,
   shiftDiffCueLines,
 } from "./protocol";
 
-/** After-line remark colours matching the Vim/Neovim ViceRemark* defaults. */
-const REMARK_COLORS: Record<RemarkKind, { dark: string; light: string }> = {
-  missed: { dark: "#e5a050", light: "#b35900" },
-  passed: { dark: "#8fbf7f", light: "#2e7d32" },
-  analysis: { dark: "#8b949e", light: "#7a7a7a" },
+/** After-line unified EOL badge colours matching ViceRemark* / neutral heat defaults. */
+const EOL_COLORS: Record<EolBadgeKind, { dark: string; light: string; italic: boolean }> = {
+  missed: { dark: "#e5a050", light: "#b35900", italic: true },
+  passed: { dark: "#8fbf7f", light: "#2e7d32", italic: true },
+  analysis: { dark: "#8b949e", light: "#7a7a7a", italic: true },
+  neutral: { dark: "#8b949e", light: "#57606a", italic: false },
 };
 
-/** 3-tier source heat colours matching ViceHeatCool/Warm/Hot. */
+/** 3-tier source heat colours matching ViceHeatCool/Warm/Hot (tuned to stay readable under cursor sync). */
 const HEAT_COLORS: Record<HeatLevel, { darkBg: string; lightBg: string; ruler: string }> = {
-  cool: { darkBg: "rgba(23, 43, 31, 0.55)", lightBg: "rgba(232, 245, 233, 0.70)", ruler: "rgba(63, 185, 80, 0.55)" },
-  warm: { darkBg: "rgba(54, 44, 20, 0.60)", lightBg: "rgba(255, 243, 205, 0.75)", ruler: "rgba(210, 153, 34, 0.70)" },
-  hot: { darkBg: "rgba(61, 26, 31, 0.65)", lightBg: "rgba(253, 226, 226, 0.80)", ruler: "rgba(248, 81, 73, 0.80)" },
+  cool: {
+    darkBg: "rgba(23, 43, 31, 0.38)",
+    lightBg: "rgba(232, 245, 233, 0.50)",
+    ruler: "rgba(63, 185, 80, 0.55)",
+  },
+  warm: {
+    darkBg: "rgba(54, 44, 20, 0.44)",
+    lightBg: "rgba(255, 243, 205, 0.56)",
+    ruler: "rgba(210, 153, 34, 0.70)",
+  },
+  hot: {
+    darkBg: "rgba(61, 26, 31, 0.50)",
+    lightBg: "rgba(253, 226, 226, 0.62)",
+    ruler: "rgba(248, 81, 73, 0.80)",
+  },
 };
 
 const DARK_PALETTE = [
@@ -67,13 +81,24 @@ const LIGHT_PALETTE = [
   "rgba(164, 117, 249, 0.10)",
 ];
 
+const DARK_BORDER_PALETTE = DARK_PALETTE.map((c) => c.replace("0.14)", "0.48)"));
+const LIGHT_BORDER_PALETTE = LIGHT_PALETTE.map((c) => c.replace("0.10)", "0.42)"));
+
+export interface SyncHighlightOptions {
+  /** When true, suspend full-line 16-color sync background fill on the source editor. */
+  suspendSourceFill?: boolean;
+  /** 0-based source lines currently painted with a heat border (avoid double border). */
+  sourceHeatLines?: ReadonlySet<number>;
+}
+
 export class ViceDecorationManager implements vscode.Disposable {
   private readonly lineTypes: vscode.TextEditorDecorationType[];
+  private readonly syncBorderTypes: vscode.TextEditorDecorationType[];
   private readonly diffAdded: vscode.TextEditorDecorationType;
   private readonly diffRemoved: vscode.TextEditorDecorationType;
   private readonly diffChanged: vscode.TextEditorDecorationType;
   private readonly regHighlight: vscode.TextEditorDecorationType;
-  private readonly remarkTypes: Record<RemarkKind, vscode.TextEditorDecorationType>;
+  private readonly eolTypes: Record<EolBadgeKind, vscode.TextEditorDecorationType>;
   private readonly heatTypes: Record<HeatLevel, vscode.TextEditorDecorationType>;
   private readonly staleDim: vscode.TextEditorDecorationType;
   private readonly cursorSyncLine: vscode.TextEditorDecorationType;
@@ -84,6 +109,16 @@ export class ViceDecorationManager implements vscode.Disposable {
         isWholeLine: true,
         dark: { backgroundColor: darkBg },
         light: { backgroundColor: LIGHT_PALETTE[idx] },
+      }),
+    );
+
+    this.syncBorderTypes = DARK_BORDER_PALETTE.map((darkBorder, idx) =>
+      vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        borderWidth: "0 0 0 2px",
+        borderStyle: "solid",
+        dark: { borderColor: darkBorder },
+        light: { borderColor: LIGHT_BORDER_PALETTE[idx] },
       }),
     );
 
@@ -118,17 +153,23 @@ export class ViceDecorationManager implements vscode.Disposable {
       light: { backgroundColor: "rgba(9, 105, 218, 0.16)", borderColor: "#0969da" },
     });
 
-    const remarkType = (kind: RemarkKind): vscode.TextEditorDecorationType =>
-      vscode.window.createTextEditorDecorationType({
+    const eolType = (kind: EolBadgeKind): vscode.TextEditorDecorationType => {
+      const style = EOL_COLORS[kind];
+      return vscode.window.createTextEditorDecorationType({
         rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
-        after: { margin: "0 0 0 2em", fontStyle: "italic" },
-        dark: { after: { color: REMARK_COLORS[kind].dark } },
-        light: { after: { color: REMARK_COLORS[kind].light } },
+        after: {
+          margin: "0 0 0 2em",
+          ...(style.italic ? { fontStyle: "italic" } : {}),
+        },
+        dark: { after: { color: style.dark } },
+        light: { after: { color: style.light } },
       });
-    this.remarkTypes = {
-      missed: remarkType("missed"),
-      passed: remarkType("passed"),
-      analysis: remarkType("analysis"),
+    };
+    this.eolTypes = {
+      missed: eolType("missed"),
+      passed: eolType("passed"),
+      analysis: eolType("analysis"),
+      neutral: eolType("neutral"),
     };
 
     const heatType = (level: HeatLevel): vscode.TextEditorDecorationType =>
@@ -139,9 +180,8 @@ export class ViceDecorationManager implements vscode.Disposable {
         borderWidth: "0 0 0 3px",
         borderStyle: "solid",
         borderColor: HEAT_COLORS[level].ruler,
-        after: { margin: "0 0 0 2em" },
-        dark: { backgroundColor: HEAT_COLORS[level].darkBg, after: { color: "#8b949e" } },
-        light: { backgroundColor: HEAT_COLORS[level].lightBg, after: { color: "#57606a" } },
+        dark: { backgroundColor: HEAT_COLORS[level].darkBg },
+        light: { backgroundColor: HEAT_COLORS[level].lightBg },
       });
     this.heatTypes = {
       cool: heatType("cool"),
@@ -158,8 +198,8 @@ export class ViceDecorationManager implements vscode.Disposable {
       isWholeLine: true,
       borderWidth: "1px 0 1px 0",
       borderStyle: "solid",
-      dark: { borderColor: "rgba(88, 166, 255, 0.55)" },
-      light: { borderColor: "rgba(9, 105, 218, 0.45)" },
+      dark: { borderColor: "rgba(88, 166, 255, 0.80)" },
+      light: { borderColor: "rgba(9, 105, 218, 0.72)" },
     });
   }
 
@@ -193,7 +233,7 @@ export class ViceDecorationManager implements vscode.Disposable {
     editor.setDecorations(this.cursorSyncLine, ranges);
   }
 
-  /** Render per-source-line cost heat and badges on the source editor. */
+  /** Render per-source-line cost heat background, left border, and overview ruler (no EOL text). */
   public applySourceHeat(
     editor: vscode.TextEditor | undefined,
     items: readonly SourceHeatDecoration[],
@@ -201,7 +241,7 @@ export class ViceDecorationManager implements vscode.Disposable {
     if (!editor) {
       return;
     }
-    const buckets: Record<HeatLevel, vscode.DecorationOptions[]> = {
+    const buckets: Record<HeatLevel, vscode.Range[]> = {
       cool: [],
       warm: [],
       hot: [],
@@ -210,41 +250,40 @@ export class ViceDecorationManager implements vscode.Disposable {
       if (item.line < 0 || item.line >= editor.document.lineCount) {
         continue;
       }
-      const lineRange = editor.document.lineAt(item.line).range;
-      buckets[item.heat].push({
-        range: lineRange,
-        hoverMessage: new vscode.MarkdownString().appendText(item.hover),
-        renderOptions: { after: { contentText: item.badge } },
-      });
+      buckets[item.heat].push(editor.document.lineAt(item.line).range);
     }
     for (const level of Object.keys(buckets) as HeatLevel[]) {
       editor.setDecorations(this.heatTypes[level], buckets[level]);
     }
   }
 
-  /** Render optimization remarks as after-line decorations on the source editor. */
-  public applyRemarks(editor: vscode.TextEditor | undefined, remarks: readonly RemarkDecoration[]): void {
+  /** Render unified EOL annotations (heat + remarks merged per line) with zero overlapping `after` text. */
+  public applyEolBadges(
+    editor: vscode.TextEditor | undefined,
+    badges: readonly EolBadgeDecoration[],
+  ): void {
     if (!editor) {
       return;
     }
-    const buckets: Record<RemarkKind, vscode.DecorationOptions[]> = {
+    const buckets: Record<EolBadgeKind, vscode.DecorationOptions[]> = {
       missed: [],
       passed: [],
       analysis: [],
+      neutral: [],
     };
-    for (const rk of remarks) {
-      if (rk.line < 0 || rk.line >= editor.document.lineCount) {
+    for (const badge of badges) {
+      if (badge.line < 0 || badge.line >= editor.document.lineCount) {
         continue;
       }
-      const end = editor.document.lineAt(rk.line).range.end;
-      buckets[rk.kind].push({
+      const end = editor.document.lineAt(badge.line).range.end;
+      buckets[badge.kind].push({
         range: new vscode.Range(end, end),
-        hoverMessage: rk.hover.map((h) => new vscode.MarkdownString().appendText(h)),
-        renderOptions: { after: { contentText: rk.label } },
+        hoverMessage: badge.hover.map((h) => new vscode.MarkdownString().appendText(h)),
+        renderOptions: { after: { contentText: badge.text } },
       });
     }
-    for (const kind of Object.keys(buckets) as RemarkKind[]) {
-      editor.setDecorations(this.remarkTypes[kind], buckets[kind]);
+    for (const kind of Object.keys(buckets) as EolBadgeKind[]) {
+      editor.setDecorations(this.eolTypes[kind], buckets[kind]);
     }
   }
 
@@ -253,10 +292,17 @@ export class ViceDecorationManager implements vscode.Disposable {
     asmEditor: vscode.TextEditor | undefined,
     result: CompilationResult,
     bucketBySourceLine?: ReadonlyMap<number, number>,
+    options?: SyncHighlightOptions,
   ): Map<number, number> {
-    const srcBuckets: vscode.Range[][] = Array.from({ length: this.lineTypes.length }, () => []);
+    const srcFillBuckets: vscode.Range[][] = Array.from({ length: this.lineTypes.length }, () => []);
+    const srcBorderBuckets: vscode.Range[][] = Array.from(
+      { length: this.syncBorderTypes.length },
+      () => [],
+    );
     const asmBuckets: vscode.Range[][] = Array.from({ length: this.lineTypes.length }, () => []);
     const usedBuckets = new Map<number, number>();
+    const suspendSourceFill = options?.suspendSourceFill === true;
+    const sourceHeatLines = options?.sourceHeatLines;
 
     const mappedSrcLines = Object.keys(result.mappings.source_to_asm)
       .map((k) => Number.parseInt(k, 10))
@@ -267,8 +313,16 @@ export class ViceDecorationManager implements vscode.Disposable {
       const srcLine = mappedSrcLines[i];
       const bucket = bucketBySourceLine?.get(srcLine) ?? i % this.lineTypes.length;
       usedBuckets.set(srcLine, bucket);
+      const srcLine0 = srcLine - 1;
       if (sourceEditor && srcLine <= sourceEditor.document.lineCount) {
-        srcBuckets[bucket].push(new vscode.Range(srcLine - 1, 0, srcLine - 1, 0));
+        const range = new vscode.Range(srcLine0, 0, srcLine0, 0);
+        if (suspendSourceFill) {
+          if (!sourceHeatLines?.has(srcLine0)) {
+            srcBorderBuckets[bucket].push(range);
+          }
+        } else {
+          srcFillBuckets[bucket].push(range);
+        }
       }
       if (asmEditor) {
         const asmLines = result.mappings.source_to_asm[String(srcLine)] ?? [];
@@ -282,10 +336,15 @@ export class ViceDecorationManager implements vscode.Disposable {
 
     for (let i = 0; i < this.lineTypes.length; i += 1) {
       if (sourceEditor) {
-        sourceEditor.setDecorations(this.lineTypes[i], srcBuckets[i]);
+        sourceEditor.setDecorations(this.lineTypes[i], suspendSourceFill ? [] : srcFillBuckets[i]);
+        sourceEditor.setDecorations(
+          this.syncBorderTypes[i],
+          suspendSourceFill ? srcBorderBuckets[i] : [],
+        );
       }
       if (asmEditor) {
         asmEditor.setDecorations(this.lineTypes[i], asmBuckets[i]);
+        asmEditor.setDecorations(this.syncBorderTypes[i], []);
       }
     }
     return usedBuckets;
@@ -335,11 +394,14 @@ export class ViceDecorationManager implements vscode.Disposable {
     for (const dt of this.lineTypes) {
       editor.setDecorations(dt, []);
     }
+    for (const dt of this.syncBorderTypes) {
+      editor.setDecorations(dt, []);
+    }
     editor.setDecorations(this.diffAdded, []);
     editor.setDecorations(this.diffRemoved, []);
     editor.setDecorations(this.diffChanged, []);
     editor.setDecorations(this.regHighlight, []);
-    for (const dt of Object.values(this.remarkTypes)) {
+    for (const dt of Object.values(this.eolTypes)) {
       editor.setDecorations(dt, []);
     }
     for (const dt of Object.values(this.heatTypes)) {
@@ -353,11 +415,14 @@ export class ViceDecorationManager implements vscode.Disposable {
     for (const dt of this.lineTypes) {
       dt.dispose();
     }
+    for (const dt of this.syncBorderTypes) {
+      dt.dispose();
+    }
     this.diffAdded.dispose();
     this.diffRemoved.dispose();
     this.diffChanged.dispose();
     this.regHighlight.dispose();
-    for (const dt of Object.values(this.remarkTypes)) {
+    for (const dt of Object.values(this.eolTypes)) {
       dt.dispose();
     }
     for (const dt of Object.values(this.heatTypes)) {
