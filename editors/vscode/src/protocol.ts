@@ -2205,3 +2205,845 @@ export function formatOptRewriteLabel(
   }
   return nextArgs.join(" ");
 }
+
+export const ACTION_HUB_COMMAND = "vice.actionHub";
+export const FLAG_HISTORY_STORAGE_KEY = "vice.flagHistory";
+export const MAX_FLAG_HISTORY = 20;
+
+export interface CompilerListResult {
+  compilers: CompilerDescriptor[];
+}
+
+export interface UntrustedDiscoveryResult {
+  untrusted: string[];
+  candidates: string[];
+}
+
+export interface TrustResult {
+  trusted: boolean;
+  path: string;
+  sha256?: string;
+}
+
+export interface GitSnapshotResult {
+  ok: boolean;
+  ref?: string;
+  label?: string;
+  lines?: string[];
+  instruction_count?: number;
+  line_count?: number;
+  error?: string;
+  raw_stderr?: string;
+}
+
+export interface OptLevelChoice {
+  level: string;
+  label: string;
+  description: string;
+}
+
+export const OPT_LEVEL_CHOICES: readonly OptLevelChoice[] = [
+  { level: "0", label: "-O0", description: "No optimization (debuggable baseline)" },
+  { level: "1", label: "-O1", description: "Basic optimizations" },
+  { level: "2", label: "-O2", description: "Standard release optimization" },
+  { level: "3", label: "-O3", description: "Aggressive optimization" },
+  { level: "s", label: "-Os", description: "Optimize for code size" },
+  { level: "z", label: "-Oz", description: "Optimize aggressively for code size" },
+];
+
+const OPT_COMPILER_ALIASES: Readonly<Record<string, string>> = {
+  "clang++": "clang",
+  "g++": "gcc",
+  cl: "msvc",
+  rust: "rustc",
+  py: "python-dis",
+  python: "python-dis",
+  dis: "python-dis",
+  ast: "python-ast",
+  cuda: "cuda-ptx",
+  ptx: "cuda-ptx",
+  nvcc: "cuda-ptx",
+  sass: "cuda-sass",
+  hip: "amdgpu",
+  rocm: "amdgpu",
+  amdgcn: "amdgpu",
+  hipcc: "amdgpu",
+  lua: "luajit",
+  spv: "spirv",
+  "spirv-dis": "spirv",
+  glslang: "spirv",
+  vulkan: "spirv",
+  glsl: "spirv",
+  hlsl: "spirv",
+  opencl: "spirv",
+  swiftc: "swift",
+  ocamlopt: "ocaml",
+  ghc: "haskell",
+  hs: "haskell",
+  "ghc-core": "haskell-core",
+  "haskell-simpl": "haskell-core",
+  nimc: "nim",
+  odinc: "odin",
+  "mlir-opt": "mlir",
+  javac: "java",
+  javap: "java",
+  jvm: "java",
+  js: "node-v8",
+  v8: "node-v8",
+  ignition: "node-v8",
+  sql: "sqlite",
+  "sqlite-vdbe": "sqlite",
+  vdbe: "sqlite",
+};
+
+const NO_OPT_FLAG_COMPILERS: ReadonlySet<string> = new Set([
+  "go",
+  "java",
+  "node-v8",
+  "sqlite",
+  "mlir",
+]);
+
+const GNU_OPT_RE = /^-O(?:[0-3sgz]|fast)?$/;
+const SPIRV_OPT_RE = /^-O(?:[0-3dsgz]|fast)?$/;
+const MSVC_OPT_RE = /^[/-]O(?:[0-3dszxgt]|fast)$/;
+const PYTHON_OPT_RE = /^(?:-O(?:O|[0-3sgz]|fast)?|--optimize=[0-2])$/;
+const ZIG_OPT_RE = /^-O(?:Debug|ReleaseSafe|ReleaseFast|ReleaseSmall|[0-3sgz]|fast)?$/;
+const ZIG_MODES: ReadonlySet<string> = new Set([
+  "Debug",
+  "ReleaseSafe",
+  "ReleaseFast",
+  "ReleaseSmall",
+]);
+const SWIFT_OPT_RE = /^-O(?:none|size|unchecked|[0-3sgz]|fast)?$/;
+const OCAML_OPT_RE = /^-O(?:classic|[0-3sgz]|fast)?$/;
+const NIM_OPT_RE = /^--?opt:(?:none|speed|size)$/;
+const ODIN_OPT_RE = /^--?o:(?:none|minimal|size|speed|aggressive)$/;
+
+function canonicalOptCompilerId(compilerId: string): string {
+  const raw = compilerId.trim().toLowerCase();
+  return OPT_COMPILER_ALIASES[raw] ?? raw;
+}
+
+/** Return true when the compiler adapter accepts optimization-level flags. */
+export function supportsOptLevelClient(compilerId: string): boolean {
+  if (typeof compilerId !== "string" || !compilerId.trim()) {
+    return false;
+  }
+  return !NO_OPT_FLAG_COMPILERS.has(canonicalOptCompilerId(compilerId));
+}
+
+/**
+ * Extract the effective optimization badge token from compiler args (e.g. "-O2", "/Od",
+ * "-OReleaseFast", "-Onone", "-O"). Stops at "--" and lets the last flag win.
+ */
+export function extractOptBadge(compilerId: string, args: readonly string[]): string | null {
+  if (!supportsOptLevelClient(compilerId) || !Array.isArray(args)) {
+    return null;
+  }
+  const canonical = canonicalOptCompilerId(compilerId);
+  let found: string | null = null;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (typeof tok !== "string") {
+      continue;
+    }
+    if (tok === "--") {
+      break;
+    }
+    if (canonical === "msvc") {
+      if (MSVC_OPT_RE.test(tok)) {
+        found = tok;
+      }
+      continue;
+    }
+    if (canonical === "rustc") {
+      if ((tok === "-C" || tok === "--codegen") && i + 1 < args.length) {
+        const next = args[i + 1];
+        if (typeof next === "string" && next.startsWith("opt-level=")) {
+          found = next;
+          i += 1;
+        }
+        continue;
+      }
+      if (tok.startsWith("-Copt-level=")) {
+        found = tok.slice(2);
+        continue;
+      }
+      if (tok.startsWith("--codegen=opt-level=")) {
+        found = tok.slice(10);
+        continue;
+      }
+      if (tok === "-O") {
+        found = "-O";
+      }
+      continue;
+    }
+    if (canonical === "python-dis" || canonical === "python-ast") {
+      if (PYTHON_OPT_RE.test(tok)) {
+        found = tok;
+      }
+      continue;
+    }
+    if (canonical === "zig") {
+      if (tok === "-O" && i + 1 < args.length && ZIG_MODES.has(args[i + 1] ?? "")) {
+        found = `-O${args[i + 1]}`;
+        i += 1;
+        continue;
+      }
+      if (ZIG_OPT_RE.test(tok)) {
+        found = tok;
+      }
+      continue;
+    }
+    if (canonical === "spirv") {
+      if (SPIRV_OPT_RE.test(tok)) {
+        found = tok;
+      }
+      continue;
+    }
+    if (canonical === "swift") {
+      if (SWIFT_OPT_RE.test(tok)) {
+        found = tok;
+      }
+      continue;
+    }
+    if (canonical === "ocaml") {
+      if (OCAML_OPT_RE.test(tok)) {
+        found = tok;
+      }
+      continue;
+    }
+    if (canonical === "nim") {
+      if (NIM_OPT_RE.test(tok)) {
+        found = tok;
+      }
+      continue;
+    }
+    if (canonical === "odin") {
+      if (ODIN_OPT_RE.test(tok)) {
+        found = tok;
+      }
+      continue;
+    }
+    if (GNU_OPT_RE.test(tok)) {
+      found = tok;
+    }
+  }
+  return found;
+}
+
+export interface StatusBarSummaryParams {
+  compilerId: string;
+  extraArgs: readonly string[];
+  isStale?: boolean;
+  isFailed?: boolean;
+  isCompiling?: boolean;
+}
+
+export interface StatusBarSummary {
+  text: string;
+  isWarning: boolean;
+  isError: boolean;
+}
+
+/** Build a crisp status bar pill label like `$(chip) clang · -O2`. */
+export function formatStatusBarSummary(params: StatusBarSummaryParams): StatusBarSummary {
+  const compId = params.compilerId.trim() || "auto";
+  const optBadge = extractOptBadge(compId, params.extraArgs);
+  const core = optBadge ? `${compId} · ${optBadge}` : compId;
+  if (params.isCompiling) {
+    return { text: `$(sync~spin) ${core}`, isWarning: false, isError: false };
+  }
+  if (params.isFailed) {
+    return { text: `$(error) ${compId} failed`, isWarning: false, isError: true };
+  }
+  if (params.isStale) {
+    return { text: `$(warning) ${core} (stale)`, isWarning: true, isError: false };
+  }
+  return { text: `$(chip) ${core}`, isWarning: false, isError: false };
+}
+
+/**
+ * Quote-aware compiler flag splitter that preserves backslashes (safe for Windows paths
+ * like `-I"C:\Program Files\Include"` and POSIX paths alike). Strictly O(n), no regex.
+ */
+export function splitCompilerFlags(raw: string): string[] {
+  if (typeof raw !== "string") {
+    return [];
+  }
+  const args: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      if (inToken) {
+        args.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (inToken) {
+    args.push(current);
+  }
+  return args;
+}
+
+/** Defensively parse persisted MRU flag history from VS Code globalState. */
+export function parseFlagHistory(raw: unknown, maxItems = MAX_FLAG_HISTORY): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const limit = maxItems > 0 ? Math.floor(maxItems) : MAX_FLAG_HISTORY;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      continue;
+    }
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= limit) {
+      break;
+    }
+  }
+  return out;
+}
+
+/** Push a flag string to the front of an MRU history list (deduplicated, capped). */
+export function pushFlagHistory(
+  history: readonly string[],
+  entry: string,
+  maxItems = MAX_FLAG_HISTORY,
+): string[] {
+  const limit = maxItems > 0 ? Math.floor(maxItems) : MAX_FLAG_HISTORY;
+  const trimmed = typeof entry === "string" ? entry.trim() : "";
+  const cleaned = parseFlagHistory(history, limit);
+  if (!trimmed) {
+    return cleaned;
+  }
+  return [trimmed, ...cleaned.filter((item) => item !== trimmed)].slice(0, limit);
+}
+
+export type ActionHubActionId =
+  | "optLevel"
+  | "switchCompiler"
+  | "editFlags"
+  | "toggleSyntax"
+  | "toggleDemangle"
+  | "toggleMetrics"
+  | "toggleRemarks"
+  | "toggleSourceHeat"
+  | "compare"
+  | "trustConfig"
+  | "showOutput";
+
+export interface ActionHubState {
+  compilerId: string;
+  compilerTarget?: string;
+  extraArgs: readonly string[];
+  syntax: string;
+  demangle: boolean;
+  showMetrics: boolean;
+  remarksMode: RemarksMode;
+  showSourceHeat: boolean;
+  hasError?: boolean;
+}
+
+export type ActionHubItem =
+  | { kind: "separator"; label: string }
+  | {
+      kind: "action";
+      id: ActionHubActionId;
+      label: string;
+      description?: string;
+      detail?: string;
+      level?: string;
+    };
+
+/** Build structured QuickPick groups for the Status Bar Action Hub. */
+export function buildActionHubItems(state: ActionHubState): ActionHubItem[] {
+  const items: ActionHubItem[] = [];
+  const currentOptBadge = extractOptBadge(state.compilerId, state.extraArgs);
+
+  if (supportsOptLevelClient(state.compilerId)) {
+    items.push({ kind: "separator", label: "Optimization Level" });
+    for (const opt of OPT_LEVEL_CHOICES) {
+      const isCurrent =
+        currentOptBadge !== null &&
+        (currentOptBadge === opt.label ||
+          currentOptBadge === `opt-level=${opt.level}` ||
+          (opt.level === "0" &&
+            (currentOptBadge === "/Od" ||
+              currentOptBadge === "-Od" ||
+              currentOptBadge === "-ODebug" ||
+              currentOptBadge === "-Onone" ||
+              currentOptBadge === "--opt:none" ||
+              currentOptBadge === "-o:none")));
+      items.push({
+        kind: "action",
+        id: "optLevel",
+        level: opt.level,
+        label: isCurrent ? `$(check) ${opt.label}` : `$(dashboard) ${opt.label}`,
+        description: isCurrent ? "current" : opt.description,
+      });
+    }
+  }
+
+  items.push({ kind: "separator", label: "Compiler & Flags" });
+  items.push({
+    kind: "action",
+    id: "switchCompiler",
+    label: "$(arrow-swap) Switch Compiler…",
+    description: state.compilerTarget
+      ? `${state.compilerId} [${state.compilerTarget}]`
+      : state.compilerId,
+  });
+  items.push({
+    kind: "action",
+    id: "editFlags",
+    label: "$(edit) Edit Raw Flags…",
+    description: state.extraArgs.length > 0 ? state.extraArgs.join(" ") : "(none)",
+  });
+
+  const nextSyntax = state.syntax === "att" ? "intel" : "att";
+  items.push({ kind: "separator", label: "Toggles & View" });
+  items.push({
+    kind: "action",
+    id: "toggleSyntax",
+    label: `$(symbol-keyword) Syntax: ${state.syntax} → ${nextSyntax}`,
+    description: "vice.syntax",
+  });
+  items.push({
+    kind: "action",
+    id: "toggleDemangle",
+    label: `$(symbol-method) Demangle: ${state.demangle ? "on → off" : "off → on"}`,
+    description: "vice.demangle",
+  });
+  items.push({
+    kind: "action",
+    id: "toggleMetrics",
+    label: `$(list-tree) Toggle Function CodeLens`,
+    description: state.showMetrics ? "on" : "off",
+  });
+  items.push({
+    kind: "action",
+    id: "toggleRemarks",
+    label: `$(comment-discussion) Toggle Optimization Remarks`,
+    description: state.remarksMode,
+  });
+  items.push({
+    kind: "action",
+    id: "toggleSourceHeat",
+    label: `$(flame) Toggle Source Cost Heatmap`,
+    description: state.showSourceHeat ? "on" : "off",
+  });
+  items.push({
+    kind: "action",
+    id: "compare",
+    label: "$(diff) Compare Two Compilers / Flags…",
+  });
+  items.push({
+    kind: "action",
+    id: "trustConfig",
+    label: "$(shield) Trust Project Config…",
+  });
+  if (state.hasError) {
+    items.push({
+      kind: "action",
+      id: "showOutput",
+      label: "$(output) Show Output Log",
+    });
+  }
+
+  return items;
+}
+
+/** Defensively parse a `list_compilers` RPC response. */
+export function parseCompilerListResponse(raw: unknown): CompilerDescriptor[] {
+  if (!raw || typeof raw !== "object") {
+    return [];
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.compilers)) {
+    return [];
+  }
+  const out: CompilerDescriptor[] = [];
+  for (const item of obj.compilers) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const c = item as Record<string, unknown>;
+    if (typeof c.id !== "string" || !c.id.trim()) {
+      continue;
+    }
+    out.push({
+      id: c.id,
+      name: typeof c.name === "string" && c.name.trim() ? c.name : c.id,
+      executable: typeof c.executable === "string" ? c.executable : "",
+      languages: Array.isArray(c.languages)
+        ? c.languages.filter((l): l is string => typeof l === "string")
+        : [],
+      available: c.available === true,
+      version: typeof c.version === "string" ? c.version : "",
+      target: typeof c.target === "string" ? c.target : "",
+      source: typeof c.source === "string" ? c.source : "builtin",
+    });
+  }
+  return out;
+}
+
+/** Partition compiler descriptors into language-matching available, other available, and unavailable. */
+export function sortCompilersForPicker(
+  compilers: readonly CompilerDescriptor[],
+  filetype?: string,
+): {
+  matching: CompilerDescriptor[];
+  otherAvailable: CompilerDescriptor[];
+  unavailable: CompilerDescriptor[];
+} {
+  const ft = typeof filetype === "string" ? filetype.trim().toLowerCase() : "";
+  const matching: CompilerDescriptor[] = [];
+  const otherAvailable: CompilerDescriptor[] = [];
+  const unavailable: CompilerDescriptor[] = [];
+
+  for (const c of compilers) {
+    if (!c.available) {
+      unavailable.push(c);
+      continue;
+    }
+    const matches =
+      ft.length > 0 && c.languages.some((lang) => lang.trim().toLowerCase() === ft);
+    if (matches) {
+      matching.push(c);
+    } else {
+      otherAvailable.push(c);
+    }
+  }
+  return { matching, otherAvailable, unavailable };
+}
+
+/** Defensively parse a `discover_untrusted` RPC response. */
+export function parseUntrustedDiscoveryResponse(raw: unknown): UntrustedDiscoveryResult {
+  if (!raw || typeof raw !== "object") {
+    return { untrusted: [], candidates: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  const cleanList = (val: unknown): string[] => {
+    if (!Array.isArray(val)) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of val) {
+      if (typeof item === "string" && item.trim() && !item.includes("\x00") && !seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+    }
+    return out;
+  };
+  return {
+    untrusted: cleanList(obj.untrusted),
+    candidates: cleanList(obj.candidates),
+  };
+}
+
+/** Normalize a filesystem path for session deduplication keys (case-folding on win32). */
+export function normalizePathKey(filePath: string, platform = "linux"): string {
+  const unified = filePath.replace(/\\/g, "/");
+  return platform === "win32" ? unified.toLowerCase() : unified;
+}
+
+/** Strip trailing slashes in linear time without backtracking regexes. */
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+/** Return basename of a POSIX or Windows path. */
+function pathBasename(filePath: string): string {
+  const trimmed = trimTrailingSlashes(filePath);
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return lastSlash === -1 ? trimmed : trimmed.slice(lastSlash + 1);
+}
+
+/** Format a discovered config path compactly relative to `baseDir` (fallback: basename). */
+export function formatDisplayPath(filePath: string, baseDir?: string): string {
+  const normFile = filePath.replace(/\\/g, "/");
+  if (baseDir) {
+    const normBase = trimTrailingSlashes(baseDir.replace(/\\/g, "/"));
+    if (normBase && normFile.startsWith(`${normBase}/`)) {
+      return normFile.slice(normBase.length + 1);
+    }
+    if (normBase && normFile.toLowerCase().startsWith(`${normBase.toLowerCase()}/`)) {
+      return normFile.slice(normBase.length + 1);
+    }
+  }
+  return pathBasename(filePath);
+}
+
+/** Build the 1-time non-blocking warning banner message for untrusted configs. */
+export function buildUntrustedBannerMessage(
+  untrustedPaths: readonly string[],
+  baseDir?: string,
+): string {
+  if (untrustedPaths.length === 0) {
+    return "";
+  }
+  const labels = untrustedPaths.map((p) => formatDisplayPath(p, baseDir));
+  const shown = labels.slice(0, 3).join(", ");
+  const extra = labels.length > 3 ? ` (+${labels.length - 3} more)` : "";
+  return `vice: Untrusted project config detected (${shown}${extra}). Project flags are ignored until trusted.`;
+}
+
+export type TrustQuickPickItem =
+  | { kind: "separator"; label: string }
+  | {
+      kind: "file";
+      label: string;
+      description: string;
+      detail: string;
+      filePath: string;
+      untrusted: boolean;
+    }
+  | { kind: "browse"; label: string; description: string };
+
+/** Build QuickPick entries for `vice.trustConfig` from `discover_untrusted` output. */
+export function buildTrustQuickPickItems(
+  discovery: UntrustedDiscoveryResult,
+  baseDir?: string,
+): TrustQuickPickItem[] {
+  const untrustedSet = new Set(discovery.untrusted);
+  const trustedCandidates = discovery.candidates.filter((p) => !untrustedSet.has(p));
+  const items: TrustQuickPickItem[] = [];
+
+  if (discovery.untrusted.length > 0) {
+    items.push({ kind: "separator", label: "Untrusted Configs / Build DBs" });
+    for (const filePath of discovery.untrusted) {
+      items.push({
+        kind: "file",
+        label: `$(shield) ${pathBasename(filePath)}`,
+        description: `${formatDisplayPath(filePath, baseDir)} (untrusted)`,
+        detail: filePath,
+        filePath,
+        untrusted: true,
+      });
+    }
+  }
+
+  if (trustedCandidates.length > 0) {
+    items.push({ kind: "separator", label: "Detected (Already Trusted)" });
+    for (const filePath of trustedCandidates) {
+      items.push({
+        kind: "file",
+        label: `$(check) ${pathBasename(filePath)}`,
+        description: `${formatDisplayPath(filePath, baseDir)} (trusted)`,
+        detail: filePath,
+        filePath,
+        untrusted: false,
+      });
+    }
+  }
+
+  items.push({ kind: "separator", label: "Other" });
+  items.push({
+    kind: "browse",
+    label: "$(folder-opened) Browse file…",
+    description: "Select a .vice.toml or compile_commands.json file",
+  });
+
+  return items;
+}
+
+export type ComparePresetId =
+  | "preset:o0-o3"
+  | "preset:o0-o2"
+  | "preset:clang-gcc"
+  | "preset:git-head"
+  | "custom-2step"
+  | "custom-input";
+
+export interface ComparePresetItem {
+  id: ComparePresetId;
+  label: string;
+  description?: string;
+  detail?: string;
+  disabled?: boolean;
+}
+
+/** Build Step 1 presets for `vice.compare`. */
+export function buildComparePresets(opts: {
+  compilerId: string;
+  isSavedFile: boolean;
+  availableCompilers?: ReadonlySet<string>;
+}): ComparePresetItem[] {
+  const items: ComparePresetItem[] = [];
+  const optSupported = supportsOptLevelClient(opts.compilerId);
+  const compLabel = opts.compilerId || "auto";
+
+  if (optSupported) {
+    items.push({
+      id: "preset:o0-o3",
+      label: "$(diff) -O0 vs -O3",
+      description: `${compLabel} (preserves non-opt flags)`,
+    });
+    items.push({
+      id: "preset:o0-o2",
+      label: "$(diff) -O0 vs -O2",
+      description: `${compLabel} (preserves non-opt flags)`,
+    });
+  }
+
+  const avail = opts.availableCompilers;
+  const hasClang = !avail || avail.has("clang");
+  const hasGcc = !avail || avail.has("gcc");
+  const clangGccMissing: string[] = [];
+  if (!hasClang) {
+    clangGccMissing.push("clang");
+  }
+  if (!hasGcc) {
+    clangGccMissing.push("gcc");
+  }
+  items.push({
+    id: "preset:clang-gcc",
+    label: "$(arrow-swap) clang vs gcc",
+    description:
+      clangGccMissing.length > 0
+        ? `unavailable (${clangGccMissing.join(", ")} not installed)`
+        : "Compare LLVM Clang against GCC",
+    disabled: clangGccMissing.length > 0,
+  });
+
+  items.push({
+    id: "preset:git-head",
+    label: "$(git-commit) Current vs Git HEAD",
+    description: opts.isSavedFile
+      ? "Compare live output against last committed version"
+      : "(save file first)",
+    disabled: !opts.isSavedFile,
+  });
+
+  items.push({
+    id: "custom-2step",
+    label: "$(list-selection) Pick two compilers / levels…",
+    description: "Choose left and right sides step by step",
+  });
+
+  items.push({
+    id: "custom-input",
+    label: "$(edit) Custom expression…",
+    description: "Enter <left> vs <right> flags manually",
+  });
+
+  return items;
+}
+
+export interface CompareSide {
+  compiler: string;
+  args: string[];
+}
+
+export type ParsedCompareSpec =
+  | { ok: true; left: CompareSide; right: CompareSide }
+  | { ok: false; error: string };
+
+/** Parse a `<left> vs <right>` compare expression linearly with zero backtracking regexes. */
+export function parseCompareSpec(raw: string): ParsedCompareSpec {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { ok: false, error: "Compare expression cannot be empty." };
+  }
+  const tokens = splitCompilerFlags(raw);
+  const vsIndices: number[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].toLowerCase() === "vs") {
+      vsIndices.push(i);
+    }
+  }
+  if (vsIndices.length !== 1) {
+    return { ok: false, error: "Use `<left> vs <right>` syntax with a single `vs` separator." };
+  }
+  const splitIdx = vsIndices[0];
+  const leftTokens = tokens.slice(0, splitIdx);
+  const rightTokens = tokens.slice(splitIdx + 1);
+  if (leftTokens.length === 0 || rightTokens.length === 0) {
+    return { ok: false, error: "Both left and right sides must be non-empty." };
+  }
+  const toSide = (toks: string[]): CompareSide => {
+    if (toks[0].startsWith("-") || toks[0].startsWith("/")) {
+      return { compiler: "auto", args: toks };
+    }
+    return { compiler: toks[0], args: toks.slice(1) };
+  };
+  return { ok: true, left: toSide(leftTokens), right: toSide(rightTokens) };
+}
+
+/** Decide how to reuse panes for a 2-side compare without spawning duplicate 3rd+ panes. */
+export function planComparePaneReuse(
+  paneCount: number,
+): "open_both" | "reuse_left_open_right" | "reuse_both" {
+  if (paneCount >= 2) {
+    return "reuse_both";
+  }
+  if (paneCount === 1) {
+    return "reuse_left_open_right";
+  }
+  return "open_both";
+}
+
+/** Defensively parse a `git_snapshot` RPC response. */
+export function parseGitSnapshotResponse(raw: unknown): GitSnapshotResult {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, error: "Invalid response from git_snapshot." };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.ok !== true) {
+    return {
+      ok: false,
+      label: typeof obj.label === "string" ? obj.label : undefined,
+      error: typeof obj.error === "string" && obj.error.trim() ? obj.error : "git_snapshot failed.",
+      raw_stderr: typeof obj.raw_stderr === "string" ? obj.raw_stderr : undefined,
+    };
+  }
+  const lines = Array.isArray(obj.lines)
+    ? obj.lines.filter((ln): ln is string => typeof ln === "string")
+    : [];
+  return {
+    ok: true,
+    ref: typeof obj.ref === "string" ? obj.ref : "HEAD",
+    label: typeof obj.label === "string" ? obj.label : "HEAD",
+    lines,
+    instruction_count:
+      typeof obj.instruction_count === "number" ? obj.instruction_count : undefined,
+    line_count: typeof obj.line_count === "number" ? obj.line_count : lines.length,
+  };
+}
+
