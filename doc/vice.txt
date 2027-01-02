@@ -61,7 +61,31 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
 
 :ViceFlags [flags...]                                             *:ViceFlags*
         Replace the compiler flags on the current mirror (or all mirrors of
-        the current source buffer) and recompile immediately.
+        the current source buffer) and recompile immediately. The
+        `<Plug>(ViceFlags)` mapping pre-fills the command line with the active
+        pane's current flags.
+
+:ViceOpt [0|1|2|3|s|z|g]                                            *:ViceOpt*
+        Rewrite only the optimization-level flag on the current mirror (or all
+        mirrors) via `vice-core`'s flag-preserving rewriter so `-std=`,
+        `-march=`, and `-D` flags stay intact. With no argument, cycles
+        through `0 -> 1 -> 2 -> 3 -> s -> z -> 0`. Compilers without opt-level
+        flags emit a warning without modifying flags. `<Tab>` completes bare,
+        `-O*`, and `O*` levels.
+
+:ViceCompiler [compiler_id]                                    *:ViceCompiler*
+        Switch the active mirror (or all mirrors) to another compiler ID
+        in-place while keeping `extra_args`, pane slot, and layout intact,
+        then recompile immediately. With no argument, opens `vim.ui.select()`
+        in Neovim or `inputlist()` in classic Vim. `<Tab>` completes built-in
+        and cached compiler IDs.
+
+:VicePeek                                                          *:VicePeek*
+        Preview the mapped assembly/IR instructions (up to 12 lines plus an
+        overflow count, or a folded/elided hint) for the current source line
+        without triggering a recompile. Opens a syntax-highlighted floating
+        window in Neovim or `popup_atcursor()` in Vim 8.2+/9+ (auto-closes on
+        cursor move or leave). Leaves `K` untouched in source buffers.
 
 :ViceRemarks [missed|passed|analysis|all|off]                  *:ViceRemarks*
         Show compiler optimization remarks inline on the source buffer and
@@ -164,8 +188,17 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
         Toggle source-side cost heatmap on the source buffer, reusing
         `ViceHeatCool`/`ViceHeatWarm`/`ViceHeatHot` gutter/line highlights and
         showing `[N insns · Bc · Kc]` end-of-line badges (Vim 8.2: signs
-        fallback). Stores the summary badge in `b:vice_source_cost_status` on
-        the source buffer and appends it to `b:vice_status` in mirror panes.
+        fallback). Automatically suspends full-line 16-color sync backgrounds
+        while any heatmap (`source_heat`, `heatmap`, or `profile`) is active
+        on a buffer, restoring them immediately when cleared. Stores the
+        summary badge in `b:vice_source_cost_status` on the source buffer and
+        appends it to `b:vice_status` in mirror panes.
+
+        For statusline integration (especially Vim 8.2 without virtual text),
+        call `vice#view#cursor_summary()` in `'statusline'` to show the
+        current line's instruction/cost summary (`[4 insns]`,
+        `[4 insns · 12B · 6c]`, `[0 insns — possibly folded/elided]`, or
+        `src:12` in a mirror buffer).
 
 :ViceMatrix [flags...] [compilers...]                            *:ViceMatrix*
         Compile the current buffer across multiple compilers/versions in
@@ -250,6 +283,9 @@ Available `<Plug>` targets:
     <Plug>(ViceCompare)
     <Plug>(ViceClose)
     <Plug>(ViceFlags)
+    <Plug>(ViceOptCycle)
+    <Plug>(ViceCompiler)
+    <Plug>(VicePeek)
     <Plug>(ViceToggleHighlight)
     <Plug>(ViceToggleRegHighlight)
     <Plug>(ViceToggleSyntax)
@@ -491,6 +527,9 @@ Neovim users can configure and invoke `vice` from Lua: >lua
         compare = "<leader>vc",
         close = "<leader>vq",
         flags = "<leader>vf",
+        opt_cycle = "<leader>vO",
+        compiler = "<leader>vC",
+        peek = "<leader>vk",
         toggle_jumps = "<leader>vj",
         mca_heatmap = "<leader>vm",
         source_heat = "<leader>vh",
@@ -511,6 +550,7 @@ Neovim users can configure and invoke `vice` from Lua: >lua
 <
 Unknown option or keymap keys emit a warning via `vim.notify`.
 Available Lua functions: `open()`, `compare()`, `close()`, `set_flags()`,
+`set_opt()`, `cycle_opt()`, `switch_compiler()`, `peek()`,
 `toggle_highlights()`, `toggle_syntax()`, `toggle_demangle()`,
 `toggle_metrics()`, `toggle_jumps()`, `mca_heatmap()`, `source_heat()`,
 `toggle_inlined()`, `toggle_reg_highlight()`, `remarks()` (alias `toggle_remarks()`),
