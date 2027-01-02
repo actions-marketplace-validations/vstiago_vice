@@ -279,6 +279,60 @@ def main() -> int:
                     },
                 )
             )
+        elif method == "rewrite_opt_level":
+            from pathlib import Path
+
+            src_dir = str(Path(__file__).resolve().parents[2] / "src")
+            if src_dir not in sys.path:
+                sys.path.insert(0, src_dir)
+            from vice_core.opt_level import rewrite_opt_level, supports_opt_level
+
+            r_params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            cid = str(r_params.get("compiler_id") or "")
+            raw_args = r_params.get("args")
+            level = str(r_params.get("level") or "")
+            if (
+                not cid
+                or not isinstance(raw_args, list)
+                or not all(isinstance(a, str) for a in raw_args)
+            ):
+                _write(
+                    _encode(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": -32602,
+                                "message": "invalid rewrite_opt_level params",
+                            },
+                        }
+                    )
+                )
+                continue
+            try:
+                new_args = rewrite_opt_level(cid, raw_args, level)
+            except ValueError as exc:
+                _write(
+                    _encode(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {"code": -32602, "message": str(exc)},
+                        }
+                    )
+                )
+                continue
+            _write(
+                _result(
+                    req_id,
+                    {
+                        "ok": True,
+                        "args": new_args,
+                        "changed": new_args != raw_args,
+                        "supported": supports_opt_level(cid),
+                    },
+                )
+            )
         elif method == "opt_pipeline":
             o_params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
             o_args = o_params.get("extra_args") or []

@@ -79,7 +79,10 @@ git clone https://github.com/vstiago/vice.git ~/.vim/pack/plugins/start/vice
 |---|---|
 | `:ViceOpen [compiler] [flags...]` | Open a synchronized output pane across 28 built-in adapters (auto-routes 20 primary compilers/languages; 8 auxiliary views such as `llvm-ir`, `llvm-mca`, `cuda-sass`, `wasm`, `objdump`, `preprocess`, `python-ast`, `haskell-core` are selected explicitly). |
 | `:ViceCompare [A] vs [B]` | Open two synchronized mirrors side-by-side (filetype-aware defaults: `-O0 vs -O3` for C/C++, `-O0 vs -O1` for Python, `opt-level=0 vs 3` for Rust, `/Od vs /O2` for MSVC; try `:ViceCompare clang -O2 vs llvm-ir -O1`). |
-| `:ViceFlags [flags...]` | Update compiler flags on the current pane/session and recompile immediately. |
+| `:ViceFlags [flags...]` | Update compiler flags on the current pane/session and recompile immediately (`<Plug>(ViceFlags)` pre-fills current flags). |
+| `:ViceOpt [0\|1\|2\|3\|s\|z\|g]` | Rewrite only the optimization level flag while preserving `-std=`, `-march=`, and `-D` flags (cycles `0 -> 1 -> 2 -> 3 -> s -> z -> 0` with no argument). |
+| `:ViceCompiler [compiler_id]` | Switch the active pane's compiler in-place keeping flags and layout (uses `vim.ui.select()` in Neovim or `inputlist()` in Vim with no argument). |
+| `:VicePeek` | Peek mapped assembly/IR (or folded/elided hint) for the current source line in a float/popup without remapping `K`. |
 | `:ViceRemarks [missed\|passed\|analysis\|all\|off]` | Show structured optimization remarks (Clang optimization records/`-Rpass*`, GCC `-fopt-info`, rustc `-C remark`) as end-of-line virtual text (`ViceRemarkMissed/Passed/Analysis`; signs + echo on Vim 8.2), a `'vice remarks'` quickfix list, and `]r`/`[r` jumps. No argument toggles `off` ↔ `g:vice_remarks_default`; any other argument is a pass-name regex filter (e.g. `loop-vectorize`). |
 | `:ViceExplain [mnemonic]` (`K`) | Show offline opcode documentation (**326 opcodes across 9 ISAs**: x86-64, ARM64, RISC-V, CUDA PTX, AMDGPU, SPIR-V, Python, JVM, WebAssembly) in a floating window / popup. |
 | `:ViceSnapshot[!] [label\|clear\|git [ref]]` | Pin the current compiled output — or any Git revision (`:ViceSnapshot git main`, `HEAD~1`) — as a refactor baseline; live recompiles show instruction deltas (`[snap: -4 insns]`) and `+`/`-`/`~` gutter diff cues. |

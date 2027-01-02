@@ -99,6 +99,9 @@ function M.setup(opts)
       compare = "<Plug>(ViceCompare)",
       close = "<Plug>(ViceClose)",
       flags = "<Plug>(ViceFlags)",
+      opt_cycle = "<Plug>(ViceOptCycle)",
+      compiler = "<Plug>(ViceCompiler)",
+      peek = "<Plug>(VicePeek)",
       toggle_highlight = "<Plug>(ViceToggleHighlight)",
       toggle_syntax = "<Plug>(ViceToggleSyntax)",
       toggle_demangle = "<Plug>(ViceToggleDemangle)",
@@ -153,6 +156,36 @@ end
 
 function M.set_flags(extra_args)
   vim.fn["vice#core#set_flags"](extra_args or {})
+end
+
+function M.set_opt(level)
+  return vim.fn["vice#core#set_opt"](level ~= nil and tostring(level) or "")
+end
+
+function M.cycle_opt()
+  return vim.fn["vice#core#cycle_opt"]()
+end
+
+function M.switch_compiler(compiler_id)
+  return vim.fn["vice#core#switch_compiler"](compiler_id or "")
+end
+
+function M.peek()
+  return vim.fn["vice#view#peek_line"]()
+end
+
+--- Internal helper called from autoload/vice/core.vim via luaeval().
+function M._select_compiler(items, src_bufnr, pane_id, single_only)
+  vim.ui.select(items or {}, { prompt = "vice compiler:" }, function(choice)
+    if choice and choice ~= "" then
+      vim.fn["vice#core#_on_compiler_picked"](
+        src_bufnr,
+        pane_id,
+        single_only and 1 or 0,
+        choice
+      )
+    end
+  end)
 end
 
 function M.toggle_highlights()

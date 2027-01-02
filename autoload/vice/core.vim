@@ -188,6 +188,8 @@ function! vice#core#open(compiler_id, extra_args) abort
         \ 'snapshot_diff_seq': 0,
         \ 'remarks': vice#core#default_remarks_mode(),
         \ 'remarks_filter': '',
+        \ 'last_opt_level': '',
+        \ 'opt_seq': 0,
         \ }
 
   let l:sess.mirrors[l:pane.pane_id] = l:pane
@@ -359,6 +361,8 @@ function! vice#core#set_flags(extra_args) abort
   let l:pane = vice#core#get_pane_for_buf(l:cur)
   if !empty(l:pane)
     let l:pane.extra_args = l:args
+    let l:pane.last_opt_level = ''
+    let l:pane.opt_seq = get(l:pane, 'opt_seq', 0) + 1
     call vice#view#update_pane_status(l:pane)
     call vice#core#compile_pane(l:pane.src_bufnr, l:pane.pane_id)
     return
@@ -377,9 +381,330 @@ function! vice#core#set_flags(extra_args) abort
   endif
   for l:p in values(l:sess.mirrors)
     let l:p.extra_args = copy(l:args)
+    let l:p.last_opt_level = ''
+    let l:p.opt_seq = get(l:p, 'opt_seq', 0) + 1
     call vice#view#update_pane_status(l:p)
   endfor
   call vice#core#compile_all_mirrors(l:sess.src_bufnr)
+endfunction
+
+function! vice#core#flags_prefill() abort
+  let [l:sess, l:panes] = s:snapshot_target_panes(bufnr('%'))
+  if empty(l:sess) || empty(l:panes)
+    return ''
+  endif
+  return join(get(l:panes[0], 'extra_args', []), ' ')
+endfunction
+
+function! vice#core#_sanitize_feedkeys_text(text) abort
+  let l:out = ''
+  let l:i = 0
+  let l:n = strchars(a:text)
+  while l:i < l:n
+    let l:ch = strcharpart(a:text, l:i, 1)
+    let l:c = char2nr(l:ch)
+    if l:c < 0x20 || (l:c >= 0x7f && l:c <= 0x9f)
+          \ || (len(l:ch) == 1 && l:ch >=# "\x80" && l:ch <=# "\x9f")
+      let l:out .= ' '
+    else
+      let l:out .= l:ch
+    endif
+    let l:i += 1
+  endwhile
+  return l:out
+endfunction
+
+function! vice#core#prompt_flags() abort
+  let l:prefill = vice#core#flags_prefill()
+  let l:safe = vice#core#_sanitize_feedkeys_text(l:prefill)
+  call feedkeys(':ViceFlags ' . l:safe, 'n')
+endfunction
+
+let s:opt_cycle = ['0', '1', '2', '3', 's', 'z']
+
+function! s:normalize_opt_arg(raw) abort
+  let l:lv = trim(a:raw)
+  if l:lv =~# '^[-/]O[0-3szg]$'
+    return l:lv[2:]
+  elseif l:lv =~# '^O[0-3szg]$'
+    return l:lv[1:]
+  endif
+  return l:lv
+endfunction
+
+function! s:detect_current_opt_level(pane) abort
+  let l:cached = get(a:pane, 'last_opt_level', '')
+  if l:cached =~# '^[0-3sz]$'
+    return l:cached
+  endif
+  let l:found = ''
+  let l:args = get(a:pane, 'extra_args', [])
+  let l:i = 0
+  let l:n = len(l:args)
+  while l:i < l:n
+    let l:tok = l:args[l:i]
+    if l:tok ==# '--'
+      break
+    elseif l:tok =~# '^[-/]O[0-3sz]$'
+      let l:found = l:tok[2:]
+    elseif l:tok =~# '^[-/]O[dg]$' || l:tok ==# '-ODebug' || l:tok ==# '-Onone' || l:tok ==# '--opt:none' || l:tok ==# '-o:none'
+      let l:found = '0'
+    elseif l:tok ==# '-Ofast' || l:tok ==# '-o:aggressive'
+      let l:found = '3'
+    elseif l:tok ==# '-OReleaseSafe' || l:tok ==# '-Oclassic'
+      let l:found = '1'
+    elseif l:tok ==# '-OReleaseFast' || l:tok ==# '--opt:speed' || l:tok ==# '-o:speed' || l:tok ==# '-OO' || l:tok ==# '-O'
+      let l:found = '2'
+    elseif l:tok ==# '-OReleaseSmall' || l:tok ==# '-Osize' || l:tok ==# '--opt:size' || l:tok ==# '-o:size'
+      let l:found = 's'
+    elseif (l:tok ==# '-C' || l:tok ==# '--codegen') && l:i + 1 < l:n && l:args[l:i + 1] =~# '^opt-level=[0-3sz]$'
+      let l:found = substitute(l:args[l:i + 1], '^opt-level=', '', '')
+      let l:i += 1
+    elseif l:tok =~# '^\(-C\|--codegen=\)opt-level=[0-3sz]$'
+      let l:found = substitute(l:tok, '^\(-C\|--codegen=\)opt-level=', '', '')
+    elseif l:tok =~# '^--optimize=[0-2]$'
+      let l:found = substitute(l:tok, '^--optimize=', '', '')
+    endif
+    let l:i += 1
+  endwhile
+  return l:found
+endfunction
+
+function! s:on_rewrite_opt_response(src_bufnr, pane_id, dst_bufnr, req_seq, orig_args, orig_comp, level, err, res) abort
+  let l:sess = vice#core#get_session(a:src_bufnr)
+  if empty(l:sess) || !has_key(l:sess.mirrors, a:pane_id) || !bufexists(a:dst_bufnr)
+    return
+  endif
+  let l:p = l:sess.mirrors[a:pane_id]
+  if l:p.dst_bufnr != a:dst_bufnr || get(l:p, 'opt_seq', 0) != a:req_seq
+    return
+  endif
+  if type(a:err) == v:t_dict
+    call vice#compat#notify('Failed to set optimization level: ' . get(a:err, 'message', ''), 'error')
+    return
+  endif
+  if type(a:res) != v:t_dict || !get(a:res, 'ok', 0)
+    call vice#compat#notify('Failed to set optimization level: invalid response', 'error')
+    return
+  endif
+  if l:p.compiler_id !=# a:orig_comp || l:p.extra_args !=# a:orig_args
+    return
+  endif
+  if !get(a:res, 'supported', 0)
+    call vice#compat#notify('Optimization level flags are not supported for ' . l:p.compiler_id . '.', 'warn')
+    return
+  endif
+  let l:new_args = get(a:res, 'args', l:p.extra_args)
+  if type(l:new_args) != v:t_list
+        \ || !empty(filter(copy(l:new_args), {_, x -> type(x) != v:t_string}))
+    return
+  endif
+  let l:p.extra_args = copy(l:new_args)
+  let l:p.last_opt_level = a:level
+  call vice#view#update_pane_status(l:p)
+  call vice#core#compile_pane(l:p.src_bufnr, l:p.pane_id)
+  call vice#compat#notify('Optimization level: ' . a:level, 'info')
+endfunction
+
+function! vice#core#set_opt(level) abort
+  let l:raw = trim(a:level)
+  if empty(l:raw)
+    return vice#core#cycle_opt()
+  endif
+  let [l:sess, l:panes] = s:snapshot_target_panes(bufnr('%'))
+  if empty(l:sess) || empty(l:panes)
+    call vice#compat#notify('No active vice pane for current buffer.', 'warn')
+    return ''
+  endif
+  if !vice#rpc#ensure_started()
+    return ''
+  endif
+  let l:lv = s:normalize_opt_arg(l:raw)
+  if l:lv !~# '^[0-3szg]$'
+    call vice#compat#notify('Invalid optimization level: ' . l:raw . ' (expected 0, 1, 2, 3, s, z, or g)', 'warn')
+    return ''
+  endif
+  if len(l:panes) > 1
+    call vice#compat#notify(
+          \ 'Updating optimization level on all ' . len(l:panes) . ' panes (run :ViceOpt inside a pane to edit just one).',
+          \ 'info'
+          \ )
+  endif
+  let l:src_bufnr = l:sess.src_bufnr
+  for l:p in l:panes
+    let l:pid = l:p.pane_id
+    let l:dst_bufnr = l:p.dst_bufnr
+    let l:orig_args = copy(l:p.extra_args)
+    let l:orig_comp = l:p.compiler_id
+    let l:req_seq = get(l:p, 'opt_seq', 0) + 1
+    let l:p.opt_seq = l:req_seq
+    let l:params = {
+          \ 'compiler_id': l:orig_comp,
+          \ 'args': l:orig_args,
+          \ 'level': l:lv,
+          \ }
+    call vice#rpc#request(
+          \ 'rewrite_opt_level',
+          \ l:params,
+          \ {err, res -> s:on_rewrite_opt_response(l:src_bufnr, l:pid, l:dst_bufnr, l:req_seq, l:orig_args, l:orig_comp, l:lv, err, res)}
+          \ )
+  endfor
+  return l:lv
+endfunction
+
+function! vice#core#cycle_opt() abort
+  let [l:sess, l:panes] = s:snapshot_target_panes(bufnr('%'))
+  if empty(l:sess) || empty(l:panes)
+    call vice#compat#notify('No active vice pane for current buffer.', 'warn')
+    return ''
+  endif
+  let l:cur_lv = s:detect_current_opt_level(l:panes[0])
+  let l:idx = index(s:opt_cycle, l:cur_lv)
+  let l:next_lv = s:opt_cycle[(l:idx + 1) % len(s:opt_cycle)]
+  return vice#core#set_opt(l:next_lv)
+endfunction
+
+let s:picker_fallback_compilers = [
+      \ 'auto', 'clang', 'clang++', 'gcc', 'g++', 'msvc', 'rustc', 'zig', 'go',
+      \ 'swift', 'ocaml', 'haskell', 'haskell-core', 'nim', 'odin', 'preprocess',
+      \ 'llvm-ir', 'llvm-mca', 'objdump', 'wasm',
+      \ 'cuda-ptx', 'cuda-sass', 'amdgpu', 'spirv', 'mlir',
+      \ 'python-dis', 'python-ast', 'java', 'node-v8', 'luajit', 'sqlite',
+      \ ]
+
+function! s:apply_switch_compiler(sess, panes, cid) abort
+  for l:p in a:panes
+    let l:p.compiler_id = a:cid
+    let l:p.last_opt_level = ''
+    let l:p.opt_seq = get(l:p, 'opt_seq', 0) + 1
+    if bufexists(l:p.dst_bufnr)
+      let l:want_ft = vice#core#scratch_filetype(a:cid, l:p.src_bufnr)
+      call setbufvar(l:p.dst_bufnr, '&filetype', l:want_ft)
+    endif
+    call vice#view#update_pane_status(l:p)
+    call vice#core#compile_pane(l:p.src_bufnr, l:p.pane_id)
+  endfor
+  if len(a:panes) > 1
+    call vice#compat#notify(
+          \ 'Switched all ' . len(a:panes) . ' panes to ' . a:cid . ' (run :ViceCompiler inside a pane to switch just one).',
+          \ 'info'
+          \ )
+  else
+    call vice#compat#notify('Switched compiler to ' . a:cid, 'info')
+  endif
+  return a:cid
+endfunction
+
+function! vice#core#_on_compiler_picked(src_bufnr, pane_id, single_only, choice) abort
+  let l:cid = trim(a:choice)
+  if empty(l:cid)
+    return ''
+  endif
+  let l:sess = vice#core#get_session(a:src_bufnr)
+  if empty(l:sess)
+    return ''
+  endif
+  if a:single_only
+    let l:p = get(l:sess.mirrors, a:pane_id, {})
+    if empty(l:p)
+      return ''
+    endif
+    return s:apply_switch_compiler(l:sess, [l:p], l:cid)
+  endif
+  let l:panes = []
+  for l:pid in vice#view#sorted_pane_ids(l:sess.mirrors)
+    call add(l:panes, l:sess.mirrors[l:pid])
+  endfor
+  if empty(l:panes)
+    return ''
+  endif
+  return s:apply_switch_compiler(l:sess, l:panes, l:cid)
+endfunction
+
+function! s:show_compiler_picker(items, src_bufnr, pane_id, single_only) abort
+  if empty(a:items)
+    call vice#compat#notify('No compilers available to pick.', 'warn')
+    return
+  endif
+  if has('nvim')
+    call luaeval("require('vice')._select_compiler(_A[1], _A[2], _A[3], _A[4])", [a:items, a:src_bufnr, a:pane_id, a:single_only ? v:true : v:false])
+    return
+  endif
+  let l:prompt = ['Select compiler:']
+  let l:idx = 1
+  for l:item in a:items
+    call add(l:prompt, printf('%2d. %s', l:idx, l:item))
+    let l:idx += 1
+  endfor
+  let l:pick = inputlist(l:prompt)
+  if l:pick >= 1 && l:pick <= len(a:items)
+    call vice#core#_on_compiler_picked(a:src_bufnr, a:pane_id, a:single_only, a:items[l:pick - 1])
+  endif
+endfunction
+
+function! s:picker_items_with_auto(ids) abort
+  let l:out = copy(a:ids)
+  if index(l:out, 'auto') < 0
+    call insert(l:out, 'auto', 0)
+  endif
+  return l:out
+endfunction
+
+function! s:on_list_compilers_for_picker(src_bufnr, pane_id, single_only, err, res) abort
+  if empty(vice#core#get_session(a:src_bufnr))
+    return
+  endif
+  let l:items = []
+  if type(a:err) != v:t_dict && type(a:res) == v:t_dict
+    let l:raw_compilers = get(a:res, 'compilers', [])
+    if type(l:raw_compilers) == v:t_list
+      let l:ids = []
+      for l:c in l:raw_compilers
+        if type(l:c) != v:t_dict
+          continue
+        endif
+        let l:cid = get(l:c, 'id', '')
+        if type(l:cid) == v:t_string && !empty(l:cid)
+          call add(l:ids, l:cid)
+        endif
+      endfor
+      if !empty(l:ids)
+        let s:cached_compiler_ids = l:ids
+        let l:items = s:picker_items_with_auto(l:ids)
+      endif
+    endif
+  endif
+  if empty(l:items)
+    let l:items = copy(s:picker_fallback_compilers)
+  endif
+  call s:show_compiler_picker(l:items, a:src_bufnr, a:pane_id, a:single_only)
+endfunction
+
+function! vice#core#switch_compiler(compiler_id) abort
+  let [l:sess, l:panes] = s:snapshot_target_panes(bufnr('%'))
+  if empty(l:sess) || empty(l:panes)
+    call vice#compat#notify('No active vice pane for current buffer.', 'warn')
+    return ''
+  endif
+  let l:cid = trim(a:compiler_id)
+  if empty(l:cid)
+    let l:src_bufnr = l:sess.src_bufnr
+    let l:pid = l:panes[0].pane_id
+    let l:single = len(l:panes) == 1
+    if !empty(s:cached_compiler_ids)
+      call s:show_compiler_picker(s:picker_items_with_auto(s:cached_compiler_ids), l:src_bufnr, l:pid, l:single)
+    elseif vice#rpc#is_running()
+      call vice#rpc#request(
+            \ 'list_compilers',
+            \ {},
+            \ {err, res -> s:on_list_compilers_for_picker(l:src_bufnr, l:pid, l:single, err, res)}
+            \ )
+    else
+      call s:show_compiler_picker(copy(s:picker_fallback_compilers), l:src_bufnr, l:pid, l:single)
+    endif
+    return ''
+  endif
+  return s:apply_switch_compiler(l:sess, l:panes, l:cid)
 endfunction
 
 " Optimization remarks (Schema v1.x `remarks` request mode). The engine
@@ -877,6 +1202,9 @@ endfunction
 function! vice#core#on_dst_closed(dst_bufnr) abort
   let l:dst_key = string(a:dst_bufnr)
   call s:clear_augroup('ViceDst_' . a:dst_bufnr)
+  call vice#compat#clear_highlights(a:dst_bufnr)
+  call vice#compat#clear_heatmap(a:dst_bufnr)
+  call vice#compat#forget_buffer(a:dst_bufnr)
   if !has_key(s:dst_to_pane, l:dst_key)
     return
   endif
@@ -923,6 +1251,7 @@ function! s:cleanup_session_only(src_bufnr) abort
     call vice#view#clear_remarks_list(a:src_bufnr)
     call vice#view#remove_remark_mappings(a:src_bufnr)
   endif
+  call vice#compat#forget_buffer(a:src_bufnr)
 endfunction
 
 function! vice#core#on_src_closed(src_bufnr) abort
@@ -930,6 +1259,7 @@ function! vice#core#on_src_closed(src_bufnr) abort
   let l:sess = get(s:sessions, l:src_key, {})
   if empty(l:sess)
     call s:clear_augroup('ViceSrc_' . a:src_bufnr)
+    call vice#compat#forget_buffer(a:src_bufnr)
     return
   endif
 
@@ -946,6 +1276,9 @@ function! vice#core#on_src_closed(src_bufnr) abort
 
   for l:dbuf in l:dst_bufs
     call s:clear_augroup('ViceDst_' . l:dbuf)
+    call vice#compat#clear_highlights(l:dbuf)
+    call vice#compat#clear_heatmap(l:dbuf)
+    call vice#compat#forget_buffer(l:dbuf)
     if bufexists(l:dbuf)
       silent! execute 'bwipeout! ' . l:dbuf
     endif
