@@ -21,6 +21,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'subr-x)
+(require 'xref)
 
 (defgroup vice nil
   "Interactive compiler explorer client backed by `vice serve'."
@@ -50,6 +51,12 @@
 
 (defcustom vice-demangle t
   "When non-nil, request symbol demangling from `vice-core'."
+  :type 'boolean
+  :group 'vice)
+
+(defcustom vice-dim-dead-lines nil
+  "When non-nil, softly dim source lines with no directly attributed code.
+Lines may be folded, if-converted, hoisted, or elided rather than dead."
   :type 'boolean
   :group 'vice)
 
@@ -204,6 +211,15 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
   "Face dimming stale compiler output after a transient compile error."
   :group 'vice)
 
+(defface vice-dead-line-face
+  '((t :inherit shadow))
+  "Face softly dimming source lines with no directly attributed code."
+  :group 'vice)
+
+(defconst vice--dead-line-help-echo
+  "No directly attributed code — possibly folded or elided"
+  "Truthful tooltip text displayed on dimmed elided-line overlays.")
+
 (defconst vice--builtin-compilers
   '("auto"
     "clang" "clang++" "gcc" "g++"
@@ -354,8 +370,20 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defvar-local vice--last-result nil
   "Latest successful `compile' RPC result alist for the current source buffer.")
 
+(defvar-local vice--pane-symbols nil
+  "Cached `pane_symbols' RPC result alist for the linked buffers.")
+
+(defvar-local vice--compile-db-path nil
+  "Explicitly selected `compile_commands.json' path, or nil for auto.")
+
+(defvar-local vice--build-db-seq 0
+  "Monotonic per-buffer sequence rejecting stale `list_compile_dbs' replies.")
+
 (defvar-local vice--source-cost-cache nil
   "Cached `source_cost' tables (`lines' and `elided') for the source buffer.")
+
+(defvar-local vice--dead-line-overlays nil
+  "List of opt-in elided-line dimming overlays owned by vice in this buffer.")
 
 (defvar-local vice--has-rendered-output nil
   "Non-nil once `vice--render-result' has displayed compiled output lines.")
@@ -467,6 +495,7 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
   (setq-local outline-regexp vice--asm-outline-regexp)
   (setq-local outline-level (lambda () 1))
   (vice--install-eldoc)
+  (add-hook 'xref-backend-functions #'vice--xref-backend nil t)
   (add-hook 'post-command-hook #'vice--cursor-sync-post-command nil t))
 
 (defvar vice-command-map
@@ -474,6 +503,8 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
     (define-key map (kbd "o") #'vice-open)
     (define-key map (kbd "c") #'vice-compile)
     (define-key map (kbd "f") #'vice-set-flags)
+    (define-key map (kbd "b") #'vice-select-build-db)
+    (define-key map (kbd "e") #'vice-toggle-dead-lines)
     (define-key map (kbd "d") #'vice-explain-opcode)
     (define-key map (kbd "R") #'vice-refresh-compilers)
     (define-key map (kbd "q") #'vice-close)
@@ -507,7 +538,10 @@ Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
       (cancel-timer vice--debounce-timer)
       (setq vice--debounce-timer nil))
     (vice--clear-cursor-sync-overlays (current-buffer))
+    (vice--clear-dead-line-overlays (current-buffer))
     (vice--clear-overlays (current-buffer))
+    (setq vice--pane-symbols nil
+          vice--build-db-seq (1+ vice--build-db-seq))
     (when (and (not vice--closing)
                vice--asm-buffer
                (buffer-live-p vice--asm-buffer))
@@ -537,6 +571,42 @@ Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
     (with-current-buffer buf
       (mapc #'delete-overlay vice--cursor-sync-overlays)
       (setq vice--cursor-sync-overlays nil))))
+
+(defun vice--clear-dead-line-overlays (buf)
+  "Remove opt-in elided-line dimming overlays in buffer BUF."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (mapc #'delete-overlay vice--dead-line-overlays)
+      (setq vice--dead-line-overlays nil))))
+
+(defun vice--apply-dead-line-overlays (src-buf)
+  "Apply or clear opt-in elided-line dimming overlays in SRC-BUF."
+  (when (buffer-live-p src-buf)
+    (vice--clear-dead-line-overlays src-buf)
+    (with-current-buffer src-buf
+      (when vice-dim-dead-lines
+        (let ((elided-tbl (and vice--source-cost-cache
+                               (alist-get 'elided vice--source-cost-cache))))
+          (when (hash-table-p elided-tbl)
+            (let ((lines nil))
+              (maphash (lambda (ln _v)
+                         (when (and (integerp ln) (> ln 0))
+                           (push ln lines)))
+                       elided-tbl)
+              (save-excursion
+                (goto-char (point-min))
+                (let ((prev-line 1))
+                  (dolist (ln (sort lines #'<))
+                    (when (zerop (forward-line (- ln prev-line)))
+                      (setq prev-line ln)
+                      (let* ((beg (line-beginning-position))
+                             (end (min (point-max) (1+ (line-end-position))))
+                             (ov (make-overlay beg end src-buf)))
+                        (overlay-put ov 'face 'vice-dead-line-face)
+                        (overlay-put ov 'help-echo vice--dead-line-help-echo)
+                        (overlay-put ov 'priority 5)
+                        (overlay-put ov 'vice-dead-line t)
+                        (push ov vice--dead-line-overlays)))))))))))))
 
 (defun vice--make-cursor-sync-overlay (line)
   "Create a cursor-sync highlight overlay at 1-based LINE."
@@ -865,10 +935,17 @@ returns cached instruction/cost or elided-line summaries synchronously."
     (let* ((pane-id (format "emacs-%s" (buffer-name src-buf)))
            (text (with-current-buffer src-buf
                    (buffer-substring-no-properties (point-min) (point-max))))
+           (lang (with-current-buffer src-buf
+                   (symbol-name major-mode)))
+           (utf8-bytes (condition-case nil
+                           (encode-coding-string text 'utf-8 t)
+                         (error nil)))
            (params `((pane_id . ,pane-id)
                      (file_id . 0)
-                     ,@(when (<= (string-bytes text) vice--max-elided-source-bytes)
-                         `((source_text . ,text))))))
+                     ,@(when (and utf8-bytes
+                                  (<= (string-bytes utf8-bytes) vice--max-elided-source-bytes))
+                         `((source_text . ,text)
+                           (language . ,lang))))))
       (vice--rpc-request
        "source_cost"
        params
@@ -878,7 +955,135 @@ returns cached instruction/cost or elided-line summaries synchronously."
                     (buffer-live-p asm-buf)
                     (= seq (buffer-local-value 'vice--compile-seq src-buf))
                     (eq asm-buf (buffer-local-value 'vice--asm-buffer src-buf)))
-           (vice--store-source-cost src-buf report)))))))
+           (vice--store-source-cost src-buf report)
+           (vice--apply-dead-line-overlays src-buf)))))))
+
+(defun vice--fetch-pane-symbols (src-buf asm-buf seq)
+  "Asynchronously request `pane_symbols' for SRC-BUF/ASM-BUF guarded by SEQ."
+  (when (and (buffer-live-p src-buf)
+             (buffer-live-p asm-buf)
+             vice--process
+             (process-live-p vice--process))
+    (let ((pane-id (format "emacs-%s" (buffer-name src-buf))))
+      (vice--rpc-request
+       "pane_symbols"
+       `((pane_id . ,pane-id))
+       (lambda (symbols err)
+         (when (and (not err)
+                    (buffer-live-p src-buf)
+                    (buffer-live-p asm-buf)
+                    (= seq (buffer-local-value 'vice--compile-seq src-buf))
+                    (eq asm-buf (buffer-local-value 'vice--asm-buffer src-buf))
+                    (eq (alist-get 'ok symbols) t))
+           (with-current-buffer src-buf
+             (setq vice--pane-symbols symbols))
+           (with-current-buffer asm-buf
+             (setq vice--pane-symbols symbols))))))))
+
+(defun vice--symbol-key-string (key)
+  "Return string name for JSON alist label KEY."
+  (cond
+   ((stringp key) key)
+   ((symbolp key) (symbol-name key))
+   (t (format "%s" key))))
+
+(defun vice--lookup-label-in-symbols (symbols label line)
+  "Resolve LABEL in SYMBOLS preferring enclosing function at 1-based LINE."
+  (when (and (listp symbols) (stringp label) (not (string-empty-p label)))
+    (let ((candidates (if (or (string-prefix-p "^" label) (string-prefix-p "%" label))
+                          (list label (substring label 1))
+                        (list label)))
+          (found nil))
+      (dolist (fn (alist-get 'functions symbols))
+        (let ((start (alist-get 'asm_start fn))
+              (end (alist-get 'asm_end fn))
+              (lbls (alist-get 'labels fn)))
+          (when (and (not found)
+                     (integerp start) (integerp end)
+                     (>= line start) (<= line end)
+                     (listp lbls))
+            (dolist (entry lbls)
+              (when (and (not found)
+                         (member (vice--symbol-key-string (car entry)) candidates))
+                (setq found (cdr entry)))))))
+      (unless found
+        (let ((top (alist-get 'labels symbols)))
+          (when (listp top)
+            (dolist (entry top)
+              (when (and (not found)
+                         (member (vice--symbol-key-string (car entry)) candidates))
+                (setq found (cdr entry)))))))
+      found)))
+
+(defun vice--collect-symbol-names (symbols)
+  "Return deduplicated list of all label names present in SYMBOLS."
+  (let ((names nil))
+    (when (listp symbols)
+      (dolist (fn (alist-get 'functions symbols))
+        (dolist (entry (alist-get 'labels fn))
+          (push (vice--symbol-key-string (car entry)) names)))
+      (dolist (entry (alist-get 'labels symbols))
+        (push (vice--symbol-key-string (car entry)) names)))
+    (delete-dups (nreverse names))))
+
+(defun vice--xref-make-line-item (buf line summary)
+  "Build an `xref' item targeting 1-based LINE inside BUF with SUMMARY."
+  (let ((pos (with-current-buffer buf
+               (save-excursion
+                 (goto-char (point-min))
+                 (forward-line (max 0 (1- line)))
+                 (point)))))
+    (xref-make summary (xref-make-buffer-location buf pos))))
+
+(defun vice--xref-backend ()
+  "Return `vice' xref backend when `vice--pane-symbols' is available."
+  (when (and (derived-mode-p 'vice-asm-mode) vice--pane-symbols)
+    'vice))
+
+(cl-defmethod xref-backend-identifier-at-point ((_backend (eql vice)))
+  "Return label token at point in `vice-asm-mode'."
+  (let ((bounds (save-excursion
+                  (skip-chars-backward "A-Za-z0-9_.$@^%-")
+                  (let ((beg (point)))
+                    (skip-chars-forward "A-Za-z0-9_.$@^%-")
+                    (when (> (point) beg)
+                      (cons beg (point)))))))
+    (when bounds
+      (buffer-substring-no-properties (car bounds) (cdr bounds)))))
+
+(cl-defmethod xref-backend-identifier-completion-table ((_backend (eql vice)))
+  "Return completion list of labels from cached `vice--pane-symbols'."
+  (vice--collect-symbol-names vice--pane-symbols))
+
+(cl-defmethod xref-backend-definitions ((_backend (eql vice)) identifier)
+  "Return label definition xref location for IDENTIFIER from cache."
+  (let* ((info (vice--lookup-label-in-symbols
+                vice--pane-symbols identifier (line-number-at-pos)))
+         (def-line (and info (alist-get 'def_line info))))
+    (when (and (integerp def-line) (> def-line 0))
+      (list (vice--xref-make-line-item
+             (current-buffer) def-line (format "%s: (def)" identifier))))))
+
+(cl-defmethod xref-backend-references ((_backend (eql vice)) identifier)
+  "Return label definition and reference xrefs for IDENTIFIER from cache."
+  (let* ((info (vice--lookup-label-in-symbols
+                vice--pane-symbols identifier (line-number-at-pos)))
+         (def-line (and info (alist-get 'def_line info)))
+         (ref-lines (and info (alist-get 'ref_lines info)))
+         (items nil)
+         (seen (make-hash-table :test 'eql)))
+    (when (and (integerp def-line) (> def-line 0))
+      (puthash def-line t seen)
+      (push (vice--xref-make-line-item
+             (current-buffer) def-line (format "%s: (def)" identifier))
+            items))
+    (dolist (rl ref-lines)
+      (when (and (integerp rl) (> rl 0) (not (gethash rl seen)))
+        (puthash rl t seen)
+        (push (vice--xref-make-line-item
+               (current-buffer) rl (format "%s (ref)" identifier))
+              items)))
+    (nreverse items)))
 
 (defun vice--make-line-overlay (line face-or-color)
   "Create a full-line background overlay at 1-based LINE with FACE-OR-COLOR.
@@ -1019,7 +1224,10 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
   "Return non-nil when PATH points to a Windows Store Python alias stub."
   (and (stringp path)
        (let ((case-fold-search t))
-         (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" path))))
+         (or (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" path)
+             (let ((real (ignore-errors (file-truename path))))
+               (and (stringp real)
+                    (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" real)))))))
 
 (defun vice--python-candidates ()
   "Return ordered Python command prefixes to probe on the current OS."
@@ -1106,6 +1314,7 @@ and falls back to Python 3.11+ running `-P -m vice_core serve'."
                (default-directory
                 (or (and (stringp (car-safe cmd))
                          (file-name-directory (car cmd)))
+                    invocation-directory
                     temporary-file-directory))
                (process-environment (if (plist-get resolved :python-fallback)
                                         (cons "PYTHONSAFEPATH=1" process-environment)
@@ -1189,7 +1398,10 @@ When CALLBACK is non-nil, call it with the updated choice list."
         (pane_id . ,pane-id)
         (extra_args . ,args)
         (syntax . ,vice-syntax)
-        (demangle . ,(if vice-demangle t :false))))))
+        (demangle . ,(if vice-demangle t :false))
+        ,@(when (and (stringp vice--compile-db-path)
+                     (not (string-empty-p vice--compile-db-path)))
+            `((compile_db_path . ,vice--compile-db-path)))))))
 
 (defun vice--render-result (src-buf asm-buf result)
   "Render `compile' RPC RESULT into read-only ASM-BUF and paint sync overlays.
@@ -1224,7 +1436,14 @@ output was rendered, retain previous output and dim it as stale."
           (when (buffer-live-p src-buf)
             (with-current-buffer src-buf
               (setq vice--last-result (if lines result nil)
-                    vice--source-cost-cache nil)))
+                    vice--source-cost-cache nil)
+              (unless lines
+                (setq vice--pane-symbols nil)
+                (vice--clear-dead-line-overlays src-buf))))
+          (unless lines
+            (when (buffer-live-p asm-buf)
+              (with-current-buffer asm-buf
+                (setq vice--pane-symbols nil))))
           (vice--update-line-maps src-buf asm-buf mappings)
           (vice--apply-sync-overlays src-buf asm-buf src-to-asm)
           (when (buffer-live-p src-buf)
@@ -1286,7 +1505,8 @@ output was rendered, retain previous output and dim it as stale."
              (vice--render-result src-buf asm-buf result)
              (when (and (alist-get 'lines result)
                         (not (eq (alist-get 'ok result) :false)))
-               (vice--fetch-source-cost src-buf asm-buf seq)))))))))
+               (vice--fetch-source-cost src-buf asm-buf seq)
+               (vice--fetch-pane-symbols src-buf asm-buf seq)))))))))
 
 (defun vice--compiler-annotation (compiler-id)
   "Return completion annotation describing COMPILER-ID availability and target."
@@ -1421,6 +1641,167 @@ availability and target annotations."
   (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
     (vice-compile)))
 
+(defun vice--format-build-db-annotation (entry)
+  "Format completion annotation string for a `list_compile_dbs' ENTRY alist."
+  (when entry
+    (let* ((trusted (eq (alist-get 'trusted entry) t))
+           (trust-tag (if trusted "[trusted]" "[untrusted]"))
+           (hint (alist-get 'build_type_hint entry))
+           (has-entry (alist-get 'has_entry_for_file entry))
+           (err (alist-get 'error entry))
+           (parts (list trust-tag)))
+      (when (and (stringp hint) (not (string-empty-p hint)))
+        (push hint parts))
+      (cond
+       ((eq has-entry t) (push "has entry" parts))
+       ((eq has-entry :false) (push "no entry" parts)))
+      (when (and (stringp err) (not (string-empty-p err)))
+        (push (format "error: %s" err) parts))
+      (concat "  " (mapconcat #'identity (nreverse parts) " · ")))))
+
+(defun vice--build-db-still-valid-p (src-buf asm-buf seq)
+  "Return non-nil when SRC-BUF, ASM-BUF, and build-DB SEQ remain current."
+  (and (buffer-live-p src-buf)
+       (= seq (buffer-local-value 'vice--build-db-seq src-buf))
+       (eq asm-buf (buffer-local-value 'vice--asm-buffer src-buf))))
+
+(defun vice--present-build-db-picker (src-buf asm-buf seq dbs)
+  "Prompt user outside the process filter to choose a build DB or Auto."
+  (when (vice--build-db-still-valid-p src-buf asm-buf seq)
+    (condition-case nil
+        (let* ((auto-label "Auto (default)")
+               (by-label (make-hash-table :test 'equal))
+               (choices (list auto-label)))
+          (dolist (db dbs)
+            (when (and (listp db) (consp (car-safe db)))
+              (let ((rel (or (alist-get 'rel_path db) (alist-get 'path db))))
+                (when (and (stringp rel) (not (string-empty-p rel)))
+                  (let ((label rel)
+                        (n 2))
+                    (while (gethash label by-label)
+                      (setq label (format "%s (%d)" rel n))
+                      (setq n (1+ n)))
+                    (puthash label db by-label)
+                    (push label choices))))))
+          (setq choices (nreverse choices))
+          (if (<= (length choices) 1)
+              (message "vice: No compile_commands.json found in workspace")
+            (let* ((table (lambda (str pred action)
+                            (if (eq action 'metadata)
+                                `(metadata
+                                  (annotation-function
+                                   . ,(lambda (cand)
+                                        (if (string= cand auto-label)
+                                            "  [clear override]"
+                                          (or (vice--format-build-db-annotation
+                                               (gethash cand by-label))
+                                              "")))))
+                              (complete-with-action action choices str pred))))
+                   (picked (completing-read "Build DB: " table nil t nil nil auto-label)))
+              (when (vice--build-db-still-valid-p src-buf asm-buf seq)
+                (cond
+                 ((string= picked auto-label)
+                  (with-current-buffer src-buf
+                    (setq vice--compile-db-path nil)
+                    (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+                      (vice-compile)))
+                  (message "vice: Build DB reset to Auto (default)."))
+                 (t
+                  (let* ((entry (gethash picked by-label))
+                         (exact-path (and entry (alist-get 'path entry)))
+                         (is-trusted (and entry (eq (alist-get 'trusted entry) t)))
+                         (err-str (and entry (alist-get 'error entry)))
+                         (has-err (and (stringp err-str) (not (string-empty-p err-str)))))
+                    (when (and (stringp exact-path) (not (string-empty-p exact-path)))
+                      (cond
+                       ((and (not is-trusted) has-err)
+                        (message "vice: Cannot trust build DB '%s' (error: %s)"
+                                 picked err-str))
+                       (is-trusted
+                        (with-current-buffer src-buf
+                          (setq vice--compile-db-path exact-path)
+                          (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+                            (vice-compile)))
+                        (message "vice: Using build DB %s" picked))
+                       ((yes-or-no-p
+                         (format "Trust and use untrusted build DB '%s'? " exact-path))
+                        (when (vice--build-db-still-valid-p src-buf asm-buf seq)
+                          (vice--rpc-request
+                           "trust"
+                           `((path . ,exact-path))
+                           (lambda (_tres terr)
+                             (cond
+                              (terr
+                               (message "vice trust error: %s"
+                                        (or (alist-get 'message terr) terr)))
+                              ((vice--build-db-still-valid-p src-buf asm-buf seq)
+                               (with-current-buffer src-buf
+                                 (setq vice--compile-db-path exact-path)
+                                 (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+                                   (vice-compile)))
+                               (message "vice: Trusted and using %s" picked))))))))))))))))
+      (quit (message "vice: Build DB selection cancelled.")))))
+
+;;;###autoload
+(defun vice-select-build-db ()
+  "Select a `compile_commands.json' database for the active buffer.
+Always includes \"Auto (default)\" and requires explicit confirmation before
+trusting an untrusted compilation database."
+  (interactive)
+  (let* ((src-buf (if (derived-mode-p 'vice-asm-mode)
+                      vice--source-buffer
+                    (current-buffer)))
+         (src-path (and (buffer-live-p src-buf) (buffer-file-name src-buf))))
+    (unless src-path
+      (user-error "Save the source file before selecting a compile_commands.json database"))
+    (let* ((asm-buf (buffer-local-value 'vice--asm-buffer src-buf))
+           (seq (with-current-buffer src-buf
+                  (setq vice--build-db-seq (1+ vice--build-db-seq))))
+           (ws-root (or (locate-dominating-file src-path ".git")
+                        (file-name-directory src-path)))
+           (params `((source_path . ,src-path)
+                     ,@(when (and ws-root (stringp ws-root))
+                         `((workspace_root . ,(expand-file-name ws-root)))))))
+      (vice--rpc-request
+       "list_compile_dbs"
+       params
+       (lambda (result err)
+         (cond
+          (err
+           (message "vice list_compile_dbs error: %s" (or (alist-get 'message err) err)))
+          ((not (vice--build-db-still-valid-p src-buf asm-buf seq)) nil)
+          (t
+           (let ((dbs (alist-get 'databases result)))
+             (cond
+              ((or (not (listp dbs)) (null dbs))
+               (message "vice: No compile_commands.json found in workspace"))
+              (t
+               ;; Defer interactive prompts out of `vice--process-filter'.
+               (run-at-time 0 nil
+                            (lambda ()
+                              (vice--present-build-db-picker
+                               src-buf asm-buf seq dbs)))))))))))))
+
+;;;###autoload
+(defun vice-toggle-dead-lines ()
+  "Toggle opt-in soft dimming for source lines with no directly attributed code."
+  (interactive)
+  (let ((src-buf (if (derived-mode-p 'vice-asm-mode)
+                     vice--source-buffer
+                   (current-buffer))))
+    (unless (buffer-live-p src-buf)
+      (user-error "No active vice source buffer"))
+    (with-current-buffer src-buf
+      (setq-local vice-dim-dead-lines (not vice-dim-dead-lines))
+      (if vice-dim-dead-lines
+          (if vice--source-cost-cache
+              (vice--apply-dead-line-overlays src-buf)
+            (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+              (vice--fetch-source-cost src-buf vice--asm-buffer vice--compile-seq)))
+        (vice--clear-dead-line-overlays src-buf))
+      (message "vice: Elided-line dimming %s."
+               (if vice-dim-dead-lines "enabled" "disabled")))))
+
 ;;;###autoload
 (defun vice-explain-opcode (&optional mnemonic)
   "Display offline ISA documentation for MNEMONIC (defaults to symbol at point)."
@@ -1461,7 +1842,8 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
           (setq vice--closing t)
           (unwind-protect
               (progn
-                (setq vice--compile-seq (1+ vice--compile-seq))
+                (setq vice--compile-seq (1+ vice--compile-seq)
+                      vice--build-db-seq (1+ vice--build-db-seq))
                 (when (timerp vice--debounce-timer)
                   (cancel-timer vice--debounce-timer)
                   (setq vice--debounce-timer nil))
@@ -1470,9 +1852,11 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
                 (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
                 (vice--remove-eldoc)
                 (vice--clear-cursor-sync-overlays src-buf)
+                (vice--clear-dead-line-overlays src-buf)
                 (vice--clear-overlays src-buf)
                 (setq vice--asm-buffer nil
                       vice--last-result nil
+                      vice--pane-symbols nil
                       vice--source-cost-cache nil
                       vice--src-to-asm-map nil
                       vice--mapped-min-line nil
@@ -1494,6 +1878,7 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
                 (vice--clear-cursor-sync-overlays asm-buf)
                 (vice--clear-overlays asm-buf)
                 (setq vice--source-buffer nil
+                      vice--pane-symbols nil
                       vice--asm-to-src-map nil
                       vice--has-rendered-output nil
                       vice--last-sync-line nil)

@@ -3135,3 +3135,501 @@ qa!
     assert res["sync_from_p1"] == [5, 8], res
     assert res["heat_pane_from_src"] == res["expected_pids"][0], res
     assert res["heat_pane_from_p2"] == res["expected_pids"][1], res
+
+
+@pytest.mark.parametrize("editor", ["nvim", "vim"])
+def test_headless_editor_ergonomics_opt_compiler_peek_heat_summary(
+    editor: str,
+    tmp_path: Path,
+) -> None:
+    out_json = tmp_path / f"{editor}_ergonomics.json"
+    script_path = tmp_path / f"run_ergonomics_{editor}.vim"
+    script_path.write_text(
+        r"""
+set nocompatible
+set nomore
+let &runtimepath = $VICE_TEST_REPO . ',' . &runtimepath
+let g:vice_python_cmd = [$VICE_TEST_PYTHON, $VICE_TEST_FAKE_WORKER]
+let g:vice_timeout_ms = 10000
+runtime plugin/vice.vim
+
+let s:res = {
+      \ 'commands_defined': exists(':ViceOpt') == 2 && exists(':ViceCompiler') == 2 && exists(':VicePeek') == 2,
+      \ 'plugs_defined': !empty(maparg('<Plug>(ViceOptCycle)', 'n')) && !empty(maparg('<Plug>(ViceCompiler)', 'n')) && !empty(maparg('<Plug>(VicePeek)', 'n')),
+      \ 'lua_api_ok': 1,
+      \ 'opt_complete': [],
+      \ 'compiler_complete': [],
+      \ 'src_k_before': '',
+      \ 'src_k_after': '',
+      \ }
+
+if has('nvim')
+  lua << EOF
+local vice = require('vice')
+vice.setup({ keymaps = { opt_cycle = '<leader>vO', compiler = '<leader>vC', peek = '<leader>vk' } })
+local ok = type(vice.set_opt) == 'function'
+  and type(vice.cycle_opt) == 'function'
+  and type(vice.switch_compiler) == 'function'
+  and type(vice.peek) == 'function'
+  and type(vice._select_compiler) == 'function'
+vim.g._vice_test_lua_ok = ok and 1 or 0
+EOF
+  let s:res.lua_api_ok = g:_vice_test_lua_ok
+endif
+
+let s:res.opt_complete = getcompletion('ViceOpt ', 'cmdline')
+let s:res.compiler_complete = getcompletion('ViceCompiler cl', 'cmdline')
+
+function! s:wait(expr, ms) abort
+  let l:t = 0
+  while l:t < a:ms
+    if eval(a:expr)
+      return 1
+    endif
+    sleep 20m
+    let l:t += 20
+  endwhile
+  return 0
+endfunction
+
+function! s:sync_count(bufnr) abort
+  if has('nvim')
+    return len(nvim_buf_get_extmarks(a:bufnr, nvim_create_namespace('vice_highlights'), 0, -1, {}))
+  endif
+  return len(sign_getplaced(a:bufnr, {'group': 'vice_hl'})[0].signs)
+endfunction
+
+execute 'edit ' . fnameescape($VICE_TEST_SRC)
+let s:src = bufnr('%')
+let s:res.src_k_before = maparg('K', 'n')
+let s:res.summary_inactive = vice#view#cursor_summary()
+
+" Open pane with multiple flags including -O2
+let s:pid = vice#core#open('gcc', ['-std=c++20', '-march=native', '-DFOO=1', '-O2'])
+let s:sess = vice#core#get_session(s:src)
+let s:pane = s:sess.mirrors[s:pid]
+let s:dst = s:pane.dst_bufnr
+call s:wait('type(s:pane.last_result) == v:t_dict', 5000)
+
+" 1. Pre-filled flags helper & feedkeys K_SPECIAL/C1/control sanitization
+let s:res.flags_prefill = vice#core#flags_prefill()
+let s:res.flags_plug_rhs = maparg('<Plug>(ViceFlags)', 'n')
+let g:_vice_test_cmd_flags = []
+command! -nargs=* ViceTestCmdFlags let g:_vice_test_cmd_flags = [<f-args>]
+let @" = 'INJECTED_REG'
+let s:evil = "-O2 \x80\xfc\x04r\" \x9b" . "31m \r\n\x1b" . nr2char(0x80) . nr2char(0x9b) . " -DFOO=caféÀĀ€"
+let s:san = vice#core#_sanitize_feedkeys_text(s:evil)
+call feedkeys(':ViceTestCmdFlags ' . s:san . "\<CR>", 'ntx')
+let s:res.san_has_raw_80 = (match(s:san, '\%x80') >= 0)
+let s:res.san_has_raw_9b = (match(s:san, '\%x9b') >= 0)
+let s:res.san_has_utf8 = (stridx(s:san, 'caféÀĀ€') >= 0)
+let s:res.san_injected = (stridx(join(g:_vice_test_cmd_flags, ' '), 'INJECTED_REG') >= 0)
+
+" 2. :ViceOpt 3 preserves -std=, -march=, -D while rewriting -O2 -> -O3
+ViceOpt 3
+call s:wait('index(s:pane.extra_args, "-O3") >= 0 && s:pane.compiling == 0', 5000)
+let s:res.args_after_opt3 = copy(s:pane.extra_args)
+
+" Cycle: 3 -> s -> z -> 0 -> 1 -> 2 -> 3
+let s:res.cycle_levels = []
+for s:expected in ['-Os', '-Oz', '-O0', '-O1', '-O2', '-O3']
+  call vice#core#cycle_opt()
+  call s:wait('index(s:pane.extra_args, ' . string(s:expected) . ') >= 0 && s:pane.compiling == 0', 5000)
+  call add(s:res.cycle_levels, copy(s:pane.extra_args))
+endfor
+
+" 3. :ViceCompiler switches compiler in-place preserving pane_id, dst_bufnr, extra_args
+ViceCompiler clang
+let s:res.compiler_after_switch = s:pane.compiler_id
+let s:res.pane_id_same = (s:pane.pane_id ==# s:pid)
+let s:res.dst_buf_same = (s:pane.dst_bufnr == s:dst)
+let s:res.args_preserved_after_switch = copy(s:pane.extra_args)
+call s:wait('s:pane.compiling == 0', 5000)
+
+" Unsupported compiler (go) must not clobber extra_args (synchronized via FIFO ping sentinel)
+ViceCompiler go
+call s:wait('s:pane.compiling == 0', 5000)
+let s:before_go = copy(s:pane.extra_args)
+ViceOpt 2
+let s:ping_box = {'done': 0}
+call vice#rpc#request('ping', {}, {err, res -> extend(s:ping_box, {'done': 1})})
+call s:wait('s:ping_box.done == 1 && s:pane.compiling == 0', 5000)
+let s:res.go_args_unchanged = (s:pane.extra_args ==# s:before_go)
+let s:res.go_ping_done = s:ping_box.done
+
+" 4. :VicePeek leaves K free in source buffers & renders mapped / truncated / elided previews
+call win_gotoid(bufwinid(s:src))
+let s:res.src_k_after = maparg('K', 'n')
+
+let s:many_lines = []
+for s:i in range(1, 16)
+  call add(s:many_lines, {'asm_line': s:i, 'text': '  nop_' . s:i, 'kind': 'instruction', 'source_file_id': 0, 'source_line': 3})
+endfor
+call add(s:many_lines, {'asm_line': 17, 'text': '  ret', 'kind': 'instruction', 'source_file_id': 0, 'source_line': 5})
+let s:pane.last_result = {
+      \ 'ok': 1,
+      \ 'compiler': {'id': 'gcc'},
+      \ 'files': [$VICE_TEST_SRC],
+      \ 'lines': s:many_lines,
+      \ 'mappings': {
+      \   'source_to_asm': {'3': range(1, 16), '5': [17]},
+      \   'asm_to_source': {'1': {'file_id': 0, 'line': 3}, '17': {'file_id': 0, 'line': 5}},
+      \ },
+      \ }
+
+" Mapped >12 lines -> truncated with overflow line
+call cursor(3, 1)
+let s:res.peek_many = vice#view#peek_line()
+
+" Unmapped non-boilerplate line inside [3..5] -> folded/elided hint
+call setline(4, '  int folded_x = 42;')
+call cursor(4, 1)
+let s:res.peek_elided = vice#view#peek_line()
+let s:res.summary_elided = vice#view#cursor_summary()
+
+" Mapped 1 line
+call cursor(5, 1)
+let s:res.peek_one = vice#view#peek_line()
+let s:res.summary_mapped = vice#view#cursor_summary()
+
+" Cached source_cost overrides summary
+let s:sess.source_cost = {'ok': 1, 'lines': [{'file_id': 0, 'line': 5, 'badge': '[1 insn · 4B · 3c]'}]}
+let s:res.summary_cost = vice#view#cursor_summary()
+let s:sess.source_cost = {}
+
+" Mirror buffer cursor summary & null mappings safety
+call win_gotoid(bufwinid(s:dst))
+call setbufvar(s:dst, '&modifiable', 1)
+call setbufline(s:dst, 1, repeat(['nop'], 17))
+call setbufvar(s:dst, '&modifiable', 0)
+call cursor(17, 1)
+let s:res.summary_mirror_mapped = vice#view#cursor_summary()
+call cursor(2, 1)
+let s:res.summary_mirror_unmapped = vice#view#cursor_summary()
+let s:saved_mappings = s:pane.last_result.mappings
+let s:pane.last_result.mappings = v:null
+let s:res.peek_null_mappings = vice#view#peek_lines_for(s:sess, s:pane, 3)
+let s:res.summary_null_mappings = vice#view#cursor_summary()
+let s:pane.last_result.mappings = s:saved_mappings
+call win_gotoid(bufwinid(s:src))
+
+" 5. Heat-vs-Sync mutual exclusion
+let g:vice_highlights_enabled = 1
+call vice#compat#highlight_lines(s:src, [[3, 1], [5, 2]])
+call vice#compat#highlight_lines(s:dst, [[1, 1], [17, 2]])
+let s:res.sync_src_initial = s:sync_count(s:src)
+let s:res.sync_dst_initial = s:sync_count(s:dst)
+
+" Enabling source_heat suspends sync on src only, leaving dst and g:vice_highlights_enabled intact
+call vice#compat#set_source_heat(s:src, [{'line': 3, 'heat': 'hot', 'badge': '[16 insns]'}])
+let s:res.sync_src_with_source_heat = s:sync_count(s:src)
+let s:res.sync_dst_with_source_heat = s:sync_count(s:dst)
+let s:res.hl_enabled_flag_untouched = g:vice_highlights_enabled
+
+" Stacking profile keeps sync suspended even after source_heat is cleared
+call vice#compat#set_heat_overlay(s:src, 'profile', 1)
+call vice#compat#clear_source_heat(s:src)
+let s:res.sync_src_profile_only = s:sync_count(s:src)
+
+" Recompile-time update while heat active saves new items without drawing them
+call vice#compat#highlight_lines(s:src, [[3, 1], [4, 2], [5, 3]])
+let s:res.sync_src_updated_while_heated = s:sync_count(s:src)
+
+" Clearing final heat overlay restores the latest saved sync highlights immediately
+call vice#compat#set_heat_overlay(s:src, 'profile', 0)
+let s:res.sync_src_restored = s:sync_count(s:src)
+
+" MCA heatmap suspends, stays suppressed across recompile updates, and restores sync on dst
+call vice#compat#set_heatmap(s:dst, [{'asm_line': 1, 'heat': 'hot', 'badge': '[4c]'}])
+let s:res.sync_dst_with_heatmap = s:sync_count(s:dst)
+call vice#compat#set_heatmap(s:dst, [{'asm_line': 1, 'heat': 'warm', 'badge': '[2c]'}])
+let s:res.sync_dst_with_heatmap_updated = s:sync_count(s:dst)
+call vice#compat#clear_heatmap(s:dst)
+let s:res.sync_dst_restored = s:sync_count(s:dst)
+
+" Explicit clear_highlights while heat is active stays cleared after heat ends
+call vice#compat#set_heat_overlay(s:src, 'profile', 1)
+call vice#compat#clear_highlights(s:src)
+call vice#compat#set_heat_overlay(s:src, 'profile', 0)
+let s:res.sync_src_explicit_clear = s:sync_count(s:src)
+
+" :ViceClose must prune saved_sync_items and heat_active_bufs for src and dst
+call vice#compat#highlight_lines(s:src, [[3, 1]])
+call vice#compat#highlight_lines(s:dst, [[1, 1]])
+call vice#compat#set_heat_overlay(s:src, 'profile', 1)
+call vice#compat#set_heatmap(s:dst, [{'asm_line': 1, 'heat': 'hot', 'badge': '[4c]'}])
+ViceClose
+let s:res.cache_cleared_after_close = !vice#compat#has_cached_sync(s:src)
+      \ && !vice#compat#has_cached_sync(s:dst)
+      \ && !vice#compat#is_heat_active(s:src)
+      \ && !vice#compat#is_heat_active(s:dst)
+
+call vice#core#shutdown_all()
+call writefile([json_encode(s:res)], $VICE_TEST_OUT)
+qa!
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    res = _run_editor_script(
+        editor,
+        script_path,
+        out_json,
+        source_file=REMARKS_SRC,
+        extra_env={"VICE_FAKE_COMPILE_FIXTURE": str(REMARKS_COMPILE_FIXTURE)},
+    )
+    assert res["commands_defined"] == 1, res
+    assert res["plugs_defined"] == 1, res
+    assert res["lua_api_ok"] == 1, res
+    assert {"0", "1", "2", "3", "s", "z"}.issubset(set(res["opt_complete"])), res  # type: ignore[arg-type]
+    assert "clang" in res["compiler_complete"], res  # type: ignore[operator]
+    assert res["src_k_before"] == "", res
+    assert res["src_k_after"] == "", res
+    assert res["summary_inactive"] == "", res
+
+    assert res["flags_prefill"] == "-std=c++20 -march=native -DFOO=1 -O2", res
+    assert "vice#core#prompt_flags" in str(res["flags_plug_rhs"]), res
+    assert res["san_has_raw_80"] == 0, res
+    assert res["san_has_raw_9b"] == 0, res
+    assert res["san_has_utf8"] == 1, res
+    assert res["san_injected"] == 0, res
+
+    assert res["args_after_opt3"] == ["-std=c++20", "-march=native", "-DFOO=1", "-O3"], res
+    expected_cycle = ["-Os", "-Oz", "-O0", "-O1", "-O2", "-O3"]
+    for flag, args in zip(expected_cycle, res["cycle_levels"], strict=True):  # type: ignore[call-overload]
+        assert args == ["-std=c++20", "-march=native", "-DFOO=1", flag], res
+
+    assert res["compiler_after_switch"] == "clang", res
+    assert res["pane_id_same"] == 1, res
+    assert res["dst_buf_same"] == 1, res
+    assert res["args_preserved_after_switch"] == [
+        "-std=c++20",
+        "-march=native",
+        "-DFOO=1",
+        "-O3",
+    ], res
+    assert res["go_ping_done"] == 1, res
+    assert res["go_args_unchanged"] == 1, res
+
+    peek_many = res["peek_many"]
+    assert isinstance(peek_many, list) and len(peek_many) == 13, res
+    assert peek_many[0] == "  nop_1", res
+    assert peek_many[12] == "… (+4 more)", res
+    assert res["peek_elided"] == [
+        "; No direct emitted code (0 insns — possibly folded or elided)"
+    ], res
+    assert res["peek_one"] == ["  ret"], res
+    assert res["peek_null_mappings"] == ["; No mapped output for this line"], res
+    assert res["summary_null_mappings"] == "", res
+
+    assert res["summary_elided"] == "[0 insns — possibly folded/elided]", res
+    assert res["summary_mapped"] == "[1 insn]", res
+    assert res["summary_cost"] == "[1 insn · 4B · 3c]", res
+    assert res["summary_mirror_mapped"] == "src:5", res
+    assert res["summary_mirror_unmapped"] == "", res
+
+    assert res["sync_src_initial"] == 2, res
+    assert res["sync_dst_initial"] == 2, res
+    assert res["sync_src_with_source_heat"] == 0, res
+    assert res["sync_dst_with_source_heat"] == 2, res
+    assert res["hl_enabled_flag_untouched"] == 1, res
+    assert res["sync_src_profile_only"] == 0, res
+    assert res["sync_src_updated_while_heated"] == 0, res
+    assert res["sync_src_restored"] == 3, res
+    assert res["sync_dst_with_heatmap"] == 0, res
+    assert res["sync_dst_with_heatmap_updated"] == 0, res
+    assert res["sync_dst_restored"] == 2, res
+    assert res["sync_src_explicit_clear"] == 0, res
+    assert res["cache_cleared_after_close"] == 1, res
+
+
+@pytest.mark.parametrize("editor", ["nvim", "vim"])
+def test_headless_editor_symbols_build_db_and_dead_lines(editor: str, tmp_path: Path) -> None:
+    """gr, gO, :ViceBuildDir (auto + trust gate), and :ViceToggleDeadLines work cleanly."""
+    out_json = tmp_path / f"{editor}_m1843.json"
+    script_path = tmp_path / f"run_{editor}_m1843.vim"
+    script_path.write_text(
+        _FAKE_WORKER_PRELUDE
+        + r"""
+let s:res = {}
+execute 'edit ' . fnameescape($VICE_TEST_SRC)
+let s:src = bufnr('%')
+
+let s:res.dead_default = g:vice_dim_dead_lines
+let s:res.cmd_build_dir = exists(':ViceBuildDir') == 2
+let s:res.cmd_dead_lines = exists(':ViceToggleDeadLines') == 2
+let s:res.plug_build_dir = !empty(maparg('<Plug>(ViceBuildDir)', 'n'))
+let s:res.plug_dead_lines = !empty(maparg('<Plug>(ViceToggleDeadLines)', 'n'))
+let s:res.src_gr_before = maparg('gr', 'n', 0, 0)
+let s:res.src_gO_before = maparg('gO', 'n', 0, 0)
+
+" Open mirror pane and wait for compile + pane_symbols.
+let s:pid = vice#core#open('clang', ['-O2'])
+let s:sess = vice#core#get_session(s:src)
+let s:pane = s:sess.mirrors[s:pid]
+let s:dst = s:pane.dst_bufnr
+call s:wait('type(s:pane.last_result) == v:t_dict && get(s:pane.last_result, "ok", 0) && !empty(get(s:pane, "symbols", {}))', 5000)
+
+" Verify buffer-local gr/gO exist on mirror pane ONLY (not source buffer).
+let s:res.src_gr_after = maparg('gr', 'n', 0, 0)
+let s:res.src_gO_after = maparg('gO', 'n', 0, 0)
+call win_gotoid(bufwinid(s:dst))
+let s:res.dst_gr = maparg('gr', 'n', 0, 0)
+let s:res.dst_gO = maparg('gO', 'n', 0, 0)
+
+" Put a scoped label line in mirror pane to test gr.
+setlocal modifiable
+call setline(1, ['foo:', '  je .LBB0_1', '  nop', '.LBB0_1:', '  ret', 'bar:', '  jmp .LBB0_1', '.LBB0_1:', '  ret', '.Lorphan:'])
+setlocal nomodifiable nomodified
+
+" gr inside foo (line 2) resolves .LBB0_1 to def=4, ref=2.
+call cursor(2, 7)
+let s:res.gr_foo_count = vice#view#symbol_references()
+let s:gr_foo_loc = getloclist(0, {'title': 1, 'items': 1})
+let s:res.gr_foo_lnums = map(copy(s:gr_foo_loc.items), {_, it -> it.lnum})
+lclose
+
+" gr inside bar (line 7) resolves .LBB0_1 to def=8, ref=7.
+call win_gotoid(bufwinid(s:dst))
+call cursor(7, 8)
+let s:res.gr_bar_count = vice#view#symbol_references()
+let s:gr_bar_loc = getloclist(0, {'title': 1, 'items': 1})
+let s:res.gr_bar_lnums = map(copy(s:gr_bar_loc.items), {_, it -> it.lnum})
+lclose
+
+" gO populates outline with foo, bar, and .Lorphan.
+call win_gotoid(bufwinid(s:dst))
+let s:res.go_count = vice#view#symbol_outline()
+let s:go_loc = getloclist(0, {'title': 1, 'items': 1})
+let s:res.go_texts = map(copy(s:go_loc.items), {_, it -> it.text})
+lclose
+
+" Build DB: trusted selection forwards compile_db_path; untrusted does NOT trust on cancel.
+call win_gotoid(bufwinid(s:src))
+let s:trusted_entry = {'path': '/repo/build-rel/compile_commands.json', 'rel_path': 'build-rel/compile_commands.json', 'trusted': 1}
+call vice#core#_on_build_db_picked(s:src, s:pid, s:trusted_entry)
+call s:wait('s:pane.compile_db_path ==# "/repo/build-rel/compile_commands.json"', 3000)
+let s:lc = {}
+call vice#rpc#request('last_compile', {}, {err, r -> extend(s:lc, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lc)', 3000)
+let s:res.trusted_compile_db_path = get(s:lc, 'compile_db_path', '')
+
+" Reset via :ViceBuildDir auto.
+ViceBuildDir auto
+call s:wait('empty(s:pane.compile_db_path)', 3000)
+let s:res.after_auto_db_path = s:pane.compile_db_path
+
+" Untrusted DB with input() returning 'n' must NOT invoke trust RPC.
+let s:untrusted_entry = {'path': '/repo/build-dbg/compile_commands.json', 'rel_path': 'build-dbg/compile_commands.json', 'trusted': 0}
+" Feed 'n' + CR to decline the y/N input() prompt cleanly in headless mode.
+call feedkeys("n\r", "t")
+let s:res.untrusted_cancelled = vice#core#_on_build_db_picked(s:src, s:pid, s:untrusted_entry)
+let s:lt = {}
+call vice#rpc#request('last_trust', {}, {err, r -> extend(s:lt, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lt)', 3000)
+let s:res.trust_count_after_cancel = get(s:lt, 'count', -1)
+
+" Untrusted DB carrying error string must refuse prompting and NOT invoke trust RPC.
+let s:broken_entry = {'path': '/repo/build-bad/compile_commands.json', 'rel_path': 'build-bad/compile_commands.json', 'trusted': 0, 'error': 'unreadable'}
+let s:res.broken_rejected = vice#core#_on_build_db_picked(s:src, s:pid, s:broken_entry)
+let s:lt = {}
+call vice#rpc#request('last_trust', {}, {err, r -> extend(s:lt, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lt)', 3000)
+let s:res.trust_count_after_broken = get(s:lt, 'count', -1)
+
+" Untrusted DB with input() returning 'y' calls trust RPC with exact unmodified path.
+call feedkeys("y\r", "t")
+let s:res.untrusted_confirmed = vice#core#_on_build_db_picked(s:src, s:pid, s:untrusted_entry)
+call s:wait('s:pane.compile_db_path ==# "/repo/build-dbg/compile_commands.json"', 3000)
+let s:lt = {}
+call vice#rpc#request('last_trust', {}, {err, r -> extend(s:lt, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lt)', 3000)
+let s:res.trust_path_after_confirm = get(s:lt, 'path', '')
+let s:res.trust_count_after_confirm = get(s:lt, 'count', -1)
+
+" Dead-line dimming: toggle ON renders elided lines [2, 4] with proper priority; toggle OFF & close clear cleanly.
+function! s:dead_info(bufnr) abort
+  if has('nvim')
+    let l:marks = nvim_buf_get_extmarks(a:bufnr, nvim_create_namespace('vice_dead_lines'), 0, -1, {'details': v:true})
+    let l:prio = empty(l:marks) ? 0 : get(l:marks[0][3], 'priority', 0)
+    return {'count': len(l:marks), 'priority': l:prio}
+  endif
+  let l:wins = win_findbuf(a:bufnr)
+  let l:total = 0
+  let l:prio = 0
+  for l:wid in l:wins
+    for l:m in getmatches(l:wid)
+      if get(l:m, 'group', '') ==# 'ViceDeadLine'
+        let l:prio = get(l:m, 'priority', 0)
+        let l:i = 1
+        while has_key(l:m, 'pos' . l:i)
+          let l:total += 1
+          let l:i += 1
+        endwhile
+      endif
+    endfor
+  endfor
+  return {'count': l:total, 'priority': l:prio}
+endfunction
+
+let s:res.dead_info_initial = s:dead_info(s:src)
+ViceToggleDeadLines
+call s:wait('s:dead_info(s:src).count == 2', 5000)
+let s:res.dead_info_on = s:dead_info(s:src)
+let s:res.dead_flag_on = g:vice_dim_dead_lines
+let s:lsc = {}
+call vice#rpc#request('last_source_cost', {}, {err, r -> extend(s:lsc, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lsc)', 3000)
+let s:res.source_cost_sent_text = has_key(s:lsc, 'source_text')
+
+ViceToggleDeadLines
+call s:wait('s:dead_info(s:src).count == 0', 5000)
+let s:res.dead_info_off = s:dead_info(s:src)
+let s:res.dead_flag_off = g:vice_dim_dead_lines
+
+" Re-enable and verify :ViceClose cleans up.
+ViceToggleDeadLines
+call s:wait('s:dead_info(s:src).count == 2', 5000)
+ViceClose
+let s:res.dead_info_closed = s:dead_info(s:src)
+
+call writefile([json_encode(s:res)], $VICE_TEST_OUT)
+qa!
+""",
+        encoding="utf-8",
+    )
+    res = _run_editor_script(
+        editor,
+        script_path,
+        out_json,
+        source_file=REMARKS_SRC,
+        extra_env={"VICE_FAKE_COMPILE_FIXTURE": str(REMARKS_COMPILE_FIXTURE)},
+    )
+    assert res["dead_default"] == 0, res
+    assert res["cmd_build_dir"] and res["cmd_dead_lines"], res
+    assert res["plug_build_dir"] and res["plug_dead_lines"], res
+    assert res["src_gr_after"] == res["src_gr_before"], res
+    assert res["src_gO_after"] == res["src_gO_before"], res
+    assert "symbol_references" in str(res["dst_gr"]), res
+    assert "symbol_outline" in str(res["dst_gO"]), res
+    assert res["gr_foo_count"] == 2 and res["gr_foo_lnums"] == [4, 2], res
+    assert res["gr_bar_count"] == 2 and res["gr_bar_lnums"] == [8, 7], res
+    assert res["go_count"] == 3, res
+    assert any("foo" in str(t) for t in res["go_texts"]), res  # type: ignore[union-attr]
+    assert any(".Lorphan" in str(t) for t in res["go_texts"]), res  # type: ignore[union-attr]
+    assert res["trusted_compile_db_path"] == "/repo/build-rel/compile_commands.json", res
+    assert res["after_auto_db_path"] == "", res
+    assert res["untrusted_cancelled"] == 0, res
+    assert res["trust_count_after_cancel"] == 0, res
+    assert res["broken_rejected"] == 0, res
+    assert res["trust_count_after_broken"] == 0, res
+    assert res["untrusted_confirmed"] == 1, res
+    assert res["trust_count_after_confirm"] == 1, res
+    assert res["trust_path_after_confirm"] == "/repo/build-dbg/compile_commands.json", res
+    assert res["dead_info_initial"]["count"] == 0, res  # type: ignore[index]
+    assert res["dead_info_on"]["count"] == 2 and res["dead_flag_on"] == 1, res  # type: ignore[index]
+    min_prio = 150 if editor == "nvim" else 50
+    assert res["dead_info_on"]["priority"] >= min_prio, res  # type: ignore[index]
+    assert res["source_cost_sent_text"], res
+    assert res["dead_info_off"]["count"] == 0 and res["dead_flag_off"] == 0, res  # type: ignore[index]
+    assert res["dead_info_closed"]["count"] == 0, res  # type: ignore[index]

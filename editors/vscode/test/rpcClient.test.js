@@ -207,12 +207,22 @@ test("vice.pythonPath is restricted to application scope and untrustedWorkspaces
 });
 
 test("ViceRpcClient drains large stderr output without deadlocking", async () => {
-  const chunks = [];
+  const expectedBytes = 1024 * 1024;
+  let stderrBytes = 0;
+  let resolveDrained;
+  const stderrDrained = new Promise((resolve) => {
+    resolveDrained = resolve;
+  });
   const withCb = new ViceRpcClient({
     command: process.execPath,
     args: [FAKE_SERVER_SCRIPT],
     requestTimeoutMs: 5000,
-    onStderr: (chunk) => chunks.push(chunk),
+    onStderr: (chunk) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes >= expectedBytes) {
+        resolveDrained();
+      }
+    },
   });
   const withoutCb = new ViceRpcClient({
     command: process.execPath,
@@ -220,15 +230,29 @@ test("ViceRpcClient drains large stderr output without deadlocking", async () =>
     requestTimeoutMs: 5000,
   });
 
+  let drainTimer;
   try {
-    const res1 = await withCb.request("spam_stderr", { bytes: 1024 * 1024 });
+    const res1 = await withCb.request("spam_stderr", { bytes: expectedBytes });
     assert.equal(res1.ok, true);
-    const total = chunks.reduce((acc, s) => acc + s.length, 0);
-    assert.ok(total >= 1024 * 1024, `expected >= 1 MiB stderr, got ${total}`);
+    if (stderrBytes < expectedBytes) {
+      await Promise.race([
+        stderrDrained,
+        new Promise((_, reject) => {
+          drainTimer = setTimeout(
+            () => reject(new Error(`timed out draining stderr: got ${stderrBytes}/${expectedBytes}`)),
+            2000,
+          );
+        }),
+      ]);
+    }
+    assert.ok(stderrBytes >= expectedBytes, `expected >= 1 MiB stderr, got ${stderrBytes}`);
 
-    const res2 = await withoutCb.request("spam_stderr", { bytes: 1024 * 1024 });
+    const res2 = await withoutCb.request("spam_stderr", { bytes: expectedBytes });
     assert.equal(res2.ok, true);
   } finally {
+    if (drainTimer !== undefined) {
+      clearTimeout(drainTimer);
+    }
     await withCb.shutdown();
     await withoutCb.shutdown();
   }

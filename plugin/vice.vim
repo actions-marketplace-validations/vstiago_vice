@@ -19,6 +19,7 @@ let g:vice_show_metrics       = get(g:, 'vice_show_metrics', 0)
 let g:vice_show_jumps         = get(g:, 'vice_show_jumps', 0)
 let g:vice_show_heatmap       = get(g:, 'vice_show_heatmap', 0)
 let g:vice_show_source_heat   = get(g:, 'vice_show_source_heat', 0)
+let g:vice_dim_dead_lines     = get(g:, 'vice_dim_dead_lines', 0)
 let g:vice_show_inlined       = get(g:, 'vice_show_inlined', 0)
 let g:vice_reg_highlight      = get(g:, 'vice_reg_highlight', 1)
 let g:vice_sync_cursor        = get(g:, 'vice_sync_cursor', 1)
@@ -49,6 +50,7 @@ endfunction
 
 let s:comp_choices = ['auto', 'clang', 'clang++', 'gcc', 'g++', 'llvm-ir', 'ir', 'clang-ir', 'llvm-mca', 'mca', 'objdump', 'disasm', 'wasm', 'wat', 'rustc', 'rust', 'msvc', 'cl', 'zig', 'go', 'python-dis', 'python', 'py', 'dis', 'python-ast', 'ast', 'java', 'javac', 'javap', 'jvm', 'preprocess', 'pp', 'cpp-e', 'sqlite', 'sql', 'vdbe', 'cuda-ptx', 'cuda', 'ptx', 'nvcc', 'cuda-sass', 'sass', 'mlir', 'mlir-opt', 'node-v8', 'js', 'v8', 'ignition', 'luajit', 'lua', 'amdgpu', 'hip', 'rocm', 'amdgcn', 'hipcc', 'spirv', 'spv', 'spirv-dis', 'glslang', 'vulkan', 'glsl', 'hlsl', 'opencl', 'swift', 'swiftc', 'ocaml', 'ocamlopt', 'haskell', 'ghc', 'hs', 'haskell-core', 'ghc-core', 'haskell-simpl', 'nim', 'nimc', 'odin', 'odinc']
 let s:flag_choices = ['-O0', '-O1', '-O2', '-O3', '-Os', '-std=c++20', '-std=c++23', '-Wall', '/Od', '/O2']
+let s:opt_choices = ['0', '1', '2', '3', 's', 'z', 'g', '-O0', '-O1', '-O2', '-O3', '-Os', '-Oz', '-Og', 'O0', 'O1', 'O2', 'O3', 'Os', 'Oz', 'Og']
 let s:passes_choices = ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz', '-std=c11', '-std=c17', '-std=c++17', '-std=c++20', '-std=c++23', '-march=native', '--canonicalize', '--cse', '--inline', '--loop-invariant-code-motion', '--symbol-dce', '--pass-pipeline=']
 let s:preprocess_choices = ['-D', '-I', '-U', '-std=c11', '-std=c17', '-std=c++17'] + s:flag_choices
 let s:context_choices = ['markdown', 'md', 'json']
@@ -98,6 +100,14 @@ function! s:complete_flags(arglead, cmdline, cursorpos) abort
   return s:filter_prefix(s:flag_choices, a:arglead)
 endfunction
 
+function! s:complete_opt(arglead, cmdline, cursorpos) abort
+  return s:filter_prefix(s:opt_choices, a:arglead)
+endfunction
+
+function! s:complete_compiler(arglead, cmdline, cursorpos) abort
+  return s:filter_prefix(s:all_comp_choices(), a:arglead)
+endfunction
+
 function! s:complete_snapshot(arglead, cmdline, cursorpos) abort
   return s:filter_prefix(['git', 'clear'], a:arglead)
 endfunction
@@ -143,6 +153,12 @@ command! -nargs=0 ViceClose
       \ call vice#core#close()
 command! -nargs=* -complete=customlist,s:complete_flags ViceFlags
       \ call vice#core#set_flags([<f-args>])
+command! -nargs=? -complete=customlist,s:complete_opt ViceOpt
+      \ call vice#core#set_opt(<q-args>)
+command! -nargs=? -complete=customlist,s:complete_compiler ViceCompiler
+      \ call vice#core#switch_compiler(<q-args>)
+command! -nargs=0 VicePeek
+      \ call vice#view#peek_line()
 command! -nargs=? -complete=customlist,vice#core#complete_remarks ViceRemarks
       \ call vice#core#remarks(<q-args>)
 command! -nargs=? ViceExplain
@@ -175,6 +191,10 @@ command! -nargs=0 ViceMcaHeatmap
       \ call vice#view#toggle_heatmap()
 command! -nargs=0 ViceSourceHeat
       \ call vice#view#toggle_source_heat()
+command! -nargs=0 ViceToggleDeadLines
+      \ call vice#view#toggle_dead_lines()
+command! -nargs=? -complete=customlist,vice#core#complete_build_dir ViceBuildDir
+      \ call vice#core#build_dir(<q-args>)
 command! -nargs=0 ViceShowInlined
       \ call vice#view#toggle_inlined()
 command! -nargs=0 ViceToggleRegHighlight
@@ -192,7 +212,10 @@ command! -range=% -bang -nargs=? -complete=customlist,s:complete_context ViceCon
 nnoremap <silent> <Plug>(ViceOpen)            :<C-u>ViceOpen<CR>
 nnoremap <silent> <Plug>(ViceCompare)         :<C-u>ViceCompare<CR>
 nnoremap <silent> <Plug>(ViceClose)           :<C-u>ViceClose<CR>
-nnoremap          <Plug>(ViceFlags)           :ViceFlags<Space>
+nnoremap <silent> <Plug>(ViceFlags)           :<C-u>call vice#core#prompt_flags()<CR>
+nnoremap <silent> <Plug>(ViceOptCycle)        :<C-u>call vice#core#cycle_opt()<CR>
+nnoremap <silent> <Plug>(ViceCompiler)        :<C-u>ViceCompiler<CR>
+nnoremap <silent> <Plug>(VicePeek)            :<C-u>VicePeek<CR>
 nnoremap <silent> <Plug>(ViceToggleHighlight) :<C-u>ViceToggleHighlight<CR>
 nnoremap <silent> <Plug>(ViceToggleSyntax)    :<C-u>ViceToggleSyntax<CR>
 nnoremap <silent> <Plug>(ViceToggleDemangle)  :<C-u>ViceToggleDemangle<CR>
@@ -200,6 +223,8 @@ nnoremap <silent> <Plug>(ViceToggleMetrics)   :<C-u>ViceToggleMetrics<CR>
 nnoremap <silent> <Plug>(ViceToggleJumps)     :<C-u>ViceToggleJumps<CR>
 nnoremap <silent> <Plug>(ViceMcaHeatmap)      :<C-u>ViceMcaHeatmap<CR>
 nnoremap <silent> <Plug>(ViceSourceHeat)      :<C-u>ViceSourceHeat<CR>
+nnoremap <silent> <Plug>(ViceToggleDeadLines) :<C-u>ViceToggleDeadLines<CR>
+nnoremap <silent> <Plug>(ViceBuildDir)        :<C-u>ViceBuildDir<CR>
 nnoremap <silent> <Plug>(ViceShowInlined)     :<C-u>ViceShowInlined<CR>
 nnoremap <silent> <Plug>(ViceToggleRegHighlight) :<C-u>ViceToggleRegHighlight<CR>
 nnoremap <silent> <Plug>(ViceRemarks)         :<C-u>ViceRemarks<CR>

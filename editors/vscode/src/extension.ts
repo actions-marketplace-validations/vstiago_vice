@@ -34,6 +34,7 @@ import {
   UntitledHandoffEntry,
   buildActionHubItems,
   buildComparePresets,
+  buildCompileDbQuickPickItems,
   buildMissingCompilerPrompt,
   buildMissingEngineMessage,
   buildSafePythonEnv,
@@ -41,6 +42,7 @@ import {
   buildUntrustedBannerPlan,
   classifyOpenTargetUri,
   composeEolBadges,
+  computeDeadLineDecorations,
   computeRemarkDecorations,
   computeSourceHeatDecorations,
   discoverRpcEngine,
@@ -65,6 +67,7 @@ import {
   parseCompilerListResponse,
   parseFlagHistory,
   parseGitSnapshotResponse,
+  parseListCompileDbsResponse,
   parsePersistedPanes,
   parseUntrustedDiscoveryResponse,
   planComparePaneReuse,
@@ -82,6 +85,7 @@ import {
   sortCompilersForPicker,
   splitCompilerFlags,
   takeMatchingUntitledHandoff,
+  utf8ByteLengthWithinLimit,
   validateCompareVsO0Args,
   validateRevealAsmArgs,
   withLanguageSwitchGuard,
@@ -90,7 +94,12 @@ import {
   VICE_SCHEME,
   ViceCodeLensProvider,
   ViceContentProvider,
+  ViceDefinitionProvider,
+  ViceDocumentHighlightProvider,
+  ViceDocumentSymbolProvider,
+  ViceFoldingRangeProvider,
   ViceHoverProvider,
+  ViceReferenceProvider,
   ViceSourceHoverProvider,
 } from "./providers";
 import { ViceRpcClient } from "./rpcClient";
@@ -108,6 +117,7 @@ interface PaneState {
   gitRef?: string;
   gitLabel?: string;
   gitLines?: string[];
+  compileDbPath?: string | null;
 }
 
 let rpcClient: ViceRpcClient | null = null;
@@ -124,6 +134,7 @@ interface CachedSourceCostEntry {
   paneId: string;
   result: CompilationResult;
   report: SourceCostReport;
+  attemptedSourceText: boolean;
 }
 
 interface CachedPaneSymbolsEntry {
@@ -135,6 +146,7 @@ interface CachedPaneSymbolsEntry {
 const lastSourceCostByUri = new Map<string, CachedSourceCostEntry>();
 const sourceCostSeqByUri = new Map<string, number>();
 const lastHeatDecorationsByUri = new Map<string, SourceHeatDecoration[]>();
+const lastDeadLinesByUri = new Map<string, number[]>();
 const lastRemarkDecorationsByUri = new Map<string, RemarkDecoration[]>();
 const paneSymbolsBySourceUri = new Map<string, CachedPaneSymbolsEntry>();
 const paneSymbolsSeqBySourceUri = new Map<string, number>();
@@ -165,6 +177,7 @@ let lastDiscoveryResult: EngineDiscoveryResult | null = null;
 let shownEngineMissingKey: string | null = null;
 let remarksMode: RemarksMode = "off";
 let showSourceHeat = false;
+let dimDeadLines = false;
 let activeGlobalPythonPath = "";
 let activeWorkspaceTrusted = true;
 let isSyncingReveal = false;
@@ -375,7 +388,19 @@ function refreshRemarks(sourceUri: vscode.Uri): void {
   renderEolBadges(srcKey);
 }
 
-/** Fetch and render source-side cost heatmap decorations for a source document. */
+function updateDeadLines(srcKey: string, lines0: number[]): void {
+  if (!decorations) {
+    return;
+  }
+  if (lines0.length > 0) {
+    lastDeadLinesByUri.set(srcKey, lines0);
+  } else {
+    lastDeadLinesByUri.delete(srcKey);
+  }
+  decorations.applyDeadLines(findVisibleEditor(srcKey), lines0);
+}
+
+/** Fetch and render source-side cost heatmap and/or opt-in elided-line dimming. */
 async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Promise<void> {
   if (!decorations) {
     return;
@@ -383,9 +408,10 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
   const key = sourceUri.toString();
   const seq = (sourceCostSeqByUri.get(key) ?? 0) + 1;
   sourceCostSeqByUri.set(key, seq);
-  if (!showSourceHeat) {
+  if (!showSourceHeat && !dimDeadLines) {
     lastSourceCostByUri.delete(key);
     updateHeatAndSync(key, []);
+    updateDeadLines(key, []);
     return;
   }
   const panes = panesBySourceUri.get(key) ?? [];
@@ -393,22 +419,41 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
   if (!okPane || !okPane.lastResult) {
     lastSourceCostByUri.delete(key);
     updateHeatAndSync(key, []);
+    updateDeadLines(key, []);
     return;
   }
   const targetResult = okPane.lastResult;
   const cached = lastSourceCostByUri.get(key);
+  const needSourceText = dimDeadLines;
   let report: SourceCostReport | undefined =
-    cached && cached.paneId === okPane.paneId && cached.result === targetResult
+    cached &&
+    cached.paneId === okPane.paneId &&
+    cached.result === targetResult &&
+    (!needSourceText || cached.attemptedSourceText)
       ? cached.report
       : undefined;
+  let attemptedSourceText = cached?.attemptedSourceText ?? false;
   if (fetchFresh || !report) {
+    const reqParams: Record<string, unknown> = {
+      pane_id: okPane.paneId,
+      file_id: 0,
+    };
+    attemptedSourceText = false;
+    if (needSourceText) {
+      const srcDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+      if (srcDoc && !srcDoc.isClosed) {
+        attemptedSourceText = true;
+        const text = srcDoc.getText();
+        if (utf8ByteLengthWithinLimit(text).ok) {
+          reqParams.source_text = text;
+          reqParams.language = mapLanguageIdToFiletype(srcDoc.languageId, srcDoc.fileName);
+        }
+      }
+    }
     try {
-      const fresh = await getOrCreateRpc().request<SourceCostReport>("source_cost", {
-        pane_id: okPane.paneId,
-        file_id: 0,
-      });
+      const fresh = await getOrCreateRpc().request<SourceCostReport>("source_cost", reqParams);
       if (
-        !showSourceHeat ||
+        (!showSourceHeat && !dimDeadLines) ||
         !panesBySourceUri.has(key) ||
         sourceCostSeqByUri.get(key) !== seq ||
         okPane.lastResult !== targetResult
@@ -420,19 +465,31 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
         paneId: okPane.paneId,
         result: targetResult,
         report,
+        attemptedSourceText,
       });
     } catch {
       if (sourceCostSeqByUri.get(key) === seq) {
         lastSourceCostByUri.delete(key);
         updateHeatAndSync(key, []);
+        updateDeadLines(key, []);
       }
       return;
     }
   }
-  if (!showSourceHeat || !panesBySourceUri.has(key) || sourceCostSeqByUri.get(key) !== seq) {
+  if (
+    (!showSourceHeat && !dimDeadLines) ||
+    !panesBySourceUri.has(key) ||
+    sourceCostSeqByUri.get(key) !== seq
+  ) {
     return;
   }
-  updateHeatAndSync(key, computeSourceHeatDecorations(report));
+  updateHeatAndSync(key, showSourceHeat ? computeSourceHeatDecorations(report) : []);
+  if (dimDeadLines) {
+    const srcDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+    updateDeadLines(key, computeDeadLineDecorations(report, srcDoc?.lineCount));
+  } else {
+    updateDeadLines(key, []);
+  }
 }
 
 function applyPaneHighlights(pane: PaneState, syncSiblings = false): void {
@@ -448,6 +505,7 @@ function applyPaneHighlights(pane: PaneState, syncSiblings = false): void {
     if (isPrimary) {
       colorBucketsBySourceUri.delete(srcKey);
       lastHeatDecorationsByUri.delete(srcKey);
+      lastDeadLinesByUri.delete(srcKey);
       lastRemarkDecorationsByUri.delete(srcKey);
       const srcEditor = findVisibleEditor(srcKey);
       decorations.clearEditor(srcEditor);
@@ -589,13 +647,16 @@ function reapplyVisibleDecorations(): void {
   }
 }
 
-function runEngineDiscovery(): EngineDiscoveryResult {
+function runEngineDiscovery(bundledDir?: string | null): EngineDiscoveryResult {
   const cfg = vscode.workspace.getConfiguration("vice");
   const inspected = cfg.inspect<string>("pythonPath");
   const rawGlobal = resolveGlobalPythonPath(inspected, true);
   const isTrusted = vscode.workspace.isTrusted;
-  const bundledDir = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform);
-  const safeCwd = bundledDir ?? os.tmpdir();
+  const resolvedBundledDir =
+    bundledDir !== undefined
+      ? bundledDir
+      : findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform);
+  const safeCwd = resolvedBundledDir ?? os.tmpdir();
   const safeEnv = buildSafePythonEnv(process.env, process.platform);
 
   const discovery = discoverRpcEngine({
@@ -603,7 +664,7 @@ function runEngineDiscovery(): EngineDiscoveryResult {
     workspaceTrusted: isTrusted,
     platform: process.platform,
     baseEnv: process.env,
-    bundledDir,
+    bundledDir: resolvedBundledDir,
     resolveOnPath: (cmd) => resolveExecutableOnPath(cmd, process.env, process.platform, isExistingFile),
     probe: (command, args) => {
       try {
@@ -658,8 +719,9 @@ function createRpcClient(): ViceRpcClient {
   }
   activeGlobalPythonPath = pythonPath;
   activeWorkspaceTrusted = isTrusted;
+  const bundledDir = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform);
   if (!cachedRpcCommand) {
-    const discovery = runEngineDiscovery();
+    const discovery = runEngineDiscovery(bundledDir);
     if (!discovery.candidate) {
       notifyMissingEngine(discovery, pythonPath);
       throw new EngineUnavailableError(
@@ -673,7 +735,7 @@ function createRpcClient(): ViceRpcClient {
     }
     cachedRpcCommand = discovery.candidate;
   }
-  const safeCwd = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform) ?? os.tmpdir();
+  const safeCwd = bundledDir ?? os.tmpdir();
   return new ViceRpcClient({
     command: cachedRpcCommand.command,
     args: cachedRpcCommand.args,
@@ -838,10 +900,16 @@ function migrateSourceSession(oldKey: string, newUri: vscode.Uri): boolean {
   }
 
   const oldUri = panes[0].sourceUri;
+  for (const ed of vscode.window.visibleTextEditors) {
+    if (ed.document.uri.toString() === oldKey) {
+      decorations?.clearEditor(ed);
+    }
+  }
   migrateMapKey(panesBySourceUri, oldKey, newKey);
   migrateMapKey(lastSourceCostByUri, oldKey, newKey);
   migrateMapKey(sourceCostSeqByUri, oldKey, newKey);
   migrateMapKey(lastHeatDecorationsByUri, oldKey, newKey);
+  migrateMapKey(lastDeadLinesByUri, oldKey, newKey);
   migrateMapKey(lastRemarkDecorationsByUri, oldKey, newKey);
   migrateMapKey(paneSymbolsBySourceUri, oldKey, newKey);
   migrateMapKey(paneSymbolsSeqBySourceUri, oldKey, newKey);
@@ -882,7 +950,9 @@ function migrateSourceSession(oldKey: string, newUri: vscode.Uri): boolean {
   }
   renderEolBadges(newKey);
   for (const pane of panes) {
-    if (!pane.gitRef) {
+    if (pane.gitRef) {
+      pane.gate.latestSeq += 1;
+    } else {
       void compilePane(pane);
     }
   }
@@ -1089,6 +1159,7 @@ function clearSourceSession(srcKey: string, sourceUri: vscode.Uri): void {
   lastSourceCostByUri.delete(srcKey);
   sourceCostSeqByUri.delete(srcKey);
   lastHeatDecorationsByUri.delete(srcKey);
+  lastDeadLinesByUri.delete(srcKey);
   lastRemarkDecorationsByUri.delete(srcKey);
   paneSymbolsBySourceUri.delete(srcKey);
   paneSymbolsSeqBySourceUri.delete(srcKey);
@@ -1131,6 +1202,8 @@ function closeAsmPane(uriStr: string): void {
   applyPaneHighlights(remaining[0], true);
   if (closedPrimary) {
     lastSourceCostByUri.delete(srcKey);
+    lastDeadLinesByUri.delete(srcKey);
+    decorations?.applyDeadLines(findVisibleEditor(srcKey), []);
     paneSymbolsBySourceUri.delete(srcKey);
     paneSymbolsSeqBySourceUri.set(srcKey, (paneSymbolsSeqBySourceUri.get(srcKey) ?? 0) + 1);
     codeLensProvider?.setSymbols(pane.sourceUri, null);
@@ -1288,7 +1361,7 @@ async function compilePane(pane: PaneState): Promise<void> {
 
   try {
     const rpc = getOrCreateRpc();
-    const result = await rpc.request<CompilationResult>("compile", {
+    const compileParams: Record<string, unknown> = {
       pane_id: pane.paneId,
       source_text: doc.getText(),
       source_path: doc.isUntitled ? null : doc.fileName,
@@ -1299,7 +1372,11 @@ async function compilePane(pane: PaneState): Promise<void> {
       demangle,
       buffer_tick: doc.version,
       remarks: remarksMode,
-    });
+    };
+    if (typeof pane.compileDbPath === "string" && pane.compileDbPath.trim().length > 0) {
+      compileParams.compile_db_path = pane.compileDbPath;
+    }
+    const result = await rpc.request<CompilationResult>("compile", compileParams);
 
     if (
       panesByAsmUri.get(asmKey) !== pane ||
@@ -1833,12 +1910,13 @@ async function refreshGitSnapshotPane(pane: PaneState, doc: vscode.TextDocument)
     return;
   }
   applyGitSnapshotToPane(pane, ref, snap);
+  const appliedRef = pane.gitRef;
   decorations?.applyStaleDim(findVisibleEditor(asmKey), false);
   await applyOutputLanguage(pane.asmUri, pane.compilerId);
   if (
     panesByAsmUri.get(asmKey) !== pane ||
     requestSeq !== pane.gate.latestSeq ||
-    pane.gitRef !== ref
+    pane.gitRef !== appliedRef
   ) {
     return;
   }
@@ -2241,6 +2319,7 @@ async function openActionHub(): Promise<void> {
   );
   const filetype = srcDoc ? mapLanguageIdToFiletype(srcDoc.languageId, srcDoc.fileName) : "";
 
+  const canSelectBuildDb = Boolean(srcDoc && srcDoc.uri.scheme === "file" && !srcDoc.isUntitled && srcDoc.fileName);
   const rawItems = buildActionHubItems({
     compilerId: effectiveCompilerId,
     compilerTarget: targetPane.lastResult?.compiler?.target,
@@ -2250,6 +2329,9 @@ async function openActionHub(): Promise<void> {
     showMetrics,
     remarksMode,
     showSourceHeat,
+    dimDeadLines,
+    compileDbPath: targetPane.compileDbPath,
+    canSelectBuildDb,
     hasError: Boolean(targetPane.lastError),
   });
 
@@ -2325,6 +2407,91 @@ async function openActionHub(): Promise<void> {
     case "editFlags":
       await promptAndSetFlags([targetPane]);
       return;
+    case "selectBuildDb": {
+      if (panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane) {
+        return;
+      }
+      if (!srcDoc || srcDoc.isUntitled || !srcDoc.fileName) {
+        void vscode.window.showWarningMessage("vice: Save the file before selecting a build DB.");
+        return;
+      }
+      const wsRoot = vscode.workspace.getWorkspaceFolder(srcDoc.uri)?.uri.fsPath;
+      const reqParams: Record<string, unknown> = { source_path: srcDoc.fileName };
+      if (wsRoot) {
+        reqParams.workspace_root = wsRoot;
+      }
+      let dbs;
+      try {
+        const raw = await getOrCreateRpc().request<unknown>("list_compile_dbs", reqParams);
+        dbs = parseListCompileDbsResponse(raw);
+      } catch (err) {
+        void vscode.window.showWarningMessage(
+          `vice: Unable to list compile_commands.json databases: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
+      if (panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane) {
+        return;
+      }
+      const dbErrorByPath = new Map<string, string>();
+      for (const db of dbs) {
+        if (db.error.trim()) {
+          dbErrorByPath.set(db.path, db.error.trim());
+        }
+      }
+      const dbPicks = buildCompileDbQuickPickItems(dbs, targetPane.compileDbPath).map((item) => ({
+        label: item.label,
+        description: item.description,
+        detail: item.detail,
+        entryKind: item.kind,
+        dbPath: item.dbPath,
+        trusted: item.trusted,
+        error: item.dbPath ? (dbErrorByPath.get(item.dbPath) ?? "") : "",
+      }));
+      const dbChosen = await vscode.window.showQuickPick(dbPicks, {
+        title: `vice: Select Build DB — ${fileLabel}`,
+        placeHolder: "Choose a compile_commands.json database or Auto (default)",
+        matchOnDescription: true,
+        matchOnDetail: true,
+      });
+      if (!dbChosen || panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane) {
+        return;
+      }
+      if (dbChosen.entryKind === "auto" || dbChosen.dbPath === null) {
+        targetPane.compileDbPath = null;
+        clearGitSnapshot(targetPane);
+        await compilePane(targetPane);
+        return;
+      }
+      if (!dbChosen.trusted) {
+        if (dbChosen.error) {
+          void vscode.window.showWarningMessage(
+            `vice: Cannot trust '${dbChosen.dbPath}' (error: ${dbChosen.error}).`,
+          );
+          return;
+        }
+        const confirm = await vscode.window.showWarningMessage(
+          `Trust and use '${dbChosen.dbPath}'? Only trust compile_commands.json files from projects you control.`,
+          { modal: true },
+          "Trust & Use",
+          "Cancel",
+        );
+        if (
+          confirm !== "Trust & Use" ||
+          panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane
+        ) {
+          return;
+        }
+        const trustedOk = await trustFilePath(dbChosen.dbPath);
+        if (!trustedOk || panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane) {
+          return;
+        }
+      }
+      targetPane.compileDbPath = dbChosen.dbPath;
+      clearGitSnapshot(targetPane);
+      await compilePane(targetPane);
+      return;
+    }
     case "toggleSyntax": {
       const next = syntax === "att" ? "intel" : "att";
       await cfg.update("syntax", next, configUpdateTargetForKey("syntax"));
@@ -2341,6 +2508,9 @@ async function openActionHub(): Promise<void> {
       return;
     case "toggleSourceHeat":
       await vscode.commands.executeCommand("vice.toggleSourceHeat");
+      return;
+    case "toggleDimDeadLines":
+      await cfg.update("dimDeadLines", !dimDeadLines, configUpdateTargetForKey("dimDeadLines"));
       return;
     case "compare":
       await vscode.commands.executeCommand("vice.compare");
@@ -2368,6 +2538,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   remarksMode = configuredRemarksMode("remarks", "off");
   showSourceHeat = vscode.workspace.getConfiguration("vice").get<boolean>("showSourceHeat", false);
+  dimDeadLines = vscode.workspace.getConfiguration("vice").get<boolean>("dimDeadLines", false);
   activeWorkspaceTrusted = vscode.workspace.isTrusted;
   activeGlobalPythonPath = resolveGlobalPythonPath(
     vscode.workspace.getConfiguration("vice").inspect<string>("pythonPath"),
@@ -2413,6 +2584,24 @@ export function activate(context: vscode.ExtensionContext): void {
     };
   });
 
+  const getAsmSymbols = (asmUri: vscode.Uri): PaneSymbolsResult | undefined => {
+    const pane = panesByAsmUri.get(asmUri.toString());
+    if (!pane || !pane.lastResult?.ok) {
+      return undefined;
+    }
+    const srcKey = pane.sourceUri.toString();
+    const entry = paneSymbolsBySourceUri.get(srcKey);
+    if (!entry || entry.paneId !== pane.paneId || entry.result !== pane.lastResult) {
+      return undefined;
+    }
+    return entry.symbols;
+  };
+  const definitionProvider = new ViceDefinitionProvider(getAsmSymbols);
+  const referenceProvider = new ViceReferenceProvider(getAsmSymbols);
+  const documentSymbolProvider = new ViceDocumentSymbolProvider(getAsmSymbols);
+  const documentHighlightProvider = new ViceDocumentHighlightProvider(getAsmSymbols);
+  const foldingRangeProvider = new ViceFoldingRangeProvider(getAsmSymbols);
+
   context.subscriptions.push(
     outputChannel,
     decorations,
@@ -2422,6 +2611,14 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar,
     vscode.workspace.registerTextDocumentContentProvider(VICE_SCHEME, contentProvider),
     vscode.languages.registerHoverProvider({ scheme: VICE_SCHEME }, hoverProvider),
+    vscode.languages.registerDefinitionProvider({ scheme: VICE_SCHEME }, definitionProvider),
+    vscode.languages.registerReferenceProvider({ scheme: VICE_SCHEME }, referenceProvider),
+    vscode.languages.registerDocumentSymbolProvider({ scheme: VICE_SCHEME }, documentSymbolProvider),
+    vscode.languages.registerDocumentHighlightProvider(
+      { scheme: VICE_SCHEME },
+      documentHighlightProvider,
+    ),
+    vscode.languages.registerFoldingRangeProvider({ scheme: VICE_SCHEME }, foldingRangeProvider),
     vscode.languages.registerHoverProvider(
       [{ scheme: "file" }, { scheme: "untitled" }],
       sourceHoverProvider,
@@ -2492,6 +2689,12 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (e.affectsConfiguration("vice.showSourceHeat")) {
         showSourceHeat = cfg.get<boolean>("showSourceHeat", false);
+        for (const [key] of panesBySourceUri) {
+          void refreshSourceHeat(vscode.Uri.parse(key), true);
+        }
+      }
+      if (e.affectsConfiguration("vice.dimDeadLines")) {
+        dimDeadLines = cfg.get<boolean>("dimDeadLines", false);
         for (const [key] of panesBySourceUri) {
           void refreshSourceHeat(vscode.Uri.parse(key), true);
         }
@@ -2754,6 +2957,9 @@ export function activate(context: vscode.ExtensionContext): void {
         applyGitSnapshotToPane(snapPane, "HEAD", snap);
         await vscode.workspace.openTextDocument(asmUri);
         if (!isCurrentCompare() || panesByAsmUri.get(asmKey) !== snapPane) {
+          if (panesByAsmUri.get(asmKey) === snapPane) {
+            closeAsmPane(asmKey);
+          }
           return;
         }
         const styledDoc = await applyOutputLanguage(asmUri, snapCompiler);
@@ -2763,6 +2969,9 @@ export function activate(context: vscode.ExtensionContext): void {
           !styledDoc ||
           styledDoc.isClosed
         ) {
+          if (panesByAsmUri.get(asmKey) === snapPane) {
+            closeAsmPane(asmKey);
+          }
           return;
         }
         await vscode.window.showTextDocument(styledDoc, {
@@ -2771,6 +2980,10 @@ export function activate(context: vscode.ExtensionContext): void {
           preview: false,
         });
         if (!isCurrentCompare() || panesByAsmUri.get(asmKey) !== snapPane) {
+          if (panesByAsmUri.get(asmKey) === snapPane) {
+            closeAsmPane(asmKey);
+            closeTabsForUris(new Set([asmKey]));
+          }
           return;
         }
         await refreshCompareDiff(doc.uri);
@@ -3122,6 +3335,7 @@ export function activate(context: vscode.ExtensionContext): void {
       lastSourceCostByUri.clear();
       sourceCostSeqByUri.clear();
       lastHeatDecorationsByUri.clear();
+      lastDeadLinesByUri.clear();
       lastRemarkDecorationsByUri.clear();
       paneSymbolsBySourceUri.clear();
       paneSymbolsSeqBySourceUri.clear();
@@ -3159,6 +3373,7 @@ export async function deactivate(): Promise<void> {
   lastSourceCostByUri.clear();
   sourceCostSeqByUri.clear();
   lastHeatDecorationsByUri.clear();
+  lastDeadLinesByUri.clear();
   lastRemarkDecorationsByUri.clear();
   paneSymbolsBySourceUri.clear();
   paneSymbolsSeqBySourceUri.clear();

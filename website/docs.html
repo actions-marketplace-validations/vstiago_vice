@@ -391,7 +391,7 @@
     <h2>1. Introduction</h2>
     <a class="vimdoc-tag" href="#vice-intro">*vice-intro*</a>
   </div>
-  <p><code>vice</code> is a fast, local-first live Compiler Explorer for both Vim (8.2+/9+) and Neovim (0.10+) on Linux and Windows.</p>
+  <p><code>vice</code> is a fast, local-first live Compiler Explorer for both Vim (8.2+/9+) and Neovim (0.10+) on Linux, Windows, and macOS.</p>
 <p><code>vice</code> requires zero embedded <code>+python3</code> support in your editor and zero third-party Python packages: it launches the bundled Python 3.11+ <code>vice-core</code> engine asynchronously over binary NDJSON JSON-RPC 2.0.</p>
 </section>
 
@@ -427,12 +427,33 @@
   </div>
   <div class="entry-body"><p>Close the current <code>vice</code> assembly mirror, or close all mirrors attached to the current source buffer and clear highlights.</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="viceflags" data-search=":viceflags [flags...] :viceflags         replace the compiler flags on the current mirror (or all mirrors of         the current source buffer) and recompile immediately.">
+<article class="doc-entry cmd-entry" id="viceflags" data-search=":viceflags [flags...] :viceflags         replace the compiler flags on the current mirror (or all mirrors of         the current source buffer) and recompile immediately. the         `&lt;plug&gt;(viceflags)` mapping pre-fills the command line with the active         pane&#x27;s current flags.">
   <div class="entry-head">
     <code class="entry-sig">:ViceFlags [flags...]</code>
     <a class="vimdoc-tag" href="#viceflags">*:ViceFlags*</a>
   </div>
-  <div class="entry-body"><p>Replace the compiler flags on the current mirror (or all mirrors of the current source buffer) and recompile immediately.</p></div>
+  <div class="entry-body"><p>Replace the compiler flags on the current mirror (or all mirrors of the current source buffer) and recompile immediately. The <code>&lt;Plug&gt;(ViceFlags)</code> mapping pre-fills the command line with the active pane&#x27;s current flags.</p></div>
+</article>
+<article class="doc-entry cmd-entry" id="viceopt" data-search=":viceopt [0|1|2|3|s|z|g] :viceopt         rewrite only the optimization-level flag on the current mirror (or all         mirrors) via `vice-core`&#x27;s flag-preserving rewriter so `-std=`,         `-march=`, and `-d` flags stay intact. with no argument, cycles         through `0 -&gt; 1 -&gt; 2 -&gt; 3 -&gt; s -&gt; z -&gt; 0`. compilers without opt-level         flags emit a warning without modifying flags. `&lt;tab&gt;` completes bare,         `-o*`, and `o*` levels.">
+  <div class="entry-head">
+    <code class="entry-sig">:ViceOpt [0|1|2|3|s|z|g]</code>
+    <a class="vimdoc-tag" href="#viceopt">*:ViceOpt*</a>
+  </div>
+  <div class="entry-body"><p>Rewrite only the optimization-level flag on the current mirror (or all mirrors) via <code>vice-core</code>&#x27;s flag-preserving rewriter so <code>-std=</code>, <code>-march=</code>, and <code>-D</code> flags stay intact. With no argument, cycles through <code>0 -&gt; 1 -&gt; 2 -&gt; 3 -&gt; s -&gt; z -&gt; 0</code>. Compilers without opt-level flags emit a warning without modifying flags. <code>&lt;Tab&gt;</code> completes bare, <code>-O*</code>, and <code>O*</code> levels.</p></div>
+</article>
+<article class="doc-entry cmd-entry" id="vicecompiler" data-search=":vicecompiler [compiler_id] :vicecompiler         switch the active mirror (or all mirrors) to another compiler id         in-place while keeping `extra_args`, pane slot, and layout intact,         then recompile immediately. with no argument, opens `vim.ui.select()`         in neovim or `inputlist()` in classic vim. `&lt;tab&gt;` completes built-in         and cached compiler ids.">
+  <div class="entry-head">
+    <code class="entry-sig">:ViceCompiler [compiler_id]</code>
+    <a class="vimdoc-tag" href="#vicecompiler">*:ViceCompiler*</a>
+  </div>
+  <div class="entry-body"><p>Switch the active mirror (or all mirrors) to another compiler ID in-place while keeping <code>extra_args</code>, pane slot, and layout intact, then recompile immediately. With no argument, opens <code>vim.ui.select()</code> in Neovim or <code>inputlist()</code> in classic Vim. <code>&lt;Tab&gt;</code> completes built-in and cached compiler IDs.</p></div>
+</article>
+<article class="doc-entry cmd-entry" id="vicepeek" data-search=":vicepeek :vicepeek         preview the mapped assembly/ir instructions (up to 12 lines plus an         overflow count, or a folded/elided hint) for the current source line         without triggering a recompile. opens a syntax-highlighted floating         window in neovim or `popup_atcursor()` in vim 8.2+/9+ (auto-closes on         cursor move or leave). leaves `k` untouched in source buffers.">
+  <div class="entry-head">
+    <code class="entry-sig">:VicePeek</code>
+    <a class="vimdoc-tag" href="#vicepeek">*:VicePeek*</a>
+  </div>
+  <div class="entry-body"><p>Preview the mapped assembly/IR instructions (up to 12 lines plus an overflow count, or a folded/elided hint) for the current source line without triggering a recompile. Opens a syntax-highlighted floating window in Neovim or <code>popup_atcursor()</code> in Vim 8.2+/9+ (auto-closes on cursor move or leave). Leaves <code>K</code> untouched in source buffers.</p></div>
 </article>
 <article class="doc-entry cmd-entry" id="viceremarks" data-search=":viceremarks [missed|passed|analysis|all|off] :viceremarks         show compiler optimization remarks inline on the source buffer and         recompile immediately. the engine collects them opt-in (clang         optimization records / `-rpass*`, gcc `-fopt-info`, rustc         `-c remark=all`) and returns structured schema v1.x `remarks`.         without an argument the command toggles between `off` and         |g:vice_remarks_default|; `&lt;tab&gt;` completes the modes. inside a         `vice://` pane it applies to that pane only, otherwise to every mirror         of the source buffer. any other argument is treated as a pass-name         regex filter with mode `all` (e.g., `:viceremarks loop-vectorize`).         rendering:         - neovim: end-of-line extmark virtual text.         - vim 9: virtual-text properties (`text_align: &#x27;after&#x27;`).         - vim 8.2 (or |g:vice_remarks_virtual_text| `= 0`): `r!`/`r+`/`r?`           signs keyed by `bufnr`, echoing the remark when the cursor lands on           the line.         one label per line shows the most important remark (missed &gt; passed &gt;         analysis) plus `(+n)` for the rest; highlight groups are         `viceremarkmissed`, `viceremarkpassed` and `viceremarkanalysis`. all         remarks also populate a quickfix list titled `&#x27;vice remarks&#x27;` (see         |g:vice_remarks_list|), replaced in place on every recompile without         clobbering your current `:grep`/`:make` list. use `]r` / `[r` in the         source buffer to jump between remark lines. compilers without remark         support (e.g. `zig`, `llvm-ir`, `preprocess`) report a `note`         diagnostic instead.">
   <div class="entry-head">
@@ -527,12 +548,27 @@
   </div>
   <div class="entry-body"><p>Toggle per-instruction <code>llvm-mca</code> latency/RThroughput inline badges (<code>[3c · 1.0 RT]</code>) and 3-tier heat highlights (<code>ViceHeatCool</code>, <code>ViceHeatWarm</code>, <code>ViceHeatHot</code>).</p></div>
 </article>
-<article class="doc-entry cmd-entry" id="vicesourceheat" data-search=":vicesourceheat :vicesourceheat         toggle source-side cost heatmap on the source buffer, reusing         `viceheatcool`/`viceheatwarm`/`viceheathot` gutter/line highlights and         showing `[n insns · bc · kc]` end-of-line badges (vim 8.2: signs         fallback). stores the summary badge in `b:vice_source_cost_status` on         the source buffer and appends it to `b:vice_status` in mirror panes.">
+<article class="doc-entry cmd-entry" id="vicesourceheat" data-search=":vicesourceheat :vicesourceheat         toggle source-side cost heatmap on the source buffer, reusing         `viceheatcool`/`viceheatwarm`/`viceheathot` gutter/line highlights and         showing `[n insns · bc · kc]` end-of-line badges (vim 8.2: signs         fallback). automatically suspends full-line 16-color sync backgrounds         while any heatmap (`source_heat`, `heatmap`, or `profile`) is active         on a buffer, restoring them immediately when cleared. stores the         summary badge in `b:vice_source_cost_status` on the source buffer and         appends it to `b:vice_status` in mirror panes.          for statusline integration (especially vim 8.2 without virtual text),         call `vice#view#cursor_summary()` in `&#x27;statusline&#x27;` to show the         current line&#x27;s instruction/cost summary (`[4 insns]`,         `[4 insns · 12b · 6c]`, `[0 insns — possibly folded/elided]`, or         `src:12` in a mirror buffer).">
   <div class="entry-head">
     <code class="entry-sig">:ViceSourceHeat</code>
     <a class="vimdoc-tag" href="#vicesourceheat">*:ViceSourceHeat*</a>
   </div>
-  <div class="entry-body"><p>Toggle source-side cost heatmap on the source buffer, reusing <code>ViceHeatCool</code>/<code>ViceHeatWarm</code>/<code>ViceHeatHot</code> gutter/line highlights and showing <code>[N insns · Bc · Kc]</code> end-of-line badges (Vim 8.2: signs fallback). Stores the summary badge in <code>b:vice_source_cost_status</code> on the source buffer and appends it to <code>b:vice_status</code> in mirror panes.</p></div>
+  <div class="entry-body"><p>Toggle source-side cost heatmap on the source buffer, reusing <code>ViceHeatCool</code>/<code>ViceHeatWarm</code>/<code>ViceHeatHot</code> gutter/line highlights and showing <code>[N insns · Bc · Kc]</code> end-of-line badges (Vim 8.2: signs fallback). Automatically suspends full-line 16-color sync backgrounds while any heatmap (<code>source_heat</code>, <code>heatmap</code>, or <code>profile</code>) is active on a buffer, restoring them immediately when cleared. Stores the summary badge in <code>b:vice_source_cost_status</code> on the source buffer and appends it to <code>b:vice_status</code> in mirror panes.</p>
+<p>For statusline integration (especially Vim 8.2 without virtual text), call <code>vice#view#cursor_summary()</code> in <code>&#x27;statusline&#x27;</code> to show the current line&#x27;s instruction/cost summary (<code>[4 insns]</code>, <code>[4 insns · 12B · 6c]</code>, <code>[0 insns — possibly folded/elided]</code>, or <code>src:12</code> in a mirror buffer).</p></div>
+</article>
+<article class="doc-entry cmd-entry" id="vicetoggledeadlines" data-search=":vicetoggledeadlines :vicetoggledeadlines         toggle opt-in soft dimming (`vicedeadline`) on source lines inside         compiled functions with no directly attributed code — possibly folded         or elided. pre-checks the 2 mib utf-8 byte cap before sending source         text to `source_cost`.">
+  <div class="entry-head">
+    <code class="entry-sig">:ViceToggleDeadLines</code>
+    <a class="vimdoc-tag" href="#vicetoggledeadlines">*:ViceToggleDeadLines*</a>
+  </div>
+  <div class="entry-body"><p>Toggle opt-in soft dimming (<code>ViceDeadLine</code>) on source lines inside compiled functions with no directly attributed code — possibly folded or elided. Pre-checks the 2 MiB UTF-8 byte cap before sending source text to <code>source_cost</code>.</p></div>
+</article>
+<article class="doc-entry cmd-entry" id="vicebuilddir" data-search=":vicebuilddir [path|auto] :vicebuilddir         select a workspace `compile_commands.json` database via         `list_compile_dbs` (or pass `auto` to clear any override). uses         `vim.ui.select()` in neovim or `inputlist()` in vim, displaying trust         status, build-type hint, entry indicator, and errors. always requires         explicit confirmation before trusting an untrusted database.">
+  <div class="entry-head">
+    <code class="entry-sig">:ViceBuildDir [path|auto]</code>
+    <a class="vimdoc-tag" href="#vicebuilddir">*:ViceBuildDir*</a>
+  </div>
+  <div class="entry-body"><p>Select a workspace <code>compile_commands.json</code> database via <code>list_compile_dbs</code> (or pass <code>auto</code> to clear any override). Uses <code>vim.ui.select()</code> in Neovim or <code>inputlist()</code> in Vim, displaying trust status, build-type hint, entry indicator, and errors. Always requires explicit confirmation before trusting an untrusted database.</p></div>
 </article>
 <article class="doc-entry cmd-entry" id="vicematrix" data-search=":vicematrix [flags...] [compilers...] :vicematrix         compile the current buffer across multiple compilers/versions in         parallel and open a read-only summary pane (`vice://matrix/&lt;bufnr&gt;`)         with instruction, branch, call, simd, memory, and optional mca         rthroughput metrics. best (`*`, `vicediffadd`) and worst (`!`,         `vicediffdelete`) rows are highlighted; press `&lt;cr&gt;` on any row to         open that compiler&#x27;s mirror pane and `q` to close.         flags:         - `--preset name` (or `--preset=name`): run a `[[matrix]]` preset from           user-owned `compilers.toml`.         - `--discover`: probe installed versioned toolchains automatically.         - `--include-mca` / `--mca`: include `llvm-mca` rthroughput metrics.         vimscript callers may also pass a dict to `vice#matrix#open({...})`         with keys `compilers`, `extra_args`, `preset`, `discover`, and         `include_mca`.">
   <div class="entry-head">
@@ -611,6 +647,9 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
 &lt;Plug&gt;(ViceCompare)
 &lt;Plug&gt;(ViceClose)
 &lt;Plug&gt;(ViceFlags)
+&lt;Plug&gt;(ViceOptCycle)
+&lt;Plug&gt;(ViceCompiler)
+&lt;Plug&gt;(VicePeek)
 &lt;Plug&gt;(ViceToggleHighlight)
 &lt;Plug&gt;(ViceToggleRegHighlight)
 &lt;Plug&gt;(ViceToggleSyntax)
@@ -619,6 +658,8 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
 &lt;Plug&gt;(ViceToggleJumps)
 &lt;Plug&gt;(ViceMcaHeatmap)
 &lt;Plug&gt;(ViceSourceHeat)
+&lt;Plug&gt;(ViceToggleDeadLines)
+&lt;Plug&gt;(ViceBuildDir)
 &lt;Plug&gt;(ViceShowInlined)
 &lt;Plug&gt;(ViceRemarks)
 &lt;Plug&gt;(ViceRemarkNext)
@@ -637,8 +678,14 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
 &lt;Plug&gt;(ViceContext)</code></pre>
 <p>Buffer-local mappings inside <code>vice://</code> output panes:</p>
 <pre class="vimdoc-code"><code>`K`          Show offline opcode explanation (`:ViceExplain`)
-`gd` / `&lt;CR&gt;` Jump to branch/call target label (adds to jumplist; `&lt;C-o&gt;` returns)
-`gD`         Jump to inlined source header file &amp; line for the current instruction
+`gd` / `&lt;CR&gt;` Jump to branch/call target label (adds to jumplist;
+             `&lt;C-o&gt;` returns)
+`gD`         Jump to inlined source header file &amp; line for the current
+             instruction
+`gr`         List label definition and references in the location list
+             (from cached `pane_symbols`)
+`gO`         List functions and top-level labels in the location list
+             (from cached `pane_symbols`)
 `q`          Close the pane (`:bwipeout!`)</code></pre>
 <p>Buffer-local mappings in the source buffer while <code>:ViceRemarks</code> is active (skipped if <code>]r</code>/<code>[r</code> are already mapped or <a class="vimdoc-link" href="#g-vice_remark_mappings">g:vice_remark_mappings</a> is <code>0</code>):</p>
 <pre class="vimdoc-code"><code>`]r` / `[r`  Jump to next / previous source line with an optimization remark
@@ -768,6 +815,13 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
   </div>
   <div class="entry-body"><p>Show source-side cost heatmap gutter/line highlights and <code>[N insns · Bc · Kc]</code> end-of-line badges by default (toggle with <code>:ViceSourceHeat</code>).</p></div>
 </article>
+<article class="doc-entry opt-entry" id="g-vice_dim_dead_lines" data-search="g:vice_dim_dead_lines 0         softly dim source lines inside compiled functions with no directly         attributed code — possibly folded or elided (toggle with         `:vicetoggledeadlines`).">
+  <div class="entry-head">
+    <code class="entry-sig">g:vice_dim_dead_lines</code>
+    <span class="opt-default">default: <code>0</code></span>
+  </div>
+  <div class="entry-body"><p>Softly dim source lines inside compiled functions with no directly attributed code — possibly folded or elided (toggle with <code>:ViceToggleDeadLines</code>).</p></div>
+</article>
 <article class="doc-entry opt-entry" id="g-vice_show_inlined" data-search="g:vice_show_inlined 0         show `// inlined from &lt;file&gt;:&lt;line&gt;` virtual-text annotations on         assembly lines mapped to header/inlined files by default (toggle with         `:viceshowinlined`).">
   <div class="entry-head">
     <code class="entry-sig">g:vice_show_inlined</code>
@@ -861,7 +915,9 @@ lines (`ViceDebugPC`, including stripped `:ViceInspectBin` panes via
 `ViceDiffChange` -&gt; `DiffChange` (changed diff cues)
 `ViceMetric`     -&gt; `Comment`    (inline `[N insns]` badges)
 `ViceJumpArrow`  -&gt; `Special`    (Unicode CFG jump-arrow lanes)
-`ViceInlined`    -&gt; `Comment`    (`// inlined from &lt;file&gt;:&lt;line&gt;` annotations)</code></pre>
+`ViceInlined`    -&gt; `Comment`    (`// inlined from &lt;file&gt;:&lt;line&gt;`
+                                  annotations)
+`ViceDeadLine`   -&gt; `Comment`    (opt-in soft dimming for elided lines)</code></pre>
 </section>
 
         <section class="doc-section" id="vice-lua">
@@ -881,6 +937,7 @@ lines (`ViceDebugPC`, including stripped `:ViceInspectBin` panes via
   folding = true,
   show_metrics = false,
   show_source_heat = false,
+  dim_dead_lines = false,
   reg_highlight = true,
   sync_cursor = true,
   python_cmd = &quot;&quot;,
@@ -899,9 +956,14 @@ lines (`ViceDebugPC`, including stripped `:ViceInspectBin` panes via
     compare = &quot;&lt;leader&gt;vc&quot;,
     close = &quot;&lt;leader&gt;vq&quot;,
     flags = &quot;&lt;leader&gt;vf&quot;,
+    opt_cycle = &quot;&lt;leader&gt;vO&quot;,
+    compiler = &quot;&lt;leader&gt;vC&quot;,
+    peek = &quot;&lt;leader&gt;vk&quot;,
     toggle_jumps = &quot;&lt;leader&gt;vj&quot;,
     mca_heatmap = &quot;&lt;leader&gt;vm&quot;,
     source_heat = &quot;&lt;leader&gt;vh&quot;,
+    dead_lines = &quot;&lt;leader&gt;vd&quot;,
+    build_dir = &quot;&lt;leader&gt;vB&quot;,
     toggle_inlined = &quot;&lt;leader&gt;vi&quot;,
     inspect_bin = &quot;&lt;leader&gt;vb&quot;,
     profile = &quot;&lt;leader&gt;vP&quot;,
@@ -916,7 +978,7 @@ lines (`ViceDebugPC`, including stripped `:ViceInspectBin` panes via
     remarks = &quot;&lt;leader&gt;vr&quot;,
   },
 })</code></pre>
-<p>Unknown option or keymap keys emit a warning via <code>vim.notify</code>. Available Lua functions: <code>open()</code>, <code>compare()</code>, <code>close()</code>, <code>set_flags()</code>, <code>toggle_highlights()</code>, <code>toggle_syntax()</code>, <code>toggle_demangle()</code>, <code>toggle_metrics()</code>, <code>toggle_jumps()</code>, <code>mca_heatmap()</code>, <code>source_heat()</code>, <code>toggle_inlined()</code>, <code>toggle_reg_highlight()</code>, <code>remarks()</code> (alias <code>toggle_remarks()</code>), <code>remark_next()</code>, <code>remark_prev()</code>, <code>explain()</code>, <code>snapshot()</code>, <code>passes()</code>, <code>preprocess()</code>, <code>matrix()</code>, <code>inspect_bin()</code>, <code>profile()</code>, <code>size()</code>, <code>trust()</code>, <code>list_compilers()</code>, <code>check_health()</code>, and <code>context()</code>.</p>
+<p>Unknown option or keymap keys emit a warning via <code>vim.notify</code>. Available Lua functions: <code>open()</code>, <code>compare()</code>, <code>close()</code>, <code>set_flags()</code>, <code>set_opt()</code>, <code>cycle_opt()</code>, <code>switch_compiler()</code>, <code>peek()</code>, <code>toggle_highlights()</code>, <code>toggle_syntax()</code>, <code>toggle_demangle()</code>, <code>toggle_metrics()</code>, <code>toggle_jumps()</code>, <code>mca_heatmap()</code>, <code>source_heat()</code>, <code>toggle_dead_lines()</code>, <code>build_dir()</code>, <code>toggle_inlined()</code>, <code>toggle_reg_highlight()</code>, <code>remarks()</code> (alias <code>toggle_remarks()</code>), <code>remark_next()</code>, <code>remark_prev()</code>, <code>explain()</code>, <code>snapshot()</code>, <code>passes()</code>, <code>preprocess()</code>, <code>matrix()</code>, <code>inspect_bin()</code>, <code>profile()</code>, <code>size()</code>, <code>trust()</code>, <code>list_compilers()</code>, <code>check_health()</code>, and <code>context()</code>.</p>
 </section>
 
         <section class="doc-section" id="vice-security">

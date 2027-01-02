@@ -21,26 +21,26 @@
 | **18.5** | Documentation Sync & `v0.10.0` Release Prep | [#418](https://github.com/vstiago/vice/issues/418) | P1 | `area:docs`, `area:release` | 2 (`18.5.1`–`18.5.2`) |
 
 ### [18.1] VS Code Zero-Friction Onboarding, Bundled Engine & Native Chrome — [#403](https://github.com/vstiago/vice/issues/403)
-- [ ] `18.1.1` Bundle `src/vice_core/` into `.vsix` & implement zero-install Python 3.11+ discovery with guided recovery — [#404](https://github.com/vstiago/vice/issues/404) · `P0` · `area:vscode` `area:release` `area:security`
-- [ ] `18.1.2` Add VS Code discoverability chrome (`editor/title`, context menus, keybindings, walkthrough) & 3-tier TextMate grammars — [#405](https://github.com/vstiago/vice/issues/405) · `P0` · `area:vscode`
+- [x] `18.1.1` Bundle `src/vice_core/` into `.vsix` & implement zero-install Python 3.11+ discovery with guided recovery — [#404](https://github.com/vstiago/vice/issues/404) · `P0` · `area:vscode` `area:release` `area:security`
+- [x] `18.1.2` Add VS Code discoverability chrome (`editor/title`, context menus, keybindings, walkthrough) & 3-tier TextMate grammars — [#405](https://github.com/vstiago/vice/issues/405) · `P0` · `area:vscode`
 
 ### [18.2] VS Code Native IDE Ergonomics, Source Hover & Visual Layering — [#406](https://github.com/vstiago/vice/issues/406)
-- [ ] `18.2.1` Replace per-line CodeLens with clickable function-level CodeLens & add 0 ms source-line hover — [#407](https://github.com/vstiago/vice/issues/407) · `P0` · `area:vscode`
-- [ ] `18.2.2` Upgrade VS Code Status Bar into Action Hub QuickPick & replace raw Compare/Trust prompts — [#408](https://github.com/vstiago/vice/issues/408) · `P0` · `area:vscode`
-- [ ] `18.2.3` Unify VS Code EOL badge composer, add Heat-vs-Sync mutual exclusion & function-scope register highlights — [#409](https://github.com/vstiago/vice/issues/409) · `P1` · `area:vscode`
+- [x] `18.2.1` Replace per-line CodeLens with clickable function-level CodeLens & add 0 ms source-line hover — [#407](https://github.com/vstiago/vice/issues/407) · `P0` · `area:vscode`
+- [x] `18.2.2` Upgrade VS Code Status Bar into Action Hub QuickPick & replace raw Compare/Trust prompts — [#408](https://github.com/vstiago/vice/issues/408) · `P0` · `area:vscode`
+- [x] `18.2.3` Unify VS Code EOL badge composer, add Heat-vs-Sync mutual exclusion & function-scope register highlights — [#409](https://github.com/vstiago/vice/issues/409) · `P1` · `area:vscode`
 
 ### [18.3] Shared Indexing, Multi-Build DB Switcher & Elided-Line Classification (`vice-core`) — [#410](https://github.com/vstiago/vice/issues/410)
-- [ ] `18.3.1` Add `pane_symbols` RPC (function spans + label defs/refs across 28 adapters) & shared `rewrite_opt_level` helper — [#411](https://github.com/vstiago/vice/issues/411) · `P1` · `area:core` `area:compilers`
-- [ ] `18.3.2` Add trust-gated `list_compile_dbs` RPC & `CompileRequest.compile_db_path` override — [#412](https://github.com/vstiago/vice/issues/412) · `P1` · `area:core` `area:security`
-- [ ] `18.3.3` Add pure stdlib `elided_lines` classifier in `source_cost.py` for opt-in dead/optimized-out line dimming — [#413](https://github.com/vstiago/vice/issues/413) · `P2` · `area:core`
+- [x] `18.3.1` Add `pane_symbols` RPC (function spans + label defs/refs across 28 adapters) & shared `rewrite_opt_level` helper — [#411](https://github.com/vstiago/vice/issues/411) · `P1` · `area:core` `area:compilers`
+- [x] `18.3.2` Add trust-gated `list_compile_dbs` RPC & `CompileRequest.compile_db_path` override — [#412](https://github.com/vstiago/vice/issues/412) · `P1` · `area:core` `area:security`
+- [x] `18.3.3` Add pure stdlib `elided_lines` classifier in `source_cost.py` for opt-in dead/optimized-out line dimming — [#413](https://github.com/vstiago/vice/issues/413) · `P2` · `area:core`
 
 ### [18.4] Native Vim, Neovim & Emacs Ergonomics & Cross-Editor Navigation — [#414](https://github.com/vstiago/vice/issues/414)
-- [ ] `18.4.1` Upgrade Emacs `vice.el` into an idiomatic package (`vice-mode`, `font-lock`, `eldoc`, `imenu`, cursor sync & stale dim) — [#415](https://github.com/vstiago/vice/issues/415) · `P0` · `area:emacs`
-- [ ] `18.4.2` Add `:ViceOpt`, pre-filled `<Plug>(ViceFlags)`, `:ViceCompiler`, `:VicePeek`, Heat-vs-Sync exclusion & Vim 8.2 statusline summary — [#416](https://github.com/vstiago/vice/issues/416) · `P1` · `area:vim` `area:neovim`
-- [ ] `18.4.3` Wire `pane_symbols`, `list_compile_dbs` pickers & opt-in dead-line dimming across VS Code, Vim, Neovim & Emacs — [#417](https://github.com/vstiago/vice/issues/417) · `P1` · `area:vscode` `area:vim` `area:neovim` `area:emacs`
+- [x] `18.4.1` Upgrade Emacs `vice.el` into an idiomatic package (`vice-mode`, `font-lock`, `eldoc`, `imenu`, cursor sync & stale dim) — [#415](https://github.com/vstiago/vice/issues/415) · `P0` · `area:emacs`
+- [x] `18.4.2` Add `:ViceOpt`, pre-filled `<Plug>(ViceFlags)`, `:ViceCompiler`, `:VicePeek`, Heat-vs-Sync exclusion & Vim 8.2 statusline summary — [#416](https://github.com/vstiago/vice/issues/416) · `P1` · `area:vim` `area:neovim`
+- [x] `18.4.3` Wire `pane_symbols`, `list_compile_dbs` pickers & opt-in dead-line dimming across VS Code, Vim, Neovim & Emacs — [#417](https://github.com/vstiago/vice/issues/417) · `P1` · `area:vscode` `area:vim` `area:neovim` `area:emacs`
 
 ### [18.5] Documentation Sync & `v0.10.0` Release Prep — [#418](https://github.com/vstiago/vice/issues/418)
-- [ ] `18.5.1` Update `website/editors.html`, `website/index.html`, `doc/vice.txt`, `website/docs.html` & extension READMEs for M18 — [#419](https://github.com/vstiago/vice/issues/419) · `P1` · `area:docs`
+- [x] `18.5.1` Update `website/editors.html`, `website/index.html`, `doc/vice.txt`, `website/docs.html` & extension READMEs for M18 — [#419](https://github.com/vstiago/vice/issues/419) · `P1` · `area:docs`
 - [ ] `18.5.2` Refresh demos/screenshots, verify full CI matrix, update `CHANGELOG.md` & cut `v0.10.0` — [#420](https://github.com/vstiago/vice/issues/420) · `P1` · `area:release`
 
 ---

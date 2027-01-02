@@ -682,7 +682,13 @@ def _cmd_cost(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
 
-    report = compute_source_cost(res, mca_metrics=mca_metrics, file_id=args.file_id)
+    report = compute_source_cost(
+        res,
+        mca_metrics=mca_metrics,
+        file_id=args.file_id,
+        source_text=source_text,
+        language=args.lang,
+    )
     if args.format == "json":
         indent = 2 if args.pretty else None
         sys.stdout.write(json.dumps(report.to_dict(), ensure_ascii=False, indent=indent) + "\n")

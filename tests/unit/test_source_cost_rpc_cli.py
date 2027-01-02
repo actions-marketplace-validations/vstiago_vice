@@ -378,3 +378,64 @@ def test_cli_cost_missing_mca_graceful_and_compile_error(
         lambda *_a, **_kw: CompilationResult.failure(compiler=_COMP, error_kind="compile_error"),
     )
     assert cli.main(["cost", str(src), "--format", "json"]) == 1
+
+
+def test_cli_cost_emits_elided_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    src = tmp_path / "elided.cpp"
+    src.write_text(
+        "\n".join(
+            [
+                "int f() {",  # 1
+                "    int dead = 42;",  # 2 (elided)
+                "    return 1;",  # 3
+                "}",  # 4
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    sample = CompilationResult(
+        ok=True,
+        compiler=_COMP,
+        files=(str(src),),
+        lines=(
+            AsmLine(1, "f:", "label"),
+            AsmLine(2, "  mov eax, 1", "instruction", 0, 1),
+            AsmLine(3, "  ret", "instruction", 0, 3),
+        ),
+    )
+    monkeypatch.setattr(cli, "compile_source", lambda *_a, **_kw: sample)
+    assert cli.main(["cost", str(src), "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["elided_lines"] == [2]
+
+
+def test_cli_cost_stdin_forwards_language_for_elided_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    rust_src = "\n".join(
+        [
+            "fn f() {",  # 1
+            "    let x: i32;",  # 2 uninit Rust decl (excluded when language='rust')
+            "    let dead = 1;",  # 3 elided
+            "    0",  # 4
+            "}",  # 5
+        ]
+    )
+    sample = CompilationResult(
+        ok=True,
+        compiler=CompilerInfo(id="rustc", executable="rustc"),
+        files=("<stdin>",),
+        lines=(
+            AsmLine(1, "f:", "label"),
+            AsmLine(2, "  nop", "instruction", 0, 1),
+            AsmLine(3, "  ret", "instruction", 0, 4),
+        ),
+    )
+    monkeypatch.setattr(cli, "compile_source", lambda *_a, **_kw: sample)
+    monkeypatch.setattr("sys.stdin", io.StringIO(rust_src + "\n"))
+    assert cli.main(["cost", "-", "--lang", "rust", "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["elided_lines"] == [3]

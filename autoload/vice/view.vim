@@ -1134,6 +1134,7 @@ function! vice#view#on_compile_response(src_bufnr, pane_id, sent_tick, err, res,
     call vice#view#render_inlined(l:pane)
     call vice#view#render_remarks(l:sess)
     call vice#view#render_source_heat(l:sess)
+    call vice#view#fetch_pane_symbols(l:pane)
     call vice#view#refresh_semantic_diff(l:sess)
   elseif get(a:res, 'error_kind', '') ==# 'cancelled'
     " Schema v1.x: clear the in-flight indicator for the latest cancelled run while
@@ -1159,6 +1160,8 @@ function! vice#view#on_compile_response(src_bufnr, pane_id, sent_tick, err, res,
         endfor
       endif
       call s:write_scratch_lines(l:pane.dst_bufnr, l:err_lines)
+      let l:pane.symbols = {}
+      let l:pane.symbols_seq = get(l:pane, 'symbols_seq', 0) + 1
       call vice#compat#set_stale_dim(l:pane.dst_bufnr, 1)
     endif
   endif
@@ -1726,10 +1729,15 @@ function! s:source_cost_badge_summary(res) abort
   return '[cost: ' . l:txt . ']'
 endfunction
 
+let s:max_elided_source_bytes = 2 * 1024 * 1024
+let s:dead_line_note = 'No directly attributed code — possibly folded or elided'
+
 function! s:clear_source_cost_state(sess) abort
   call vice#compat#clear_source_heat(a:sess.src_bufnr)
+  call vice#compat#clear_dead_lines(a:sess.src_bufnr)
   let a:sess.source_cost = {}
   let a:sess.source_heat_display = 'none'
+  let a:sess.dead_line_count = 0
   call setbufvar(a:sess.src_bufnr, 'vice_source_cost_status', '')
   for l:p in values(a:sess.mirrors)
     call vice#view#update_pane_status(l:p)
@@ -1747,7 +1755,9 @@ function! s:on_source_cost_response(src_bufnr, seq, err, res) abort
   if a:seq != get(l:sess, 'source_cost_seq', 0)
     return
   endif
-  if !get(g:, 'vice_show_source_heat', 0)
+  let l:want_heat = get(g:, 'vice_show_source_heat', 0)
+  let l:want_dead = get(g:, 'vice_dim_dead_lines', 0)
+  if !l:want_heat && !l:want_dead
     call s:clear_source_cost_state(l:sess)
     return
   endif
@@ -1756,9 +1766,21 @@ function! s:on_source_cost_response(src_bufnr, seq, err, res) abort
     return
   endif
   let l:sess.source_cost = a:res
-  let l:sess.source_heat_display = vice#compat#set_source_heat(a:src_bufnr, get(a:res, 'lines', []))
-  let l:badge = s:source_cost_badge_summary(a:res)
-  call setbufvar(a:src_bufnr, 'vice_source_cost_status', l:badge)
+  if l:want_heat
+    let l:sess.source_heat_display = vice#compat#set_source_heat(a:src_bufnr, get(a:res, 'lines', []))
+    let l:badge = s:source_cost_badge_summary(a:res)
+    call setbufvar(a:src_bufnr, 'vice_source_cost_status', l:badge)
+  else
+    call vice#compat#clear_source_heat(a:src_bufnr)
+    let l:sess.source_heat_display = 'none'
+    call setbufvar(a:src_bufnr, 'vice_source_cost_status', '')
+  endif
+  if l:want_dead
+    let l:sess.dead_line_count = vice#compat#set_dead_lines(a:src_bufnr, get(a:res, 'elided_lines', []))
+  else
+    call vice#compat#clear_dead_lines(a:src_bufnr)
+    let l:sess.dead_line_count = 0
+  endif
   for l:p in values(l:sess.mirrors)
     call vice#view#update_pane_status(l:p)
   endfor
@@ -1770,7 +1792,9 @@ function! vice#view#render_source_heat(sess) abort
   endif
   let a:sess.source_cost_seq = get(a:sess, 'source_cost_seq', 0) + 1
   let l:seq = a:sess.source_cost_seq
-  if !get(g:, 'vice_show_source_heat', 0)
+  let l:want_heat = get(g:, 'vice_show_source_heat', 0)
+  let l:want_dead = get(g:, 'vice_dim_dead_lines', 0)
+  if !l:want_heat && !l:want_dead
     call s:clear_source_cost_state(a:sess)
     return 0
   endif
@@ -1798,6 +1822,17 @@ function! vice#view#render_source_heat(sess) abort
   let a:sess.source_cost_pane_id = l:pane.pane_id
   let l:src = a:sess.src_bufnr
   let l:params = {'pane_id': l:pane.pane_id, 'file_id': 0}
+  if l:want_dead
+    let l:src_text = join(getbufline(l:src, 1, '$'), "\n") . "\n"
+    " strlen() returns exact UTF-8 byte length in Vim/Neovim.
+    if strlen(l:src_text) <= s:max_elided_source_bytes
+      let l:params.source_text = l:src_text
+      let l:ft = getbufvar(l:src, '&filetype', '')
+      if !empty(l:ft)
+        let l:params.language = l:ft
+      endif
+    endif
+  endif
   return vice#rpc#request(
         \ 'source_cost',
         \ l:params,
@@ -1812,6 +1847,215 @@ function! vice#view#toggle_source_heat() abort
   endfor
   call vice#compat#notify('Source cost heatmap ' . (g:vice_show_source_heat ? 'enabled' : 'disabled'), 'info')
   return g:vice_show_source_heat
+endfunction
+
+function! vice#view#toggle_dead_lines() abort
+  let g:vice_dim_dead_lines = get(g:, 'vice_dim_dead_lines', 0) ? 0 : 1
+  for l:sess in values(vice#core#all_sessions())
+    call vice#view#render_source_heat(l:sess)
+  endfor
+  if g:vice_dim_dead_lines
+    call vice#compat#notify('Elided-line dimming enabled (' . s:dead_line_note . ')', 'info')
+  else
+    call vice#compat#notify('Elided-line dimming disabled', 'info')
+  endif
+  return g:vice_dim_dead_lines
+endfunction
+
+function! s:on_pane_symbols_response(src_bufnr, pane_id, dst_bufnr, seq, err, res) abort
+  if !bufexists(a:dst_bufnr)
+    return
+  endif
+  let l:sess = vice#core#get_session(a:src_bufnr)
+  if empty(l:sess) || !has_key(l:sess.mirrors, a:pane_id)
+    return
+  endif
+  let l:pane = l:sess.mirrors[a:pane_id]
+  if l:pane.dst_bufnr != a:dst_bufnr || get(l:pane, 'symbols_seq', 0) != a:seq
+    return
+  endif
+  if type(a:err) == v:t_dict || type(a:res) != v:t_dict || !get(a:res, 'ok', 0)
+    let l:pane.symbols = {}
+    return
+  endif
+  let l:pane.symbols = a:res
+endfunction
+
+function! vice#view#fetch_pane_symbols(pane) abort
+  if empty(a:pane) || !bufexists(a:pane.dst_bufnr) || !vice#rpc#is_running()
+    return 0
+  endif
+  let a:pane.symbols_seq = get(a:pane, 'symbols_seq', 0) + 1
+  let l:seq = a:pane.symbols_seq
+  let l:src_bufnr = a:pane.src_bufnr
+  let l:pid = a:pane.pane_id
+  let l:dst_bufnr = a:pane.dst_bufnr
+  return vice#rpc#request(
+        \ 'pane_symbols',
+        \ {'pane_id': l:pid},
+        \ {err, res -> s:on_pane_symbols_response(l:src_bufnr, l:pid, l:dst_bufnr, l:seq, err, res)}
+        \ )
+endfunction
+
+function! s:extract_label_token_at_cursor() abort
+  let l:line = getline('.')
+  let l:len = len(l:line)
+  if l:len == 0
+    return ''
+  endif
+  let l:col = min([max([0, col('.') - 1]), l:len - 1])
+  let l:pat = '[A-Za-z0-9_.$@^%-]'
+  if l:line[l:col] !~# l:pat
+    if l:col > 0 && l:line[l:col - 1] =~# l:pat
+      let l:col -= 1
+    else
+      return ''
+    endif
+  endif
+  let l:start = l:col
+  while l:start > 0 && l:line[l:start - 1] =~# l:pat
+    let l:start -= 1
+  endwhile
+  let l:end = l:col
+  while l:end + 1 < l:len && l:line[l:end + 1] =~# l:pat
+    let l:end += 1
+  endwhile
+  return strpart(l:line, l:start, l:end - l:start + 1)
+endfunction
+
+function! s:resolve_label_in_symbols(symbols, token, lnum) abort
+  if type(a:symbols) != v:t_dict || !get(a:symbols, 'ok', 0) || empty(a:token)
+    return ['', {}]
+  endif
+  let l:cands = [a:token]
+  if a:token[0] ==# '^' || a:token[0] ==# '%'
+    call add(l:cands, strpart(a:token, 1))
+  endif
+  let l:funcs = get(a:symbols, 'functions', [])
+  if type(l:funcs) == v:t_list
+    for l:fn in l:funcs
+      if type(l:fn) != v:t_dict
+        continue
+      endif
+      let l:start = get(l:fn, 'asm_start', -1)
+      let l:end = get(l:fn, 'asm_end', -1)
+      let l:lbls = get(l:fn, 'labels', {})
+      if type(l:start) == v:t_number && type(l:end) == v:t_number
+            \ && a:lnum >= l:start && a:lnum <= l:end && type(l:lbls) == v:t_dict
+        for l:c in l:cands
+          if has_key(l:lbls, l:c) && type(l:lbls[l:c]) == v:t_dict
+            return [l:c, l:lbls[l:c]]
+          endif
+        endfor
+      endif
+    endfor
+  endif
+  let l:top = get(a:symbols, 'labels', {})
+  if type(l:top) == v:t_dict
+    for l:c in l:cands
+      if has_key(l:top, l:c) && type(l:top[l:c]) == v:t_dict
+        return [l:c, l:top[l:c]]
+      endif
+    endfor
+  endif
+  return ['', {}]
+endfunction
+
+function! vice#view#symbol_references() abort
+  let l:buf = bufnr('%')
+  let l:pane = vice#core#get_pane_for_buf(l:buf)
+  if empty(l:pane)
+    call vice#compat#notify('Run gr inside a vice:// mirror pane.', 'warn')
+    return 0
+  endif
+  let l:syms = get(l:pane, 'symbols', {})
+  let l:tok = s:extract_label_token_at_cursor()
+  let [l:name, l:info] = s:resolve_label_in_symbols(l:syms, l:tok, line('.'))
+  if empty(l:name) || empty(l:info)
+    call vice#compat#notify('No cached label references for "' . l:tok . '".', 'info')
+    return 0
+  endif
+  let l:items = []
+  let l:seen = {}
+  let l:def_ln = get(l:info, 'def_line', 0)
+  if type(l:def_ln) == v:t_number && l:def_ln >= 1
+    let l:seen[l:def_ln] = 1
+    call add(l:items, {'bufnr': l:buf, 'lnum': l:def_ln, 'col': 1, 'text': l:name . ' (def)'})
+  endif
+  for l:rl in get(l:info, 'ref_lines', [])
+    if type(l:rl) == v:t_number && l:rl >= 1 && !has_key(l:seen, l:rl)
+      let l:seen[l:rl] = 1
+      call add(l:items, {'bufnr': l:buf, 'lnum': l:rl, 'col': 1, 'text': l:name . ' (ref)'})
+    endif
+  endfor
+  if empty(l:items)
+    call vice#compat#notify('No references found for "' . l:name . '".', 'info')
+    return 0
+  endif
+  call setloclist(0, [], 'r', {'title': 'vice references: ' . l:name, 'items': l:items})
+  lopen
+  return len(l:items)
+endfunction
+
+function! vice#view#symbol_outline() abort
+  let l:buf = bufnr('%')
+  let l:pane = vice#core#get_pane_for_buf(l:buf)
+  if empty(l:pane)
+    call vice#compat#notify('Run gO inside a vice:// mirror pane.', 'warn')
+    return 0
+  endif
+  let l:syms = get(l:pane, 'symbols', {})
+  if type(l:syms) != v:t_dict || !get(l:syms, 'ok', 0)
+    call vice#compat#notify('No cached symbols available yet.', 'info')
+    return 0
+  endif
+  let l:items = []
+  let l:nested = {}
+  let l:funcs = get(l:syms, 'functions', [])
+  let l:idx = 0
+  if type(l:funcs) == v:t_list
+    for l:fn in l:funcs
+      if type(l:fn) == v:t_dict
+        let l:start = get(l:fn, 'asm_start', 0)
+        let l:fname = get(l:fn, 'name', '')
+        if type(l:start) == v:t_number && l:start >= 1 && !empty(l:fname)
+          let l:insns = get(l:fn, 'insn_count', 0)
+          let l:detail = l:fname . ' (' . string(l:insns) . ' insns)'
+          call add(l:items, {'bufnr': l:buf, 'lnum': l:start, 'col': 1, 'text': l:detail})
+        endif
+        let l:flbls = get(l:fn, 'labels', {})
+        if type(l:flbls) == v:t_dict
+          for l:lname in keys(l:flbls)
+            let l:nested[string(l:idx) . ':' . l:lname] = 1
+          endfor
+        endif
+      endif
+      let l:idx += 1
+    endfor
+  endif
+  let l:top = get(l:syms, 'labels', {})
+  if type(l:top) == v:t_dict
+    for [l:lname, l:linfo] in items(l:top)
+      if type(l:linfo) != v:t_dict
+        continue
+      endif
+      let l:fidx = get(l:linfo, 'func_index', -1)
+      if type(l:fidx) == v:t_number && has_key(l:nested, string(l:fidx) . ':' . l:lname)
+        continue
+      endif
+      let l:def_ln = get(l:linfo, 'def_line', 0)
+      if type(l:def_ln) == v:t_number && l:def_ln >= 1
+        call add(l:items, {'bufnr': l:buf, 'lnum': l:def_ln, 'col': 1, 'text': l:lname . ' (label)'})
+      endif
+    endfor
+  endif
+  if empty(l:items)
+    call vice#compat#notify('No symbols found in pane.', 'info')
+    return 0
+  endif
+  call setloclist(0, [], 'r', {'title': 'vice symbols', 'items': l:items})
+  lopen
+  return len(l:items)
 endfunction
 
 function! vice#view#render_inlined(pane) abort
@@ -1907,4 +2151,226 @@ function! vice#view#goto_inlined_source() abort
   endif
   call vice#compat#notify('Inlined from ' . l:path . ':' . string(l:sline) . ' (file not on disk)', 'info')
   return 0
+endfunction
+
+" ---------------------------------------------------------------------------
+" Non-intrusive source-line peek (:VicePeek) & cursor summary statusline
+" ---------------------------------------------------------------------------
+
+function! s:first_ok_pane(sess) abort
+  if empty(a:sess)
+    return {}
+  endif
+  for l:pid in vice#view#sorted_pane_ids(get(a:sess, 'mirrors', {}))
+    let l:p = a:sess.mirrors[l:pid]
+    if type(get(l:p, 'last_result', v:null)) == v:t_dict && get(l:p.last_result, 'ok', 0)
+      return l:p
+    endif
+  endfor
+  return {}
+endfunction
+
+function! s:is_likely_elided(sess, pane, src_line) abort
+  if type(get(a:pane, 'last_result', v:null)) != v:t_dict || !get(a:pane.last_result, 'ok', 0)
+    return 0
+  endif
+  let l:mappings = get(a:pane.last_result, 'mappings', {})
+  let l:s2a = type(l:mappings) == v:t_dict ? get(l:mappings, 'source_to_asm', {}) : {}
+  if type(l:s2a) != v:t_dict || empty(l:s2a)
+    return 0
+  endif
+  let l:mapped = map(keys(l:s2a), {_, k -> str2nr(k)})
+  if a:src_line < min(l:mapped) || a:src_line > max(l:mapped)
+    return 0
+  endif
+  if !empty(a:sess) && bufexists(a:sess.src_bufnr)
+    let l:lines = getbufline(a:sess.src_bufnr, a:src_line)
+    let l:txt = empty(l:lines) ? '' : trim(l:lines[0])
+    if empty(l:txt) || l:txt =~# '^\(\/\/\|#\|\/\*\|;\|\*\/\|{\|}\|}\s*;\|extern\s\|using\s\|typedef\s\)'
+      return 0
+    endif
+  endif
+  return 1
+endfunction
+
+function! s:count_mapped_insns(result, asm_lnums) abort
+  let l:all_lines = get(a:result, 'lines', [])
+  if empty(l:all_lines)
+    return 0
+  endif
+  let l:count = 0
+  let l:saw_kind = 0
+  for l:raw_ln in a:asm_lnums
+    let l:ln = s:to_int(l:raw_ln, 0)
+    if l:ln < 1 || l:ln > len(l:all_lines)
+      continue
+    endif
+    let l:entry = l:all_lines[l:ln - 1]
+    if type(l:entry) == v:t_dict && has_key(l:entry, 'kind')
+      let l:saw_kind = 1
+      if get(l:entry, 'kind', '') ==# 'instruction'
+        let l:count += 1
+      endif
+    endif
+  endfor
+  return l:saw_kind ? l:count : len(a:asm_lnums)
+endfunction
+
+function! vice#view#peek_lines_for(sess, pane, src_line) abort
+  if empty(a:pane) || type(get(a:pane, 'last_result', v:null)) != v:t_dict || !get(a:pane.last_result, 'ok', 0)
+    return []
+  endif
+  let l:mappings = get(a:pane.last_result, 'mappings', {})
+  let l:s2a = type(l:mappings) == v:t_dict ? get(l:mappings, 'source_to_asm', {}) : {}
+  let l:asm_lnums = type(l:s2a) == v:t_dict ? get(l:s2a, string(a:src_line), []) : []
+  let l:all_lines = get(a:pane.last_result, 'lines', [])
+
+  if !empty(l:asm_lnums) && type(l:all_lines) == v:t_list
+    let l:matched = []
+    for l:raw_ln in l:asm_lnums
+      let l:ln = s:to_int(l:raw_ln, 0)
+      if l:ln >= 1 && l:ln <= len(l:all_lines)
+        let l:entry = l:all_lines[l:ln - 1]
+        if type(l:entry) == v:t_dict
+          call add(l:matched, get(l:entry, 'text', ''))
+        endif
+      endif
+    endfor
+    if !empty(l:matched)
+      let l:max_preview = 12
+      if len(l:matched) > l:max_preview
+        let l:extra = len(l:matched) - l:max_preview
+        let l:out = l:matched[0 : l:max_preview - 1]
+        call add(l:out, '… (+' . l:extra . ' more)')
+        return l:out
+      endif
+      return l:matched
+    endif
+  endif
+
+  if s:is_likely_elided(a:sess, a:pane, a:src_line)
+    return ['; No direct emitted code (0 insns — possibly folded or elided)']
+  endif
+  return ['; No mapped output for this line']
+endfunction
+
+function! vice#view#peek_line() abort
+  let l:cur_buf = bufnr('%')
+  let l:cur_line = line('.')
+  let l:sess = vice#core#get_session(l:cur_buf)
+  if empty(l:sess)
+    call vice#compat#notify('No active vice session for current buffer.', 'warn')
+    return []
+  endif
+
+  let l:pane = vice#core#get_pane_for_buf(l:cur_buf)
+  let l:src_line = l:cur_line
+  if !empty(l:pane)
+    if type(get(l:pane, 'last_result', v:null)) != v:t_dict || !get(l:pane.last_result, 'ok', 0)
+      call vice#compat#notify('No compiled output available to peek.', 'warn')
+      return []
+    endif
+    let l:mappings = get(l:pane.last_result, 'mappings', {})
+    let l:a2s = type(l:mappings) == v:t_dict ? get(l:mappings, 'asm_to_source', {}) : {}
+    let l:loc = type(l:a2s) == v:t_dict ? get(l:a2s, string(l:cur_line), v:null) : v:null
+    if type(l:loc) == v:t_dict && get(l:loc, 'file_id', -1) == 0
+      let l:src_line = s:to_int(get(l:loc, 'line', 0), 0)
+    else
+      let l:src_line = 0
+    endif
+  else
+    let l:pane = s:first_ok_pane(l:sess)
+  endif
+
+  if empty(l:pane)
+    call vice#compat#notify('No compiled output available to peek.', 'warn')
+    return []
+  endif
+
+  let l:lines = l:src_line >= 1
+        \ ? vice#view#peek_lines_for(l:sess, l:pane, l:src_line)
+        \ : ['; No mapped output for this line']
+  let l:ft = vice#core#scratch_filetype(get(l:pane, 'compiler_id', ''), l:sess.src_bufnr)
+  call vice#compat#show_peek(l:lines, l:ft, l:cur_buf, l:cur_line)
+  return l:lines
+endfunction
+
+function! vice#view#cursor_summary(...) abort
+  let l:buf = a:0 > 0 ? a:1 : bufnr('%')
+  if !bufexists(l:buf)
+    return ''
+  endif
+  if l:buf == bufnr('%')
+    let l:lnum = line('.')
+  else
+    let l:winid = bufwinid(l:buf)
+    if l:winid == -1
+      return ''
+    endif
+    let l:lnum = getcurpos(l:winid)[1]
+  endif
+
+  let l:pane = vice#core#get_pane_for_buf(l:buf)
+  if !empty(l:pane)
+    if type(get(l:pane, 'last_result', v:null)) != v:t_dict || !get(l:pane.last_result, 'ok', 0)
+      return ''
+    endif
+    let l:mappings = get(l:pane.last_result, 'mappings', {})
+    let l:a2s = type(l:mappings) == v:t_dict ? get(l:mappings, 'asm_to_source', {}) : {}
+    let l:loc = type(l:a2s) == v:t_dict ? get(l:a2s, string(l:lnum), v:null) : v:null
+    if type(l:loc) != v:t_dict
+      return ''
+    endif
+    let l:sline = s:to_int(get(l:loc, 'line', 0), 0)
+    if l:sline < 1
+      return ''
+    endif
+    let l:fid = s:to_int(get(l:loc, 'file_id', -1), -1)
+    if l:fid == 0
+      return 'src:' . l:sline
+    endif
+    let l:files = get(l:pane.last_result, 'files', [])
+    if l:fid > 0 && type(l:files) == v:t_list && l:fid < len(l:files)
+      return fnamemodify(l:files[l:fid], ':t') . ':' . l:sline
+    endif
+    return ''
+  endif
+
+  let l:sess = vice#core#get_session(l:buf)
+  if empty(l:sess) || l:buf != get(l:sess, 'src_bufnr', -1)
+    return ''
+  endif
+  let l:pane = s:first_ok_pane(l:sess)
+  if empty(l:pane)
+    return ''
+  endif
+
+  let l:sc = get(l:sess, 'source_cost', {})
+  if type(l:sc) == v:t_dict && get(l:sc, 'ok', 0)
+    for l:entry in get(l:sc, 'lines', [])
+      if type(l:entry) == v:t_dict
+            \ && get(l:entry, 'file_id', 0) == 0
+            \ && get(l:entry, 'line', 0) == l:lnum
+        let l:badge = get(l:entry, 'badge', '')
+        if type(l:badge) == v:t_string && !empty(l:badge)
+          return l:badge
+        endif
+      endif
+    endfor
+  endif
+
+  let l:mappings = get(l:pane.last_result, 'mappings', {})
+  let l:s2a = type(l:mappings) == v:t_dict ? get(l:mappings, 'source_to_asm', {}) : {}
+  let l:asm_lnums = type(l:s2a) == v:t_dict ? get(l:s2a, string(l:lnum), []) : []
+  if !empty(l:asm_lnums)
+    let l:insns = s:count_mapped_insns(l:pane.last_result, l:asm_lnums)
+    if l:insns > 0
+      return '[' . l:insns . (l:insns == 1 ? ' insn]' : ' insns]')
+    endif
+    return ''
+  endif
+  if s:is_likely_elided(l:sess, l:pane, l:lnum)
+    return '[0 insns — possibly folded/elided]'
+  endif
+  return ''
 endfunction

@@ -15,6 +15,7 @@ local OPTION_MAP = {
   show_jumps = "vice_show_jumps",
   show_heatmap = "vice_show_heatmap",
   show_source_heat = "vice_show_source_heat",
+  dim_dead_lines = "vice_dim_dead_lines",
   show_inlined = "vice_show_inlined",
   reg_highlight = "vice_reg_highlight",
   sync_cursor = "vice_sync_cursor",
@@ -40,6 +41,7 @@ local BOOL_KEYS = {
   show_jumps = true,
   show_heatmap = true,
   show_source_heat = true,
+  dim_dead_lines = true,
   show_inlined = true,
   reg_highlight = true,
   sync_cursor = true,
@@ -99,6 +101,9 @@ function M.setup(opts)
       compare = "<Plug>(ViceCompare)",
       close = "<Plug>(ViceClose)",
       flags = "<Plug>(ViceFlags)",
+      opt_cycle = "<Plug>(ViceOptCycle)",
+      compiler = "<Plug>(ViceCompiler)",
+      peek = "<Plug>(VicePeek)",
       toggle_highlight = "<Plug>(ViceToggleHighlight)",
       toggle_syntax = "<Plug>(ViceToggleSyntax)",
       toggle_demangle = "<Plug>(ViceToggleDemangle)",
@@ -106,6 +111,8 @@ function M.setup(opts)
       toggle_jumps = "<Plug>(ViceToggleJumps)",
       mca_heatmap = "<Plug>(ViceMcaHeatmap)",
       source_heat = "<Plug>(ViceSourceHeat)",
+      dead_lines = "<Plug>(ViceToggleDeadLines)",
+      build_dir = "<Plug>(ViceBuildDir)",
       toggle_inlined = "<Plug>(ViceShowInlined)",
       toggle_reg_highlight = "<Plug>(ViceToggleRegHighlight)",
       remarks = "<Plug>(ViceRemarks)",
@@ -155,6 +162,50 @@ function M.set_flags(extra_args)
   vim.fn["vice#core#set_flags"](extra_args or {})
 end
 
+function M.set_opt(level)
+  return vim.fn["vice#core#set_opt"](level ~= nil and tostring(level) or "")
+end
+
+function M.cycle_opt()
+  return vim.fn["vice#core#cycle_opt"]()
+end
+
+function M.switch_compiler(compiler_id)
+  return vim.fn["vice#core#switch_compiler"](compiler_id or "")
+end
+
+function M.peek()
+  return vim.fn["vice#view#peek_line"]()
+end
+
+--- Internal helper called from autoload/vice/core.vim via luaeval().
+function M._select_compiler(items, src_bufnr, pane_id, single_only)
+  vim.ui.select(items or {}, { prompt = "vice compiler:" }, function(choice)
+    if choice and choice ~= "" then
+      vim.fn["vice#core#_on_compiler_picked"](
+        src_bufnr,
+        pane_id,
+        single_only and 1 or 0,
+        choice
+      )
+    end
+  end)
+end
+
+--- Internal helper called from autoload/vice/core.vim via luaeval().
+function M._select_build_db(items, src_bufnr, pane_id)
+  vim.ui.select(items or {}, {
+    prompt = "vice build DB:",
+    format_item = function(item)
+      return type(item) == "table" and (item.label or item.rel_path or item.path or "") or tostring(item)
+    end,
+  }, function(choice)
+    if choice ~= nil then
+      vim.fn["vice#core#_on_build_db_picked"](src_bufnr, pane_id, choice)
+    end
+  end)
+end
+
 function M.toggle_highlights()
   vim.fn["vice#view#toggle_highlights"]()
 end
@@ -181,6 +232,14 @@ end
 
 function M.source_heat()
   return vim.fn["vice#view#toggle_source_heat"]()
+end
+
+function M.toggle_dead_lines()
+  return vim.fn["vice#view#toggle_dead_lines"]()
+end
+
+function M.build_dir(arg)
+  return vim.fn["vice#core#build_dir"](arg or "")
 end
 
 function M.matrix(args)

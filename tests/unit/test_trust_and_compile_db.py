@@ -379,3 +379,16 @@ def test_lua_init_exposes_visual_toggle_options() -> None:
         assert opt_map.get(key) == g_name, f"missing {key} in OPTION_MAP"
         assert key in bool_keys, f"missing {key} in BOOL_KEYS"
         assert f"g:{g_name}" in plugin_src, f"missing g:{g_name} in plugin/vice.vim"
+
+
+def test_trust_store_fails_closed_on_bad_utf8_and_recursion_error(tmp_path: Path) -> None:
+    store_path = tmp_path / "trust.json"
+    store = WorkspaceTrustStore(store_path)
+
+    # Corrupt UTF-8 bytes fail closed cleanly.
+    store_path.write_bytes(b"\xff\xfe\x80\x81")
+    assert store.list_trusted() == {}
+
+    # Deeply nested JSON triggering RecursionError fails closed cleanly.
+    store_path.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+    assert store.list_trusted() == {}

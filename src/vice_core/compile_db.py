@@ -139,11 +139,17 @@ class CompileDbMatch:
 class CompileDbInfo:
     """Metadata for a discovered ``compile_commands.json`` database.
 
+    ``path`` uses the OS-native path format and should be passed to
+    ``compile_db_path`` / ``vice trust``. ``rel_path`` uses POSIX ``/``
+    separators for display only (relative to ``workspace_root`` when provided
+    and wider than the inferred project root).
+
     ``has_entry_for_file`` is ``None`` whenever the database is untrusted (or could
     not be parsed safely); untrusted database JSON is never read or parsed.
     ``error`` is empty when healthy or untrusted, and holds a short reason
     (``"oversized"``, ``"invalid_json"``, or ``"unreadable"`` when OS metadata/I/O
-    failed before trust could be verified).
+    failed before trust could be verified). Note that ``trusted=True`` with
+    ``error="oversized"`` is only reachable when ``MAX_DB_BYTES < MAX_TRUST_FILE_BYTES``.
     """
 
     path: str

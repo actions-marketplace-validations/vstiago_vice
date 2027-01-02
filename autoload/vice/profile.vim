@@ -74,6 +74,7 @@ function! s:clear_buf(bufnr) abort
     silent! call sign_unplace('vice_profile', {'buffer': a:bufnr})
   endif
   call vice#compat#clear_profile_eol(a:bufnr)
+  call vice#compat#set_heat_overlay(a:bufnr, 'profile', 0)
 endfunction
 
 function! s:clear_quickfix() abort
@@ -92,6 +93,7 @@ function! s:apply_buf_overlay(bufnr, entries, filter_by_file) abort
   endif
   if empty(a:entries)
     call vice#compat#clear_profile_eol(a:bufnr)
+    call vice#compat#set_heat_overlay(a:bufnr, 'profile', 0)
     return 0
   endif
   let l:max_line = len(getbufline(a:bufnr, 1, '$'))
@@ -137,6 +139,7 @@ function! s:apply_buf_overlay(bufnr, entries, filter_by_file) abort
   else
     call vice#compat#clear_profile_eol(a:bufnr)
   endif
+  call vice#compat#set_heat_overlay(a:bufnr, 'profile', l:applied > 0)
   return l:applied
 endfunction
 

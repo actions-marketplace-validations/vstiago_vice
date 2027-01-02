@@ -143,6 +143,8 @@ _ODIN_OPT_RE = re.compile(r"^--?o:(?:none|minimal|size|speed|aggressive)$")
 
 def _canonical_compiler_id(compiler_id: str) -> str:
     raw_id = compiler_id.strip().lower()
+    if raw_id == "golang":
+        return "go"
     return _BUILTIN_ALIASES.get(raw_id, raw_id)
 
 

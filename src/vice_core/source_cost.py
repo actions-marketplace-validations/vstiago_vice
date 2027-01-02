@@ -128,7 +128,7 @@ _PY_TYPE_ALIAS_RE = re.compile(r"^type\s+[A-Za-z_][A-Za-z0-9_]*\b")
 _PY_STRUCT_HDR_RE = re.compile(r"^(?:else|try|finally)\s*:$")
 _PY_TYPE_CHECKING_RE = re.compile(r"^if\s+(?:typing\.)?TYPE_CHECKING\s*:$")
 _PY_MULTI_SIG_END_RE = re.compile(r"^\)\s*->\s*[^:]+:$")
-_PY_BARE_ANNOT_RE = re.compile(r"^(?P<lhs>[A-Za-z_][A-Za-z0-9_.]*)\s*:\s*[^=]+,?$")
+_PY_BARE_ANNOT_RE = re.compile(r"^(?P<lhs>[A-Za-z_][A-Za-z0-9_.]*)\s*:\s*[^=;]+,?$")
 _PY_CTRL_LHS: frozenset[str] = frozenset(
     {"else", "try", "finally", "except", "elif", "if", "for", "while", "with", "match", "case"}
 )
@@ -440,6 +440,7 @@ class _ScanState:
         "raw_end",
         "rust_attr_depth",
         "rust_sig_awaiting_body",
+        "rust_sig_bracket_depth",
         "rust_sig_paren_depth",
     )
 
@@ -451,6 +452,7 @@ class _ScanState:
         self.raw_end: str | None = None
         self.rust_attr_depth = 0
         self.rust_sig_paren_depth = 0
+        self.rust_sig_bracket_depth = 0
         self.rust_sig_awaiting_body = False
         self.py_triple_quote: str | None = None
         self.py_sig_depth = 0
@@ -519,6 +521,55 @@ def _scan_code_delims(
             saw_target = True
         i += 1
     return delta, saw_target
+
+
+def _scan_rust_sig(code: str, paren_depth: int, bracket_depth: int) -> tuple[int, int, bool]:
+    """Scan a Rust fn signature line, ignoring ``;`` and ``{`` inside ``(...)`` or ``[...]``."""
+    saw_end = False
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        raw_match = _try_match_raw_string(code, i, "rust")
+        if raw_match is not None:
+            content_start, end_marker = raw_match
+            end_pos = code.find(end_marker, content_start)
+            if end_pos == -1:
+                break
+            i = end_pos + len(end_marker)
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                    continue
+                if code[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'" and i + 2 < n:
+            if code[i + 1] != "\\" and code[i + 2] == "'":
+                i += 3
+                continue
+            if code[i + 1] == "\\":
+                end = code.find("'", i + 3, min(n, i + 14))
+                if end != -1:
+                    i = end + 1
+                    continue
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif paren_depth == 0 and bracket_depth == 0 and ch in "{;":
+            saw_end = True
+        i += 1
+    return paren_depth, bracket_depth, saw_end
 
 
 def _has_odd_trailing_backslashes(text: str) -> bool:
@@ -706,19 +757,22 @@ def _scan_c_like_line(line: str, family: str, state: _ScanState) -> str:
         if bdelta > 0:
             state.rust_attr_depth = bdelta
         return ""
-    if family == "rust" and (state.rust_sig_paren_depth > 0 or state.rust_sig_awaiting_body):
-        pdelta, saw_end = _scan_code_delims(code, "(", ")", "{;", family=family)
-        state.rust_sig_paren_depth = max(0, state.rust_sig_paren_depth + pdelta)
-        if state.rust_sig_paren_depth == 0 and saw_end:
+    if family == "rust" and (
+        state.rust_sig_paren_depth > 0
+        or state.rust_sig_bracket_depth > 0
+        or state.rust_sig_awaiting_body
+    ):
+        state.rust_sig_paren_depth, state.rust_sig_bracket_depth, saw_end = _scan_rust_sig(
+            code, state.rust_sig_paren_depth, state.rust_sig_bracket_depth
+        )
+        if state.rust_sig_paren_depth == 0 and state.rust_sig_bracket_depth == 0 and saw_end:
             state.rust_sig_awaiting_body = False
         return ""
     if family == "rust" and _RUST_FN_START_RE.match(stripped):
-        pdelta, saw_end = _scan_code_delims(code, "(", ")", "{;", family=family)
-        if pdelta > 0:
-            state.rust_sig_paren_depth = pdelta
-            state.rust_sig_awaiting_body = True
-        elif not saw_end:
-            state.rust_sig_awaiting_body = True
+        pdepth, bdepth, saw_end = _scan_rust_sig(code, 0, 0)
+        state.rust_sig_paren_depth = pdepth
+        state.rust_sig_bracket_depth = bdepth
+        state.rust_sig_awaiting_body = pdepth > 0 or bdepth > 0 or not saw_end
         return ""
     if family == "c_family" and stripped.startswith("#"):
         if line.rstrip().endswith("\\"):
@@ -937,14 +991,13 @@ def _is_excluded_code(stripped: str, family: str) -> bool:
             or _is_py_bare_annotation(stripped)
         )
 
-    if _BRACE_HEADER_RE.match(stripped):
-        return True
-
     if family == "c_family":
         if stripped.startswith("#"):
             return True
         core = _strip_leading_cxx_attrs(stripped)
         if not core or all(ch in _PUNCT_ONLY_CHARS for ch in core):
+            return True
+        if _BRACE_HEADER_RE.match(core):
             return True
         if _C_LABEL_RE.match(core):
             return True
@@ -962,6 +1015,9 @@ def _is_excluded_code(stripped: str, family: str) -> bool:
         ):
             return True
         return _is_c_uninit_decl(core) or _is_c_forward_decl(core) or _is_c_param_line(core)
+
+    if _BRACE_HEADER_RE.match(stripped):
+        return True
 
     if family == "rust":
         if stripped.startswith(("#[", "#![")):
