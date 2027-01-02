@@ -2,14 +2,21 @@
  * VS Code providers backed by vice-core:
  * - `vice://` TextDocumentContentProvider
  * - Offline opcode HoverProvider (`explain_opcode` RPC)
- * - Source-line `[N insns]` CodeLensProvider
+ * - Function-level clickable CodeLensProvider (`pane_symbols` RPC)
+ * - 0 ms cached source-line HoverProvider (no RPC inside `provideHover`)
  */
 
 import * as vscode from "vscode";
 import {
   CompilationResult,
   ExplainOpcodeResult,
-  computeInstructionCounts,
+  PaneSymbolsResult,
+  SourceCostReport,
+  TRUSTED_HOVER_COMMANDS,
+  buildFunctionCodeLensItems,
+  buildSourceHoverContent,
+  escapeMarkdownFence,
+  escapeMarkdownText,
 } from "./protocol";
 import { ViceRpcClient } from "./rpcClient";
 
@@ -91,11 +98,92 @@ export class ViceHoverProvider implements vscode.HoverProvider {
   }
 }
 
+export interface CachedCodeLensEntry {
+  asmUriStr: string;
+  symbols: PaneSymbolsResult;
+  result?: CompilationResult | null;
+}
+
+export interface CachedSourceHoverState {
+  asmUriStr: string;
+  result: CompilationResult;
+  costReport?: SourceCostReport | null;
+  symbols?: PaneSymbolsResult | null;
+}
+
+export class ViceSourceHoverProvider implements vscode.HoverProvider {
+  constructor(
+    private readonly getHoverState: (sourceUri: vscode.Uri) => CachedSourceHoverState | undefined,
+  ) {}
+
+  public provideHover(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+  ): vscode.Hover | null {
+    if (document.uri.scheme === VICE_SCHEME) {
+      return null;
+    }
+    const state = this.getHoverState(document.uri);
+    if (!state || !state.result?.ok) {
+      return null;
+    }
+    const line1 = position.line + 1;
+    const sourceLineText =
+      position.line >= 0 && position.line < document.lineCount
+        ? document.lineAt(position.line).text
+        : "";
+    const content = buildSourceHoverContent({
+      sourceUriStr: document.uri.toString(),
+      asmUriStr: state.asmUriStr,
+      line1,
+      sourceLineText,
+      result: state.result,
+      costReport: state.costReport,
+      symbols: state.symbols,
+    });
+    if (!content) {
+      return null;
+    }
+
+    const md = new vscode.MarkdownString();
+    // Strictly allowlist internal hover command IDs; never set `isTrusted = true`.
+    md.isTrusted = { enabledCommands: [...TRUSTED_HOVER_COMMANDS] };
+
+    if (content.kind === "elided") {
+      md.appendMarkdown(
+        `**${escapeMarkdownText("No direct emitted code")}** ${escapeMarkdownText("(0 insns — possibly folded or elided)")}`,
+      );
+    } else {
+      md.appendMarkdown(`**${escapeMarkdownText(content.headerText)}**`);
+      if (content.detailText) {
+        md.appendMarkdown(` *(${escapeMarkdownText(content.detailText)})*`);
+      }
+      if (content.preview !== undefined && content.previewLanguage) {
+        md.appendMarkdown("\n\n");
+        const fence = content.fence ?? escapeMarkdownFence(content.preview);
+        if (fence.length > 3) {
+          md.appendMarkdown(`${fence}${content.previewLanguage}\n${content.preview}\n${fence}\n\n`);
+        } else {
+          md.appendCodeblock(content.preview, content.previewLanguage);
+        }
+      }
+    }
+
+    if (content.links.length > 0) {
+      const linkRow = content.links
+        .map((lk) => `[${escapeMarkdownText(lk.label)}](${lk.uri})`)
+        .join(" · ");
+      md.appendMarkdown(`\n\n${linkRow}`);
+    }
+    return new vscode.Hover(md);
+  }
+}
+
 export class ViceCodeLensProvider implements vscode.CodeLensProvider {
   private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeCodeLenses = this.onDidChangeEmitter.event;
   private enabled = false;
-  private readonly resultsBySource = new Map<string, CompilationResult>();
+  private readonly entriesBySource = new Map<string, CachedCodeLensEntry>();
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -106,17 +194,17 @@ export class ViceCodeLensProvider implements vscode.CodeLensProvider {
     return this.enabled;
   }
 
-  public setResult(sourceUri: vscode.Uri, result: CompilationResult | null): void {
-    if (result && result.ok) {
-      this.resultsBySource.set(sourceUri.toString(), result);
+  public setSymbols(sourceUri: vscode.Uri, entry: CachedCodeLensEntry | null): void {
+    if (entry && entry.symbols?.ok) {
+      this.entriesBySource.set(sourceUri.toString(), entry);
     } else {
-      this.resultsBySource.delete(sourceUri.toString());
+      this.entriesBySource.delete(sourceUri.toString());
     }
     this.onDidChangeEmitter.fire();
   }
 
   public clear(): void {
-    this.resultsBySource.clear();
+    this.entriesBySource.clear();
     this.onDidChangeEmitter.fire();
   }
 
@@ -124,26 +212,25 @@ export class ViceCodeLensProvider implements vscode.CodeLensProvider {
     if (!this.enabled) {
       return [];
     }
-    const result = this.resultsBySource.get(document.uri.toString());
-    if (!result) {
+    const entry = this.entriesBySource.get(document.uri.toString());
+    if (!entry) {
       return [];
     }
-    const counts = computeInstructionCounts(result);
-    const lenses: vscode.CodeLens[] = [];
-    for (const [line1, count] of counts.entries()) {
-      if (line1 < 1 || line1 > document.lineCount) {
-        continue;
-      }
-      const range = new vscode.Range(line1 - 1, 0, line1 - 1, 0);
-      const label = count === 1 ? "[1 insn]" : `[${count} insns]`;
-      lenses.push(
-        new vscode.CodeLens(range, {
-          title: label,
-          command: "",
+    const items = buildFunctionCodeLensItems(
+      entry.symbols,
+      entry.asmUriStr,
+      document.lineCount,
+      entry.result,
+    );
+    return items.map(
+      (item) =>
+        new vscode.CodeLens(new vscode.Range(item.sourceLine1 - 1, 0, item.sourceLine1 - 1, 0), {
+          title: item.title,
+          tooltip: item.tooltip,
+          command: item.command,
+          arguments: [item.args],
         }),
-      );
-    }
-    return lenses;
+    );
   }
 
   public dispose(): void {
