@@ -107,6 +107,7 @@ export interface CachedCodeLensEntry {
 export interface CachedSourceHoverState {
   asmUriStr: string;
   result: CompilationResult;
+  isStale?: boolean;
   costReport?: SourceCostReport | null;
   symbols?: PaneSymbolsResult | null;
 }
@@ -140,6 +141,20 @@ export class ViceSourceHoverProvider implements vscode.HoverProvider {
       result: state.result,
       costReport: state.costReport,
       symbols: state.symbols,
+      isStale: state.isStale,
+      getSourceContext: () => {
+        const startLine = Math.max(0, position.line - 200);
+        const endLine = Math.min(document.lineCount - 1, position.line);
+        const lines: string[] = [];
+        for (let ln = startLine; ln <= endLine; ln += 1) {
+          lines.push(document.lineAt(ln).text);
+        }
+        return {
+          lines,
+          lineIndex0: position.line - startLine,
+          languageId: document.languageId,
+        };
+      },
     });
     if (!content) {
       return null;
@@ -153,6 +168,9 @@ export class ViceSourceHoverProvider implements vscode.HoverProvider {
       md.appendMarkdown(
         `**${escapeMarkdownText("No direct emitted code")}** ${escapeMarkdownText("(0 insns — possibly folded or elided)")}`,
       );
+      if (content.detailText) {
+        md.appendMarkdown(` *(${escapeMarkdownText(content.detailText)})*`);
+      }
     } else {
       md.appendMarkdown(`**${escapeMarkdownText(content.headerText)}**`);
       if (content.detailText) {
