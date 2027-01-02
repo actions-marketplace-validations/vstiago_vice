@@ -12,8 +12,14 @@ import {
   ExplainOpcodeResult,
   PaneSymbolsResult,
   SourceCostReport,
+  SymbolOutlineNode,
   TRUSTED_HOVER_COMMANDS,
+  buildDocumentHighlights,
+  buildDocumentSymbolNodes,
+  buildFoldingRanges,
   buildFunctionCodeLensItems,
+  buildLabelDefinitionTarget,
+  buildLabelReferenceTargets,
   buildSourceHoverContent,
   escapeMarkdownFence,
   escapeMarkdownText,
@@ -253,5 +259,149 @@ export class ViceCodeLensProvider implements vscode.CodeLensProvider {
 
   public dispose(): void {
     this.onDidChangeEmitter.dispose();
+  }
+}
+
+export type GetAsmSymbolsFn = (asmUri: vscode.Uri) => PaneSymbolsResult | undefined;
+
+export class ViceDefinitionProvider implements vscode.DefinitionProvider {
+  constructor(private readonly getSymbols: GetAsmSymbolsFn) {}
+
+  public provideDefinition(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+  ): vscode.Location | null {
+    if (document.uri.scheme !== VICE_SCHEME) {
+      return null;
+    }
+    const symbols = this.getSymbols(document.uri);
+    if (!symbols || position.line < 0 || position.line >= document.lineCount) {
+      return null;
+    }
+    const target = buildLabelDefinitionTarget(
+      symbols,
+      document.lineAt(position.line).text,
+      position.character,
+      position.line + 1,
+      document.lineCount,
+    );
+    if (!target) {
+      return null;
+    }
+    return new vscode.Location(document.uri, new vscode.Position(target.line0, 0));
+  }
+}
+
+export class ViceReferenceProvider implements vscode.ReferenceProvider {
+  constructor(private readonly getSymbols: GetAsmSymbolsFn) {}
+
+  public provideReferences(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+    context: vscode.ReferenceContext,
+  ): vscode.Location[] {
+    if (document.uri.scheme !== VICE_SCHEME) {
+      return [];
+    }
+    const symbols = this.getSymbols(document.uri);
+    if (!symbols || position.line < 0 || position.line >= document.lineCount) {
+      return [];
+    }
+    const targets = buildLabelReferenceTargets(
+      symbols,
+      document.lineAt(position.line).text,
+      position.character,
+      position.line + 1,
+      context.includeDeclaration,
+      document.lineCount,
+    );
+    return targets.map(
+      (t) => new vscode.Location(document.uri, new vscode.Position(t.line0, 0)),
+    );
+  }
+}
+
+function toDocumentSymbol(node: SymbolOutlineNode, document: vscode.TextDocument): vscode.DocumentSymbol {
+  const startLine = Math.max(0, Math.min(node.line0, Math.max(0, document.lineCount - 1)));
+  const endLine = Math.max(startLine, Math.min(node.endLine0, Math.max(0, document.lineCount - 1)));
+  const endChar = document.lineCount > 0 ? document.lineAt(endLine).text.length : 0;
+  const fullRange = new vscode.Range(startLine, 0, endLine, endChar);
+  const selRange = new vscode.Range(
+    startLine,
+    0,
+    startLine,
+    document.lineCount > 0 ? document.lineAt(startLine).text.length : 0,
+  );
+  const kind =
+    node.kind === "function" ? vscode.SymbolKind.Function : vscode.SymbolKind.Constant;
+  const sym = new vscode.DocumentSymbol(node.name, node.detail, kind, fullRange, selRange);
+  sym.children = node.children.map((child) => toDocumentSymbol(child, document));
+  return sym;
+}
+
+export class ViceDocumentSymbolProvider implements vscode.DocumentSymbolProvider {
+  constructor(private readonly getSymbols: GetAsmSymbolsFn) {}
+
+  public provideDocumentSymbols(document: vscode.TextDocument): vscode.DocumentSymbol[] {
+    if (document.uri.scheme !== VICE_SCHEME) {
+      return [];
+    }
+    const symbols = this.getSymbols(document.uri);
+    if (!symbols) {
+      return [];
+    }
+    return buildDocumentSymbolNodes(symbols, document.lineCount).map((n) =>
+      toDocumentSymbol(n, document),
+    );
+  }
+}
+
+export class ViceDocumentHighlightProvider implements vscode.DocumentHighlightProvider {
+  constructor(private readonly getSymbols: GetAsmSymbolsFn) {}
+
+  public provideDocumentHighlights(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+  ): vscode.DocumentHighlight[] {
+    if (document.uri.scheme !== VICE_SCHEME) {
+      return [];
+    }
+    const symbols = this.getSymbols(document.uri);
+    if (!symbols || position.line < 0 || position.line >= document.lineCount) {
+      return [];
+    }
+    const hits = buildDocumentHighlights(
+      symbols,
+      document.lineAt(position.line).text,
+      position.character,
+      position.line + 1,
+      document.lineCount,
+    );
+    return hits.map(
+      (h) =>
+        new vscode.DocumentHighlight(
+          document.lineAt(h.line0).range,
+          h.kind === "write"
+            ? vscode.DocumentHighlightKind.Write
+            : vscode.DocumentHighlightKind.Read,
+        ),
+    );
+  }
+}
+
+export class ViceFoldingRangeProvider implements vscode.FoldingRangeProvider {
+  constructor(private readonly getSymbols: GetAsmSymbolsFn) {}
+
+  public provideFoldingRanges(document: vscode.TextDocument): vscode.FoldingRange[] {
+    if (document.uri.scheme !== VICE_SCHEME) {
+      return [];
+    }
+    const symbols = this.getSymbols(document.uri);
+    if (!symbols) {
+      return [];
+    }
+    return buildFoldingRanges(symbols, document.lineCount).map(
+      (r) => new vscode.FoldingRange(r.startLine0, r.endLine0, vscode.FoldingRangeKind.Region),
+    );
   }
 }

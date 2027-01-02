@@ -3441,3 +3441,195 @@ qa!
     assert res["sync_dst_restored"] == 2, res
     assert res["sync_src_explicit_clear"] == 0, res
     assert res["cache_cleared_after_close"] == 1, res
+
+
+@pytest.mark.parametrize("editor", ["nvim", "vim"])
+def test_headless_editor_symbols_build_db_and_dead_lines(editor: str, tmp_path: Path) -> None:
+    """gr, gO, :ViceBuildDir (auto + trust gate), and :ViceToggleDeadLines work cleanly."""
+    out_json = tmp_path / f"{editor}_m1843.json"
+    script_path = tmp_path / f"run_{editor}_m1843.vim"
+    script_path.write_text(
+        _FAKE_WORKER_PRELUDE
+        + r"""
+let s:res = {}
+execute 'edit ' . fnameescape($VICE_TEST_SRC)
+let s:src = bufnr('%')
+
+let s:res.dead_default = g:vice_dim_dead_lines
+let s:res.cmd_build_dir = exists(':ViceBuildDir') == 2
+let s:res.cmd_dead_lines = exists(':ViceToggleDeadLines') == 2
+let s:res.plug_build_dir = !empty(maparg('<Plug>(ViceBuildDir)', 'n'))
+let s:res.plug_dead_lines = !empty(maparg('<Plug>(ViceToggleDeadLines)', 'n'))
+let s:res.src_gr_before = maparg('gr', 'n', 0, 0)
+let s:res.src_gO_before = maparg('gO', 'n', 0, 0)
+
+" Open mirror pane and wait for compile + pane_symbols.
+let s:pid = vice#core#open('clang', ['-O2'])
+let s:sess = vice#core#get_session(s:src)
+let s:pane = s:sess.mirrors[s:pid]
+let s:dst = s:pane.dst_bufnr
+call s:wait('type(s:pane.last_result) == v:t_dict && get(s:pane.last_result, "ok", 0) && !empty(get(s:pane, "symbols", {}))', 5000)
+
+" Verify buffer-local gr/gO exist on mirror pane ONLY (not source buffer).
+let s:res.src_gr_after = maparg('gr', 'n', 0, 0)
+let s:res.src_gO_after = maparg('gO', 'n', 0, 0)
+call win_gotoid(bufwinid(s:dst))
+let s:res.dst_gr = maparg('gr', 'n', 0, 0)
+let s:res.dst_gO = maparg('gO', 'n', 0, 0)
+
+" Put a scoped label line in mirror pane to test gr.
+setlocal modifiable
+call setline(1, ['foo:', '  je .LBB0_1', '  nop', '.LBB0_1:', '  ret', 'bar:', '  jmp .LBB0_1', '.LBB0_1:', '  ret', '.Lorphan:'])
+setlocal nomodifiable nomodified
+
+" gr inside foo (line 2) resolves .LBB0_1 to def=4, ref=2.
+call cursor(2, 7)
+let s:res.gr_foo_count = vice#view#symbol_references()
+let s:gr_foo_loc = getloclist(0, {'title': 1, 'items': 1})
+let s:res.gr_foo_lnums = map(copy(s:gr_foo_loc.items), {_, it -> it.lnum})
+lclose
+
+" gr inside bar (line 7) resolves .LBB0_1 to def=8, ref=7.
+call win_gotoid(bufwinid(s:dst))
+call cursor(7, 8)
+let s:res.gr_bar_count = vice#view#symbol_references()
+let s:gr_bar_loc = getloclist(0, {'title': 1, 'items': 1})
+let s:res.gr_bar_lnums = map(copy(s:gr_bar_loc.items), {_, it -> it.lnum})
+lclose
+
+" gO populates outline with foo, bar, and .Lorphan.
+call win_gotoid(bufwinid(s:dst))
+let s:res.go_count = vice#view#symbol_outline()
+let s:go_loc = getloclist(0, {'title': 1, 'items': 1})
+let s:res.go_texts = map(copy(s:go_loc.items), {_, it -> it.text})
+lclose
+
+" Build DB: trusted selection forwards compile_db_path; untrusted does NOT trust on cancel.
+call win_gotoid(bufwinid(s:src))
+let s:trusted_entry = {'path': '/repo/build-rel/compile_commands.json', 'rel_path': 'build-rel/compile_commands.json', 'trusted': 1}
+call vice#core#_on_build_db_picked(s:src, s:pid, s:trusted_entry)
+call s:wait('s:pane.compile_db_path ==# "/repo/build-rel/compile_commands.json"', 3000)
+let s:lc = {}
+call vice#rpc#request('last_compile', {}, {err, r -> extend(s:lc, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lc)', 3000)
+let s:res.trusted_compile_db_path = get(s:lc, 'compile_db_path', '')
+
+" Reset via :ViceBuildDir auto.
+ViceBuildDir auto
+call s:wait('empty(s:pane.compile_db_path)', 3000)
+let s:res.after_auto_db_path = s:pane.compile_db_path
+
+" Untrusted DB with input() returning 'n' must NOT invoke trust RPC.
+let s:untrusted_entry = {'path': '/repo/build-dbg/compile_commands.json', 'rel_path': 'build-dbg/compile_commands.json', 'trusted': 0}
+" Feed 'n' + CR to decline the y/N input() prompt cleanly in headless mode.
+call feedkeys("n\r", "t")
+let s:res.untrusted_cancelled = vice#core#_on_build_db_picked(s:src, s:pid, s:untrusted_entry)
+let s:lt = {}
+call vice#rpc#request('last_trust', {}, {err, r -> extend(s:lt, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lt)', 3000)
+let s:res.trust_count_after_cancel = get(s:lt, 'count', -1)
+
+" Untrusted DB carrying error string must refuse prompting and NOT invoke trust RPC.
+let s:broken_entry = {'path': '/repo/build-bad/compile_commands.json', 'rel_path': 'build-bad/compile_commands.json', 'trusted': 0, 'error': 'unreadable'}
+let s:res.broken_rejected = vice#core#_on_build_db_picked(s:src, s:pid, s:broken_entry)
+let s:lt = {}
+call vice#rpc#request('last_trust', {}, {err, r -> extend(s:lt, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lt)', 3000)
+let s:res.trust_count_after_broken = get(s:lt, 'count', -1)
+
+" Untrusted DB with input() returning 'y' calls trust RPC with exact unmodified path.
+call feedkeys("y\r", "t")
+let s:res.untrusted_confirmed = vice#core#_on_build_db_picked(s:src, s:pid, s:untrusted_entry)
+call s:wait('s:pane.compile_db_path ==# "/repo/build-dbg/compile_commands.json"', 3000)
+let s:lt = {}
+call vice#rpc#request('last_trust', {}, {err, r -> extend(s:lt, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lt)', 3000)
+let s:res.trust_path_after_confirm = get(s:lt, 'path', '')
+let s:res.trust_count_after_confirm = get(s:lt, 'count', -1)
+
+" Dead-line dimming: toggle ON renders elided lines [2, 4] with proper priority; toggle OFF & close clear cleanly.
+function! s:dead_info(bufnr) abort
+  if has('nvim')
+    let l:marks = nvim_buf_get_extmarks(a:bufnr, nvim_create_namespace('vice_dead_lines'), 0, -1, {'details': v:true})
+    let l:prio = empty(l:marks) ? 0 : get(l:marks[0][3], 'priority', 0)
+    return {'count': len(l:marks), 'priority': l:prio}
+  endif
+  let l:wins = win_findbuf(a:bufnr)
+  let l:total = 0
+  let l:prio = 0
+  for l:wid in l:wins
+    for l:m in getmatches(l:wid)
+      if get(l:m, 'group', '') ==# 'ViceDeadLine'
+        let l:prio = get(l:m, 'priority', 0)
+        let l:i = 1
+        while has_key(l:m, 'pos' . l:i)
+          let l:total += 1
+          let l:i += 1
+        endwhile
+      endif
+    endfor
+  endfor
+  return {'count': l:total, 'priority': l:prio}
+endfunction
+
+let s:res.dead_info_initial = s:dead_info(s:src)
+ViceToggleDeadLines
+call s:wait('s:dead_info(s:src).count == 2', 5000)
+let s:res.dead_info_on = s:dead_info(s:src)
+let s:res.dead_flag_on = g:vice_dim_dead_lines
+let s:lsc = {}
+call vice#rpc#request('last_source_cost', {}, {err, r -> extend(s:lsc, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lsc)', 3000)
+let s:res.source_cost_sent_text = has_key(s:lsc, 'source_text')
+
+ViceToggleDeadLines
+call s:wait('s:dead_info(s:src).count == 0', 5000)
+let s:res.dead_info_off = s:dead_info(s:src)
+let s:res.dead_flag_off = g:vice_dim_dead_lines
+
+" Re-enable and verify :ViceClose cleans up.
+ViceToggleDeadLines
+call s:wait('s:dead_info(s:src).count == 2', 5000)
+ViceClose
+let s:res.dead_info_closed = s:dead_info(s:src)
+
+call writefile([json_encode(s:res)], $VICE_TEST_OUT)
+qa!
+""",
+        encoding="utf-8",
+    )
+    res = _run_editor_script(
+        editor,
+        script_path,
+        out_json,
+        source_file=REMARKS_SRC,
+        extra_env={"VICE_FAKE_COMPILE_FIXTURE": str(REMARKS_COMPILE_FIXTURE)},
+    )
+    assert res["dead_default"] == 0, res
+    assert res["cmd_build_dir"] and res["cmd_dead_lines"], res
+    assert res["plug_build_dir"] and res["plug_dead_lines"], res
+    assert res["src_gr_after"] == res["src_gr_before"], res
+    assert res["src_gO_after"] == res["src_gO_before"], res
+    assert "symbol_references" in str(res["dst_gr"]), res
+    assert "symbol_outline" in str(res["dst_gO"]), res
+    assert res["gr_foo_count"] == 2 and res["gr_foo_lnums"] == [4, 2], res
+    assert res["gr_bar_count"] == 2 and res["gr_bar_lnums"] == [8, 7], res
+    assert res["go_count"] == 3, res
+    assert any("foo" in str(t) for t in res["go_texts"]), res  # type: ignore[union-attr]
+    assert any(".Lorphan" in str(t) for t in res["go_texts"]), res  # type: ignore[union-attr]
+    assert res["trusted_compile_db_path"] == "/repo/build-rel/compile_commands.json", res
+    assert res["after_auto_db_path"] == "", res
+    assert res["untrusted_cancelled"] == 0, res
+    assert res["trust_count_after_cancel"] == 0, res
+    assert res["broken_rejected"] == 0, res
+    assert res["trust_count_after_broken"] == 0, res
+    assert res["untrusted_confirmed"] == 1, res
+    assert res["trust_count_after_confirm"] == 1, res
+    assert res["trust_path_after_confirm"] == "/repo/build-dbg/compile_commands.json", res
+    assert res["dead_info_initial"]["count"] == 0, res  # type: ignore[index]
+    assert res["dead_info_on"]["count"] == 2 and res["dead_flag_on"] == 1, res  # type: ignore[index]
+    min_prio = 150 if editor == "nvim" else 50
+    assert res["dead_info_on"]["priority"] >= min_prio, res  # type: ignore[index]
+    assert res["source_cost_sent_text"], res
+    assert res["dead_info_off"]["count"] == 0 and res["dead_flag_off"] == 0, res  # type: ignore[index]
+    assert res["dead_info_closed"]["count"] == 0, res  # type: ignore[index]

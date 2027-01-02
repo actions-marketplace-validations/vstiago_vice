@@ -200,6 +200,22 @@ engine asynchronously over binary NDJSON JSON-RPC 2.0.
         `[4 insns · 12B · 6c]`, `[0 insns — possibly folded/elided]`, or
         `src:12` in a mirror buffer).
 
+:ViceToggleDeadLines                                    *:ViceToggleDeadLines*
+        Toggle opt-in soft dimming (`ViceDeadLine`) on source lines inside
+        compiled functions with no directly attributed code — possibly folded
+        or elided. Pre-checks the 2 MiB UTF-8 byte cap before sending source
+        text to `source_cost`.
+
+:ViceBuildDir [path|auto]                                      *:ViceBuildDir*
+        Select a workspace `compile_commands.json` database via
+        `list_compile_dbs` (or pass `auto` to clear any override). Uses
+        `vim.ui.select()` in Neovim or `inputlist()` in Vim, displaying trust
+        status, build-type hint, entry indicator, and errors. Always requires
+        explicit confirmation before trusting an untrusted database.
+        Inside `vice://` mirror panes, buffer-local `gr` lists label
+        definition/references and `gO` lists functions and top-level labels
+        in the location list from cached `pane_symbols`.
+
 :ViceMatrix [flags...] [compilers...]                            *:ViceMatrix*
         Compile the current buffer across multiple compilers/versions in
         parallel and open a read-only summary pane (`vice://matrix/<bufnr>`)
@@ -294,6 +310,8 @@ Available `<Plug>` targets:
     <Plug>(ViceToggleJumps)
     <Plug>(ViceMcaHeatmap)
     <Plug>(ViceSourceHeat)
+    <Plug>(ViceToggleDeadLines)
+    <Plug>(ViceBuildDir)
     <Plug>(ViceShowInlined)
     <Plug>(ViceRemarks)
     <Plug>(ViceRemarkNext)
@@ -403,6 +421,11 @@ Vim users set global variables; Neovim users may call
         `[N insns · Bc · Kc]` end-of-line badges by default (toggle with
         `:ViceSourceHeat`).
 
+`g:vice_dim_dead_lines`    (default: `0`)
+        Softly dim source lines inside compiled functions with no directly
+        attributed code — possibly folded or elided (toggle with
+        `:ViceToggleDeadLines`).
+
 `g:vice_show_inlined`      (default: `0`)
         Show `// inlined from <file>:<line>` virtual-text annotations on
         assembly lines mapped to header/inlined files by default (toggle with
@@ -509,6 +532,7 @@ Neovim users can configure and invoke `vice` from Lua: >lua
       folding = true,
       show_metrics = false,
       show_source_heat = false,
+      dim_dead_lines = false,
       reg_highlight = true,
       sync_cursor = true,
       python_cmd = "",
@@ -533,6 +557,8 @@ Neovim users can configure and invoke `vice` from Lua: >lua
         toggle_jumps = "<leader>vj",
         mca_heatmap = "<leader>vm",
         source_heat = "<leader>vh",
+        dead_lines = "<leader>vd",
+        build_dir = "<leader>vB",
         toggle_inlined = "<leader>vi",
         inspect_bin = "<leader>vb",
         profile = "<leader>vP",
@@ -553,6 +579,7 @@ Available Lua functions: `open()`, `compare()`, `close()`, `set_flags()`,
 `set_opt()`, `cycle_opt()`, `switch_compiler()`, `peek()`,
 `toggle_highlights()`, `toggle_syntax()`, `toggle_demangle()`,
 `toggle_metrics()`, `toggle_jumps()`, `mca_heatmap()`, `source_heat()`,
+`toggle_dead_lines()`, `build_dir()`,
 `toggle_inlined()`, `toggle_reg_highlight()`, `remarks()` (alias `toggle_remarks()`),
 `remark_next()`, `remark_prev()`, `explain()`, `snapshot()`,
 `passes()`, `preprocess()`, `matrix()`, `inspect_bin()`, `profile()`, `size()`,

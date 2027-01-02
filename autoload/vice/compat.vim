@@ -14,9 +14,11 @@ let s:nvim_inlined_ns = has('nvim') ? nvim_create_namespace('vice_inlined') : 0
 let s:nvim_remarks_ns = has('nvim') ? nvim_create_namespace('vice_remarks') : 0
 let s:nvim_remarks_signs_ns = has('nvim') ? nvim_create_namespace('vice_remarks_signs') : 0
 let s:nvim_source_heat_ns = has('nvim') ? nvim_create_namespace('vice_source_heat') : 0
+let s:nvim_dead_line_ns = has('nvim') ? nvim_create_namespace('vice_dead_lines') : 0
 let s:nvim_profile_ns = has('nvim') ? nvim_create_namespace('vice_profile') : 0
 let s:nvim_debug_pc_ns = has('nvim') ? nvim_create_namespace('vice_debug_pc') : 0
 let s:vim_reg_matches = {}
+let s:dead_line_matches = {}
 let s:signs_defined = 0
 let s:jump_prop_defined = 0
 let s:heat_prop_defined = 0
@@ -224,6 +226,7 @@ function! vice#compat#define_default_highlights(...) abort
         \ ['ViceMetric', 'Comment'],
         \ ['ViceJumpArrow', 'Special'],
         \ ['ViceInlined', 'Comment'],
+        \ ['ViceDeadLine', 'Comment'],
         \ ]
     call s:apply_hl_link(l:force, l:grp, l:target)
   endfor
@@ -1243,6 +1246,83 @@ function! vice#compat#set_source_heat(bufnr, items) abort
   endif
   call s:clear_eol_layer(a:bufnr, 'source_heat')
   return 'signs'
+endfunction
+
+function! vice#compat#clear_dead_lines(bufnr) abort
+  if has('nvim')
+    if bufexists(a:bufnr)
+      call nvim_buf_clear_namespace(a:bufnr, s:nvim_dead_line_ns, 0, -1)
+    endif
+    return
+  endif
+  let l:key = string(a:bufnr)
+  if has_key(s:dead_line_matches, l:key)
+    for l:entry in remove(s:dead_line_matches, l:key)
+      try
+        call matchdelete(l:entry[1], l:entry[0])
+      catch
+      endtry
+    endfor
+  endif
+endfunction
+
+function! vice#compat#set_dead_lines(bufnr, lines) abort
+  if !bufexists(a:bufnr)
+    return 0
+  endif
+  call vice#compat#clear_dead_lines(a:bufnr)
+  if type(a:lines) != v:t_list || empty(a:lines)
+    return 0
+  endif
+  let l:max_ln = has('nvim') ? nvim_buf_line_count(a:bufnr) : len(getbufline(a:bufnr, 1, '$'))
+  let l:seen = {}
+  let l:count = 0
+  if has('nvim')
+    for l:raw in a:lines
+      if type(l:raw) != v:t_number || l:raw < 1 || l:raw > l:max_ln || has_key(l:seen, l:raw)
+        continue
+      endif
+      let l:seen[l:raw] = 1
+      " Priority 150 sits above Tree-sitter (100) and LSP semantic tokens (125).
+      call nvim_buf_set_extmark(a:bufnr, s:nvim_dead_line_ns, l:raw - 1, 0, {
+            \ 'end_row': l:raw,
+            \ 'hl_group': 'ViceDeadLine',
+            \ 'hl_eol': v:true,
+            \ 'priority': 150,
+            \ })
+      let l:count += 1
+    endfor
+    return l:count
+  endif
+  let l:valid = []
+  for l:raw in a:lines
+    if type(l:raw) != v:t_number || l:raw < 1 || l:raw > l:max_ln || has_key(l:seen, l:raw)
+      continue
+    endif
+    let l:seen[l:raw] = 1
+    call add(l:valid, [l:raw])
+  endfor
+  if empty(l:valid)
+    return 0
+  endif
+  let l:key = string(a:bufnr)
+  let s:dead_line_matches[l:key] = []
+  let l:wins = win_findbuf(a:bufnr)
+  for l:wid in l:wins
+    let l:idx = 0
+    while l:idx < len(l:valid)
+      let l:chunk = l:valid[l:idx : l:idx + 7]
+      try
+        let l:mid = matchaddpos('ViceDeadLine', l:chunk, 50, -1, {'window': l:wid})
+        if l:mid > 0
+          call add(s:dead_line_matches[l:key], [l:wid, l:mid])
+        endif
+      catch
+      endtry
+      let l:idx += 8
+    endwhile
+  endfor
+  return len(l:valid)
 endfunction
 
 function! vice#compat#clear_profile_eol(bufnr) abort

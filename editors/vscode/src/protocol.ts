@@ -3106,11 +3106,13 @@ export type ActionHubActionId =
   | "optLevel"
   | "switchCompiler"
   | "editFlags"
+  | "selectBuildDb"
   | "toggleSyntax"
   | "toggleDemangle"
   | "toggleMetrics"
   | "toggleRemarks"
   | "toggleSourceHeat"
+  | "toggleDimDeadLines"
   | "compare"
   | "trustConfig"
   | "showOutput";
@@ -3124,6 +3126,9 @@ export interface ActionHubState {
   showMetrics: boolean;
   remarksMode: RemarksMode;
   showSourceHeat: boolean;
+  dimDeadLines?: boolean;
+  compileDbPath?: string | null;
+  canSelectBuildDb?: boolean;
   hasError?: boolean;
 }
 
@@ -3256,6 +3261,14 @@ export function buildActionHubItems(state: ActionHubState): ActionHubItem[] {
     label: "$(edit) Edit Raw Flags…",
     description: state.extraArgs.length > 0 ? state.extraArgs.join(" ") : "(none)",
   });
+  if (state.canSelectBuildDb) {
+    items.push({
+      kind: "action",
+      id: "selectBuildDb",
+      label: "$(database) Select Build DB (compile_commands.json)…",
+      description: state.compileDbPath ? sanitizeSingleLineLabel(state.compileDbPath, "custom") : "Auto",
+    });
+  }
 
   const nextSyntax = state.syntax === "att" ? "intel" : "att";
   items.push({ kind: "separator", label: "Toggles & View" });
@@ -3288,6 +3301,12 @@ export function buildActionHubItems(state: ActionHubState): ActionHubItem[] {
     id: "toggleSourceHeat",
     label: `$(flame) Toggle Source Cost Heatmap`,
     description: state.showSourceHeat ? "on" : "off",
+  });
+  items.push({
+    kind: "action",
+    id: "toggleDimDeadLines",
+    label: `$(eye-closed) Toggle Dim Elided Lines`,
+    description: state.dimDeadLines ? "on" : "off",
   });
   items.push({
     kind: "action",
@@ -4084,6 +4103,525 @@ export function parsePersistedPanes(
     if (out.length >= limit) {
       break;
     }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// M18 18.4.3: Elided-line dimming, Build-DB picker, and pane_symbols helpers
+// ---------------------------------------------------------------------------
+
+export const MAX_ELIDED_SOURCE_BYTES = 2 * 1024 * 1024;
+export const ELIDED_LINE_HOVER_TEXT = "No directly attributed code — possibly folded or elided";
+
+/**
+ * Compute exact UTF-8 byte length linearly without platform-specific APIs, rejecting lone
+ * UTF-16 surrogates so `source_cost` RPC never fails with `-32602`.
+ */
+export function utf8ByteLengthWithinLimit(
+  text: string,
+  maxBytes = MAX_ELIDED_SOURCE_BYTES,
+): { ok: boolean; bytes: number } {
+  if (typeof text !== "string") {
+    return { ok: false, bytes: 0 };
+  }
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) {
+        return { ok: false, bytes };
+      }
+      bytes += 4;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return { ok: false, bytes };
+    } else if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else {
+      bytes += 3;
+    }
+    if (bytes > maxBytes) {
+      return { ok: false, bytes };
+    }
+  }
+  return { ok: true, bytes };
+}
+
+/** Extract sorted unique 0-based line indices from `SourceCostReport.elided_lines`. */
+export function computeDeadLineDecorations(
+  report: SourceCostReport | null | undefined,
+  lineCount?: number,
+): number[] {
+  if (!report || !report.ok || !Array.isArray(report.elided_lines)) {
+    return [];
+  }
+  const seen = new Set<number>();
+  for (const raw of report.elided_lines) {
+    if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 1) {
+      continue;
+    }
+    if (typeof lineCount === "number" && raw > lineCount) {
+      continue;
+    }
+    seen.add(raw - 1);
+  }
+  return Array.from(seen).sort((a, b) => a - b);
+}
+
+export interface CompileDbInfo {
+  path: string;
+  rel_path: string;
+  trusted: boolean;
+  has_entry_for_file: boolean | null;
+  build_type_hint: string;
+  error: string;
+}
+
+/** Defensively parse a `list_compile_dbs` RPC response, preserving exact `entry.path`. */
+export function parseListCompileDbsResponse(raw: unknown): CompileDbInfo[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return [];
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.databases)) {
+    return [];
+  }
+  const out: CompileDbInfo[] = [];
+  for (const item of obj.databases) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.path !== "string" || !rec.path || rec.path.includes("\0")) {
+      continue;
+    }
+    const relPath =
+      typeof rec.rel_path === "string" && rec.rel_path.trim().length > 0
+        ? rec.rel_path
+        : rec.path;
+    const hasEntry =
+      rec.has_entry_for_file === true
+        ? true
+        : rec.has_entry_for_file === false
+          ? false
+          : null;
+    out.push({
+      path: rec.path,
+      rel_path: relPath,
+      trusted: rec.trusted === true,
+      has_entry_for_file: hasEntry,
+      build_type_hint: typeof rec.build_type_hint === "string" ? rec.build_type_hint : "",
+      error: typeof rec.error === "string" ? rec.error : "",
+    });
+  }
+  return out;
+}
+
+export interface CompileDbQuickPickItem {
+  kind: "auto" | "db";
+  label: string;
+  description: string;
+  detail?: string;
+  dbPath: string | null;
+  trusted: boolean;
+}
+
+/** Build QuickPick items for `list_compile_dbs` including `"Auto (default)"` reset. */
+export function buildCompileDbQuickPickItems(
+  dbs: readonly CompileDbInfo[],
+  currentPath?: string | null,
+): CompileDbQuickPickItem[] {
+  const isAuto = !currentPath;
+  const items: CompileDbQuickPickItem[] = [
+    {
+      kind: "auto",
+      label: isAuto ? "$(check) Auto (default)" : "$(sparkle) Auto (default)",
+      description: isAuto ? "current" : "Use nearest trusted compile_commands.json",
+      dbPath: null,
+      trusted: true,
+    },
+  ];
+  for (const db of dbs) {
+    const isCurrent = Boolean(currentPath) && currentPath === db.path;
+    const safeRel = sanitizeSingleLineLabel(db.rel_path, "compile_commands.json");
+    const trustTag = db.trusted ? "[trusted]" : "[untrusted]";
+    const descParts = [trustTag];
+    if (db.build_type_hint.trim()) {
+      descParts.push(sanitizeSingleLineLabel(db.build_type_hint, ""));
+    }
+    if (db.has_entry_for_file === true) {
+      descParts.push("has entry");
+    } else if (db.has_entry_for_file === false) {
+      descParts.push("no entry");
+    }
+    if (isCurrent) {
+      descParts.push("current");
+    }
+    const detail = db.error.trim()
+      ? `error: ${sanitizeSingleLineLabel(db.error, "error")}`
+      : !db.trusted
+        ? "Untrusted — confirmation required before trusting"
+        : undefined;
+    items.push({
+      kind: "db",
+      label: isCurrent
+        ? `$(check) ${safeRel}`
+        : db.trusted
+          ? `$(database) ${safeRel}`
+          : `$(warning) ${safeRel}`,
+      description: descParts.filter(Boolean).join(" · "),
+      ...(detail ? { detail } : {}),
+      dbPath: db.path,
+      trusted: db.trusted,
+    });
+  }
+  return items;
+}
+
+export interface ResolvedLabelTarget {
+  name: string;
+  label: LabelSymbol;
+  scope: "function" | "top";
+  funcName?: string;
+}
+
+function isLabelTokenChar(ch: string | undefined): boolean {
+  if (!ch) {
+    return false;
+  }
+  const c = ch.charCodeAt(0);
+  return (
+    (c >= 48 && c <= 57) || // 0-9
+    (c >= 65 && c <= 90) || // A-Z
+    (c >= 97 && c <= 122) || // a-z
+    c === 95 || // _
+    c === 46 || // .
+    c === 36 || // $
+    c === 64 || // @
+    c === 94 || // ^
+    c === 37 || // %
+    c === 45 // -
+  );
+}
+
+function extractLabelTokenCandidates(lineText: string, char0: number): string[] {
+  if (!lineText) {
+    return [];
+  }
+  const clamped = Math.max(0, Math.min(char0, lineText.length));
+  let start = clamped;
+  while (start > 0 && isLabelTokenChar(lineText[start - 1])) {
+    start -= 1;
+  }
+  let end = clamped;
+  while (end < lineText.length && isLabelTokenChar(lineText[end])) {
+    end += 1;
+  }
+  // If cursor sits right after a token (e.g. before ':' or whitespace), shift left once.
+  if (start === end && clamped > 0 && isLabelTokenChar(lineText[clamped - 1])) {
+    end = clamped;
+    start = clamped - 1;
+    while (start > 0 && isLabelTokenChar(lineText[start - 1])) {
+      start -= 1;
+    }
+  }
+  const raw = lineText.slice(start, end);
+  if (!raw) {
+    return [];
+  }
+  const candidates: string[] = [raw];
+  if (raw.startsWith("^") || raw.startsWith("%")) {
+    candidates.push(raw.slice(1));
+  }
+  return candidates;
+}
+
+function isValidLabelSymbol(value: unknown): value is LabelSymbol {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const rec = value as Record<string, unknown>;
+  return typeof rec.def_line === "number" && Number.isSafeInteger(rec.def_line) && rec.def_line >= 1;
+}
+
+function cleanRefLines(label: LabelSymbol): number[] {
+  if (!Array.isArray(label.ref_lines)) {
+    return [];
+  }
+  const seen = new Set<number>();
+  for (const r of label.ref_lines) {
+    if (typeof r === "number" && Number.isSafeInteger(r) && r >= 1) {
+      seen.add(r);
+    }
+  }
+  return Array.from(seen).sort((a, b) => a - b);
+}
+
+/**
+ * Resolve a label symbol under `(line1, char0)` strictly from cached `pane_symbols`,
+ * checking the enclosing function's scoped `labels` before top-level `labels`.
+ */
+export function resolveLabelAtPosition(
+  symbols: PaneSymbolsResult | null | undefined,
+  lineText: string,
+  char0: number,
+  line1: number,
+): ResolvedLabelTarget | null {
+  if (!symbols || !symbols.ok || typeof lineText !== "string") {
+    return null;
+  }
+  const candidates = extractLabelTokenCandidates(lineText, char0);
+  if (candidates.length === 0) {
+    return null;
+  }
+  const funcs = Array.isArray(symbols.functions) ? symbols.functions : [];
+  for (const fn of funcs) {
+    if (
+      !fn ||
+      typeof fn.asm_start !== "number" ||
+      typeof fn.asm_end !== "number" ||
+      line1 < fn.asm_start ||
+      line1 > fn.asm_end ||
+      !fn.labels ||
+      typeof fn.labels !== "object"
+    ) {
+      continue;
+    }
+    for (const cand of candidates) {
+      if (Object.hasOwn(fn.labels, cand) && isValidLabelSymbol(fn.labels[cand])) {
+        return { name: cand, label: fn.labels[cand], scope: "function", funcName: fn.name };
+      }
+    }
+  }
+  if (symbols.labels && typeof symbols.labels === "object") {
+    for (const cand of candidates) {
+      if (Object.hasOwn(symbols.labels, cand) && isValidLabelSymbol(symbols.labels[cand])) {
+        return { name: cand, label: symbols.labels[cand], scope: "top" };
+      }
+    }
+  }
+  return null;
+}
+
+export function buildLabelDefinitionTarget(
+  symbols: PaneSymbolsResult | null | undefined,
+  lineText: string,
+  char0: number,
+  line1: number,
+  lineCount?: number,
+): { line0: number; name: string } | null {
+  const target = resolveLabelAtPosition(symbols, lineText, char0, line1);
+  if (!target) {
+    return null;
+  }
+  const defLine1 = target.label.def_line;
+  if (typeof lineCount === "number" && defLine1 > lineCount) {
+    return null;
+  }
+  return { line0: defLine1 - 1, name: target.name };
+}
+
+export interface LabelReferenceTarget {
+  line0: number;
+  name: string;
+  isDef: boolean;
+}
+
+export function buildLabelReferenceTargets(
+  symbols: PaneSymbolsResult | null | undefined,
+  lineText: string,
+  char0: number,
+  line1: number,
+  includeDeclaration: boolean,
+  lineCount?: number,
+): LabelReferenceTarget[] {
+  const target = resolveLabelAtPosition(symbols, lineText, char0, line1);
+  if (!target) {
+    return [];
+  }
+  const out: LabelReferenceTarget[] = [];
+  const defLine1 = target.label.def_line;
+  const inBounds = (ln1: number) => typeof lineCount !== "number" || ln1 <= lineCount;
+  if (includeDeclaration && inBounds(defLine1)) {
+    out.push({ line0: defLine1 - 1, name: target.name, isDef: true });
+  }
+  for (const refLine1 of cleanRefLines(target.label)) {
+    if (refLine1 === defLine1 && includeDeclaration) {
+      continue;
+    }
+    if (inBounds(refLine1)) {
+      out.push({ line0: refLine1 - 1, name: target.name, isDef: false });
+    }
+  }
+  return out;
+}
+
+export interface LabelHighlightTarget {
+  line0: number;
+  kind: "write" | "read";
+}
+
+export function buildDocumentHighlights(
+  symbols: PaneSymbolsResult | null | undefined,
+  lineText: string,
+  char0: number,
+  line1: number,
+  lineCount?: number,
+): LabelHighlightTarget[] {
+  const target = resolveLabelAtPosition(symbols, lineText, char0, line1);
+  if (!target) {
+    return [];
+  }
+  const out: LabelHighlightTarget[] = [];
+  const defLine1 = target.label.def_line;
+  const inBounds = (ln1: number) => typeof lineCount !== "number" || ln1 <= lineCount;
+  if (inBounds(defLine1)) {
+    out.push({ line0: defLine1 - 1, kind: "write" });
+  }
+  for (const refLine1 of cleanRefLines(target.label)) {
+    if (refLine1 === defLine1) {
+      continue;
+    }
+    if (inBounds(refLine1)) {
+      out.push({ line0: refLine1 - 1, kind: "read" });
+    }
+  }
+  return out;
+}
+
+export interface SymbolOutlineNode {
+  name: string;
+  detail: string;
+  kind: "function" | "label";
+  line0: number;
+  endLine0: number;
+  children: SymbolOutlineNode[];
+}
+
+export function buildDocumentSymbolNodes(
+  symbols: PaneSymbolsResult | null | undefined,
+  lineCount?: number,
+): SymbolOutlineNode[] {
+  if (!symbols || !symbols.ok) {
+    return [];
+  }
+  const clampLine1 = (ln: number): number => {
+    const safe = Math.max(1, Math.floor(ln));
+    if (typeof lineCount === "number" && lineCount >= 1) {
+      return Math.min(safe, lineCount);
+    }
+    return safe;
+  };
+  const out: SymbolOutlineNode[] = [];
+  const nestedKeys = new Set<string>();
+  const funcs = Array.isArray(symbols.functions) ? symbols.functions : [];
+  for (let i = 0; i < funcs.length; i += 1) {
+    const fn = funcs[i];
+    if (
+      !fn ||
+      typeof fn.name !== "string" ||
+      !fn.name.trim() ||
+      typeof fn.asm_start !== "number" ||
+      !Number.isSafeInteger(fn.asm_start) ||
+      fn.asm_start < 1
+    ) {
+      continue;
+    }
+    const start1 = clampLine1(fn.asm_start);
+    const rawEnd =
+      typeof fn.asm_end === "number" && Number.isSafeInteger(fn.asm_end) && fn.asm_end >= fn.asm_start
+        ? fn.asm_end
+        : fn.asm_start;
+    const end1 = Math.max(start1, clampLine1(rawEnd));
+    const detailParts: string[] = [];
+    if (typeof fn.insn_count === "number" && fn.insn_count >= 0) {
+      detailParts.push(`${fn.insn_count} insns`);
+    }
+    if (typeof fn.byte_count === "number" && fn.byte_count > 0) {
+      detailParts.push(`${fn.byte_count}B`);
+    }
+    const children: SymbolOutlineNode[] = [];
+    if (fn.labels && typeof fn.labels === "object") {
+      for (const [labelName, info] of Object.entries(fn.labels)) {
+        if (!labelName || !isValidLabelSymbol(info)) {
+          continue;
+        }
+        const lblLine1 = clampLine1(info.def_line);
+        const refsCount = cleanRefLines(info).length;
+        children.push({
+          name: labelName,
+          detail: refsCount > 0 ? `${refsCount} ref${refsCount === 1 ? "" : "s"}` : "",
+          kind: "label",
+          line0: lblLine1 - 1,
+          endLine0: lblLine1 - 1,
+          children: [],
+        });
+        nestedKeys.add(`${i}:${labelName}`);
+      }
+      children.sort((a, b) => a.line0 - b.line0 || a.name.localeCompare(b.name));
+    }
+    out.push({
+      name: fn.name,
+      detail: detailParts.join(" · "),
+      kind: "function",
+      line0: start1 - 1,
+      endLine0: end1 - 1,
+      children,
+    });
+  }
+  if (symbols.labels && typeof symbols.labels === "object") {
+    for (const [labelName, info] of Object.entries(symbols.labels)) {
+      if (!labelName || !isValidLabelSymbol(info)) {
+        continue;
+      }
+      const fIdx = info.func_index;
+      if (typeof fIdx === "number" && nestedKeys.has(`${fIdx}:${labelName}`)) {
+        continue;
+      }
+      const lblLine1 = clampLine1(info.def_line);
+      const refsCount = cleanRefLines(info).length;
+      out.push({
+        name: labelName,
+        detail: refsCount > 0 ? `${refsCount} ref${refsCount === 1 ? "" : "s"}` : "",
+        kind: "label",
+        line0: lblLine1 - 1,
+        endLine0: lblLine1 - 1,
+        children: [],
+      });
+    }
+  }
+  return out;
+}
+
+export function buildFoldingRanges(
+  symbols: PaneSymbolsResult | null | undefined,
+  lineCount?: number,
+): Array<{ startLine0: number; endLine0: number }> {
+  if (!symbols || !symbols.ok || !Array.isArray(symbols.functions)) {
+    return [];
+  }
+  const out: Array<{ startLine0: number; endLine0: number }> = [];
+  for (const fn of symbols.functions) {
+    if (
+      !fn ||
+      typeof fn.asm_start !== "number" ||
+      typeof fn.asm_end !== "number" ||
+      !Number.isSafeInteger(fn.asm_start) ||
+      !Number.isSafeInteger(fn.asm_end) ||
+      fn.asm_start < 1 ||
+      fn.asm_end <= fn.asm_start
+    ) {
+      continue;
+    }
+    const end1 = typeof lineCount === "number" && lineCount >= 1 ? Math.min(fn.asm_end, lineCount) : fn.asm_end;
+    if (end1 <= fn.asm_start) {
+      continue;
+    }
+    out.push({ startLine0: fn.asm_start - 1, endLine0: end1 - 1 });
   }
   return out;
 }

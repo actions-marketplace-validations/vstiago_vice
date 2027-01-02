@@ -132,6 +132,8 @@ function! s:create_scratch_pane(src_winid, compiler_id, extra_args, ...) abort
   nnoremap <buffer> <silent> K    :<C-u>call vice#view#explain_opcode('')<CR>
   nnoremap <buffer> <silent> gd   :<C-u>call vice#view#jump_to_label()<CR>
   nnoremap <buffer> <silent> gD   :<C-u>call vice#view#goto_inlined_source()<CR>
+  nnoremap <buffer> <silent> gr   :<C-u>call vice#view#symbol_references()<CR>
+  nnoremap <buffer> <silent> gO   :<C-u>call vice#view#symbol_outline()<CR>
   nnoremap <buffer> <silent> <CR> :<C-u>call vice#view#jump_to_label()<CR>
   nnoremap <buffer> <silent> q    :<C-u>bwipeout!<CR>
 
@@ -190,6 +192,9 @@ function! vice#core#open(compiler_id, extra_args) abort
         \ 'remarks_filter': '',
         \ 'last_opt_level': '',
         \ 'opt_seq': 0,
+        \ 'symbols': {},
+        \ 'symbols_seq': 0,
+        \ 'compile_db_path': '',
         \ }
 
   let l:sess.mirrors[l:pane.pane_id] = l:pane
@@ -302,6 +307,10 @@ function! vice#core#compile_pane(src_bufnr, pane_id) abort
         \ 'timeout_ms': get(g:, 'vice_timeout_ms', 10000),
         \ 'remarks': get(l:pane, 'remarks', 'off'),
         \ }
+  let l:cdb = get(l:pane, 'compile_db_path', '')
+  if type(l:cdb) == v:t_string && !empty(trim(l:cdb))
+    let l:params.compile_db_path = l:cdb
+  endif
 
   let l:req_box = {'id': 0}
   let l:req_id = vice#rpc#request(
@@ -1136,6 +1145,192 @@ function! s:on_trust_done(src_bufnr, target, remaining, err, res) abort
   call vice#core#compile_all_mirrors(a:src_bufnr)
 endfunction
 
+let s:cached_build_dbs = []
+
+function! vice#core#complete_build_dir(arglead, cmdline, cursorpos) abort
+  let l:choices = ['auto']
+  for l:entry in s:cached_build_dbs
+    let l:rel = get(l:entry, 'rel_path', '')
+    if !empty(l:rel)
+      call add(l:choices, l:rel)
+    endif
+  endfor
+  return filter(l:choices, {_, item -> stridx(item, a:arglead) == 0})
+endfunction
+
+function! s:format_build_db_label(entry) abort
+  let l:rel = get(a:entry, 'rel_path', get(a:entry, 'path', 'compile_commands.json'))
+  let l:trust_tag = get(a:entry, 'trusted', 0) ? '[trusted]' : '[untrusted]'
+  let l:parts = [l:trust_tag]
+  let l:hint = get(a:entry, 'build_type_hint', '')
+  if type(l:hint) == v:t_string && !empty(trim(l:hint))
+    call add(l:parts, l:hint)
+  endif
+  let l:has_entry = get(a:entry, 'has_entry_for_file', v:null)
+  if type(l:has_entry) == v:t_bool
+    call add(l:parts, l:has_entry ? 'has entry' : 'no entry')
+  endif
+  let l:err = get(a:entry, 'error', '')
+  if type(l:err) == v:t_string && !empty(trim(l:err))
+    call add(l:parts, 'error: ' . l:err)
+  endif
+  return l:rel . '  ' . join(l:parts, ' · ')
+endfunction
+
+function! s:apply_build_db_to_panes(src_bufnr, pane_id, db_path) abort
+  let l:sess = vice#core#get_session(a:src_bufnr)
+  if empty(l:sess)
+    return 0
+  endif
+  if !empty(a:pane_id) && has_key(l:sess.mirrors, a:pane_id)
+    let l:targets = [l:sess.mirrors[a:pane_id]]
+  else
+    let l:targets = values(l:sess.mirrors)
+  endif
+  for l:p in l:targets
+    let l:p.compile_db_path = a:db_path
+    call vice#core#compile_pane(l:p.src_bufnr, l:p.pane_id)
+  endfor
+  return len(l:targets)
+endfunction
+
+function! s:on_build_db_trusted(src_bufnr, pane_id, exact_path, err, res) abort
+  if type(a:err) == v:t_dict
+    call vice#compat#notify('Trust failed: ' . get(a:err, 'message', ''), 'error')
+    return 0
+  endif
+  if s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, a:exact_path) <= 0
+    return 0
+  endif
+  call vice#compat#notify('Trusted and using build DB: ' . a:exact_path, 'info')
+  return 1
+endfunction
+
+function! vice#core#_on_build_db_picked(src_bufnr, pane_id, entry) abort
+  if type(a:entry) != v:t_dict
+    return 0
+  endif
+  let l:exact_path = get(a:entry, 'path', '')
+  if empty(l:exact_path)
+    call s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, '')
+    call vice#compat#notify('Build DB reset to Auto (default).', 'info')
+    return 1
+  endif
+  if get(a:entry, 'trusted', 0)
+    call s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, l:exact_path)
+    call vice#compat#notify('Using build DB: ' . get(a:entry, 'rel_path', l:exact_path), 'info')
+    return 1
+  endif
+  let l:db_err = get(a:entry, 'error', '')
+  if type(l:db_err) == v:t_string && !empty(trim(l:db_err))
+    call vice#compat#notify('Cannot trust build DB "' . l:exact_path . '" (error: ' . l:db_err . ').', 'warn')
+    return 0
+  endif
+  " Require explicit user confirmation before trusting an untrusted database.
+  try
+    let l:ans = trim(input("Trust and use untrusted compile_commands.json?\n" . l:exact_path . " [y/N]: "))
+  catch /^Vim:Interrupt$/
+    let l:ans = ''
+  endtry
+  if l:ans !=? 'y' && l:ans !=? 'yes'
+    call vice#compat#notify('Cancelled trusting build DB.', 'info')
+    return 0
+  endif
+  call vice#rpc#request(
+        \ 'trust',
+        \ {'path': l:exact_path},
+        \ {err, res -> s:on_build_db_trusted(a:src_bufnr, a:pane_id, l:exact_path, err, res)}
+        \ )
+  return 1
+endfunction
+
+function! s:show_build_db_picker(dbs, src_bufnr, pane_id) abort
+  let l:entries = [{'kind': 'auto', 'path': '', 'rel_path': 'Auto (default)', 'trusted': 1, 'label': 'Auto (default)'}]
+  for l:db in a:dbs
+    if type(l:db) != v:t_dict || empty(get(l:db, 'path', ''))
+      continue
+    endif
+    let l:item = copy(l:db)
+    let l:item.kind = 'db'
+    let l:item.label = s:format_build_db_label(l:db)
+    call add(l:entries, l:item)
+  endfor
+  if has('nvim')
+    call luaeval("require('vice')._select_build_db(_A[1], _A[2], _A[3])", [l:entries, a:src_bufnr, a:pane_id])
+    return 1
+  endif
+  let l:prompt = ['Select compile_commands.json build DB:']
+  let l:idx = 1
+  for l:it in l:entries
+    call add(l:prompt, printf('%2d. %s', l:idx, l:it.label))
+    let l:idx += 1
+  endfor
+  let l:pick = inputlist(l:prompt)
+  if l:pick >= 1 && l:pick <= len(l:entries)
+    return vice#core#_on_build_db_picked(a:src_bufnr, a:pane_id, l:entries[l:pick - 1])
+  endif
+  return 0
+endfunction
+
+function! s:on_list_compile_dbs(src_bufnr, pane_id, requested, err, res) abort
+  if type(a:err) == v:t_dict
+    call vice#compat#notify('list_compile_dbs failed: ' . get(a:err, 'message', ''), 'error')
+    return 0
+  endif
+  let l:sess = vice#core#get_session(a:src_bufnr)
+  if empty(l:sess) || (!empty(a:pane_id) && !has_key(l:sess.mirrors, a:pane_id))
+    return 0
+  endif
+  let l:dbs = type(a:res) == v:t_dict ? get(a:res, 'databases', []) : []
+  if type(l:dbs) != v:t_list
+    let l:dbs = []
+  endif
+  let s:cached_build_dbs = copy(l:dbs)
+  if !empty(a:requested)
+    for l:db in l:dbs
+      if type(l:db) != v:t_dict
+        continue
+      endif
+      if get(l:db, 'path', '') ==# a:requested || get(l:db, 'rel_path', '') ==# a:requested
+        return vice#core#_on_build_db_picked(a:src_bufnr, a:pane_id, l:db)
+      endif
+    endfor
+    call vice#compat#notify('Build DB not found in workspace: ' . a:requested, 'warn')
+    return 0
+  endif
+  return s:show_build_db_picker(l:dbs, a:src_bufnr, a:pane_id)
+endfunction
+
+function! vice#core#build_dir(arg) abort
+  let [l:sess, l:panes] = s:snapshot_target_panes(bufnr('%'))
+  if empty(l:sess) || empty(l:panes)
+    call vice#compat#notify('No active vice pane for current buffer.', 'warn')
+    return 0
+  endif
+  let l:src_bufnr = l:sess.src_bufnr
+  let l:pane_id = len(l:panes) == 1 ? l:panes[0].pane_id : ''
+  let l:req = trim(a:arg)
+  if l:req ==? 'auto'
+    call s:apply_build_db_to_panes(l:src_bufnr, l:pane_id, '')
+    call vice#compat#notify('Build DB reset to Auto (default).', 'info')
+    return 1
+  endif
+  let l:src_path = fnamemodify(bufname(l:src_bufnr), ':p')
+  if empty(l:src_path) || !filereadable(l:src_path)
+    call vice#compat#notify('Save the source file before selecting a build DB.', 'warn')
+    return 0
+  endif
+  if !vice#rpc#ensure_started()
+    return 0
+  endif
+  let l:params = {'source_path': l:src_path, 'workspace_root': getcwd()}
+  return vice#rpc#request(
+        \ 'list_compile_dbs',
+        \ l:params,
+        \ {err, res -> s:on_list_compile_dbs(l:src_bufnr, l:pane_id, l:req, err, res)}
+        \ )
+endfunction
+
 let s:cached_compiler_ids = []
 
 function! vice#core#cached_compiler_ids() abort
@@ -1247,6 +1442,7 @@ function! s:cleanup_session_only(src_bufnr) abort
     call vice#compat#clear_diagnostics(a:src_bufnr)
     call vice#compat#clear_remarks(a:src_bufnr)
     call vice#compat#clear_source_heat(a:src_bufnr)
+    call vice#compat#clear_dead_lines(a:src_bufnr)
     call setbufvar(a:src_bufnr, 'vice_source_cost_status', '')
     call vice#view#clear_remarks_list(a:src_bufnr)
     call vice#view#remove_remark_mappings(a:src_bufnr)
