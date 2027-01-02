@@ -264,6 +264,15 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defvar vice--cached-compilers nil
   "Compiler IDs dynamically fetched from `vice serve' via `list_compilers'.")
 
+(defvar vice--cached-compiler-entries (make-hash-table :test 'equal)
+  "Map from compiler ID string to descriptor alist from `list_compilers'.")
+
+(defvar vice-flags-history nil
+  "Minibuffer history list for `vice-set-flags'.")
+
+(defconst vice--flags-history-max 50
+  "Maximum number of entries retained in `vice-flags-history'.")
+
 (defvar vice--compilers-refreshed nil
   "Non-nil after auto-refreshing compilers for the active worker session.")
 
@@ -971,6 +980,78 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
       (vice--record-process-exit event uptime)
       (vice--fail-all-pending (format "vice serve exited: %s" (string-trim event))))))
 
+(defun vice--windows-store-stub-p (path)
+  "Return non-nil when PATH points to a Windows Store Python alias stub."
+  (and (stringp path)
+       (let ((case-fold-search t))
+         (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" path))))
+
+(defun vice--python-candidates ()
+  "Return ordered Python command prefixes to probe on the current OS."
+  (if (eq system-type 'windows-nt)
+      '(("py" "-3") ("python") ("python3"))
+    '(("python3") ("python"))))
+
+(defun vice--probe-python-candidate (cmd-prefix)
+  "Probe Python CMD-PREFIX for version >= 3.11 and `vice_core' availability.
+Returns a plist with `:cmd', `:version', and `:has-vice-core', or nil."
+  (let ((resolved (executable-find (car cmd-prefix))))
+    (when (and resolved (not (vice--windows-store-stub-p resolved)))
+      (let* ((probe-code
+              (concat
+               "import sys, importlib.util; "
+               "print('%d.%d|%d' % (sys.version_info[0], sys.version_info[1], "
+               "1 if importlib.util.find_spec('vice_core') else 0))"))
+             (args (append (cdr cmd-prefix) (list "-P" "-c" probe-code)))
+             (process-environment (cons "PYTHONSAFEPATH=1" process-environment)))
+        (with-temp-buffer
+          (let ((status (condition-case nil
+                            (apply #'call-process resolved nil t nil args)
+                          (error nil))))
+            (when (eql status 0)
+              (let ((lines (nreverse (split-string (buffer-string) "\r?\n" t "[ \t]+"))))
+                (cl-loop for line in lines
+                         when (string-match "\\`\\([0-9]+\\)\\.\\([0-9]+\\)|\\([01]\\)\\'" line)
+                         return (let ((major (string-to-number (match-string 1 line)))
+                                      (minor (string-to-number (match-string 2 line)))
+                                      (has-core (string= (match-string 3 line) "1")))
+                                  (when (or (> major 3) (and (= major 3) (>= minor 11)))
+                                    (list :cmd (append (list resolved)
+                                                       (cdr cmd-prefix)
+                                                       '("-P" "-m" "vice_core" "serve"))
+                                          :version (format "%d.%d" major minor)
+                                          :has-vice-core has-core))))))))))))
+
+(defun vice--resolve-command ()
+  "Resolve the command used to launch `vice serve'.
+Uses `vice-command' when customized; otherwise tries `vice' on `PATH'
+and falls back to Python 3.11+ running `-P -m vice_core serve'."
+  (if (and vice-command (not (equal vice-command '("vice" "serve"))))
+      (list :cmd vice-command :python-fallback nil)
+    (let ((vice-exe (executable-find "vice")))
+      (if (and vice-exe (not (vice--windows-store-stub-p vice-exe)))
+          (list :cmd (list vice-exe "serve") :python-fallback nil)
+        (let ((found nil)
+              (python-without-core nil))
+          (dolist (candidate (vice--python-candidates))
+            (unless found
+              (let ((info (vice--probe-python-candidate candidate)))
+                (when info
+                  (if (plist-get info :has-vice-core)
+                      (setq found info)
+                    (unless python-without-core
+                      (setq python-without-core info)))))))
+          (cond
+           (found
+            (list :cmd (plist-get found :cmd) :python-fallback t))
+           (python-without-core
+            (error
+             "vice engine not found: Python %s detected without `vice_core'; run `pip install vice-core' or customize `vice-command'"
+             (plist-get python-without-core :version)))
+           (t
+            (error
+             "vice engine not found: install `vice-core' with Python 3.11+ or customize `vice-command'"))))))))
+
 (defun vice--ensure-process ()
   "Return live `vice serve' process, starting one if necessary."
   (unless (and vice--process (process-live-p vice--process))
@@ -984,15 +1065,20 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
     (setq vice--rx-buffer "")
     (setq vice--process-start-time (float-time))
     (condition-case err
-        (setq vice--process
-              (make-process
-               :name "vice-serve"
-               :command vice-command
-               :connection-type 'pipe
-               :coding 'utf-8-unix
-               :noquery t
-               :filter #'vice--process-filter
-               :sentinel #'vice--process-sentinel))
+        (let* ((resolved (vice--resolve-command))
+               (cmd (plist-get resolved :cmd))
+               (process-environment (if (plist-get resolved :python-fallback)
+                                        (cons "PYTHONSAFEPATH=1" process-environment)
+                                      process-environment)))
+          (setq vice--process
+                (make-process
+                 :name "vice-serve"
+                 :command cmd
+                 :connection-type 'pipe
+                 :coding 'utf-8-unix
+                 :noquery t
+                 :filter #'vice--process-filter
+                 :sentinel #'vice--process-sentinel)))
       (error
        (setq vice--process nil)
        (vice--record-process-exit "spawn failed" 0.0)
@@ -1039,9 +1125,11 @@ When CALLBACK is non-nil, call it with the updated choice list."
              (message "vice list_compilers error: %s" (or (alist-get 'message err) err)))
          (let ((entries (alist-get 'compilers result))
                (ids nil))
+           (clrhash vice--cached-compiler-entries)
            (dolist (entry entries)
              (let ((cid (alist-get 'id entry)))
                (when (and (stringp cid) (not (string-empty-p cid)))
+                 (puthash cid entry vice--cached-compiler-entries)
                  (push cid ids))))
            (setq vice--cached-compilers (nreverse ids))
            (when (functionp callback)
@@ -1160,15 +1248,102 @@ output was rendered, retain previous output and dim it as stale."
                         (not (eq (alist-get 'ok result) :false)))
                (vice--fetch-source-cost src-buf asm-buf seq)))))))))
 
+(defun vice--compiler-annotation (compiler-id)
+  "Return completion annotation describing COMPILER-ID availability and target."
+  (let ((entry (gethash compiler-id vice--cached-compiler-entries)))
+    (if (not entry)
+        ""
+      (let ((avail (alist-get 'available entry))
+            (target (alist-get 'target entry)))
+        (cond
+         ((eq avail t)
+          (if (and (stringp target) (not (string-empty-p target)))
+              (format "  [available · %s]" target)
+            "  [available]"))
+         ((eq avail :false)
+          "  [not installed]")
+         (t ""))))))
+
+(defun vice--compiler-completion-table (candidates)
+  "Return a completion table over CANDIDATES with compiler annotations."
+  (lambda (str pred action)
+    (if (eq action 'metadata)
+        '(metadata (annotation-function . vice--compiler-annotation))
+      (complete-with-action action candidates str pred))))
+
+(defun vice--split-flags (flags)
+  "Split compiler FLAGS string into argv tokens without mangling backslashes."
+  (let ((tokens nil)
+        (buf nil)
+        (in-quote nil)
+        (in-token nil)
+        (len (length (or flags "")))
+        (i 0))
+    (while (< i len)
+      (let ((ch (aref flags i)))
+        (cond
+         ((eq in-quote ?')
+          (if (eq ch ?')
+              (setq in-quote nil)
+            (push ch buf))
+          (setq i (1+ i)))
+         ((eq in-quote ?\")
+          (cond
+           ((eq ch ?\")
+            (setq in-quote nil)
+            (setq i (1+ i)))
+           ((and (eq ch ?\\)
+                 (< (1+ i) len)
+                 (memq (aref flags (1+ i)) '(?\" ?\\)))
+            (push (aref flags (1+ i)) buf)
+            (setq i (+ i 2)))
+           (t
+            (push ch buf)
+            (setq i (1+ i)))))
+         ((memq ch '(?\s ?\t ?\n ?\r))
+          (when in-token
+            (push (apply #'string (nreverse buf)) tokens)
+            (setq buf nil
+                  in-token nil))
+          (setq i (1+ i)))
+         ((memq ch '(?' ?\"))
+          (setq in-quote ch
+                in-token t
+                i (1+ i)))
+         (t
+          (push ch buf)
+          (setq in-token t
+                i (1+ i))))))
+    (when in-token
+      (push (apply #'string (nreverse buf)) tokens))
+    (nreverse tokens)))
+
+(defun vice--join-flags (args)
+  "Format compiler ARGS list as an editable flag string for `vice-set-flags'."
+  (mapconcat
+   (lambda (arg)
+     (if (string-match-p "[ \t\n\r'\"]" arg)
+         (let ((escaped (replace-regexp-in-string "\"" "\\\\\"" arg)))
+           (when (string-suffix-p "\\" escaped)
+             (setq escaped (concat escaped "\\")))
+           (format "\"%s\"" escaped))
+       arg))
+   args
+   " "))
+
 ;;;###autoload
 (defun vice-open (&optional compiler-id)
   "Open a side-by-side `vice' compiler output pane for the current buffer.
-With optional COMPILER-ID, select that compiler adapter."
+Without a prefix argument, open immediately using `vice-default-compiler'.
+With a prefix argument (`C-u M-x vice-open'), prompt for COMPILER-ID with
+availability and target annotations."
   (interactive
-   (list (completing-read
-          (format "Compiler (%s): " vice-default-compiler)
-          (vice--compiler-choices)
-          nil nil nil nil vice-default-compiler)))
+   (list (if current-prefix-arg
+             (completing-read
+              (format "Compiler (%s): " vice-default-compiler)
+              (vice--compiler-completion-table (vice--compiler-choices))
+              nil nil nil nil vice-default-compiler)
+           vice-default-compiler)))
   (let* ((src-buf (current-buffer))
          (cid (if (and compiler-id (not (string-empty-p compiler-id)))
                   compiler-id
@@ -1188,8 +1363,13 @@ With optional COMPILER-ID, select that compiler adapter."
 ;;;###autoload
 (defun vice-set-flags (flags)
   "Set compiler FLAGS string for the current buffer and recompile."
-  (interactive "sCompiler flags: ")
-  (setq vice--extra-args (split-string-and-unquote flags))
+  (interactive
+   (list (read-string "Compiler flags: "
+                      (vice--join-flags vice--extra-args)
+                      'vice-flags-history)))
+  (when (> (length vice-flags-history) vice--flags-history-max)
+    (setq vice-flags-history (cl-subseq vice-flags-history 0 vice--flags-history-max)))
+  (setq vice--extra-args (vice--split-flags flags))
   (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
     (vice-compile)))
 
