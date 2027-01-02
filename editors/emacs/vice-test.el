@@ -750,8 +750,15 @@
   "Python fallback skips WindowsApps stubs and keeps `vice-command' risky."
   (should (get 'vice-command 'risky-local-variable))
   (should (vice--windows-store-stub-p
-           "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe"))
+           "C:\\Users\\example\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe"))
   (should (vice--windows-store-stub-p "/x/Microsoft/WindowsApps/python3"))
+  (cl-letf (((symbol-function 'file-truename)
+             (lambda (p)
+               (if (string= p "/usr/local/bin/python3-alias")
+                   "C:\\Users\\example\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe"
+                 p))))
+    (should (vice--windows-store-stub-p "/usr/local/bin/python3-alias"))
+    (should-not (vice--windows-store-stub-p "/usr/bin/python3")))
   (should-not (vice--windows-store-stub-p "/usr/bin/python3"))
   ;; Customized vice-command is returned verbatim.
   (let ((vice-command '("/opt/custom-vice" "serve")))

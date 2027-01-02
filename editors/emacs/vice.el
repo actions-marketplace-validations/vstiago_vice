@@ -1223,8 +1223,11 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
 (defun vice--windows-store-stub-p (path)
   "Return non-nil when PATH points to a Windows Store Python alias stub."
   (and (stringp path)
-       (let ((case-fold-search t))
-         (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" path))))
+       (let ((case-fold-search t)
+             (real (ignore-errors (file-truename path))))
+         (or (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" path)
+             (and (stringp real)
+                  (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" real))))))
 
 (defun vice--python-candidates ()
   "Return ordered Python command prefixes to probe on the current OS."
@@ -1311,6 +1314,7 @@ and falls back to Python 3.11+ running `-P -m vice_core serve'."
                (default-directory
                 (or (and (stringp (car-safe cmd))
                          (file-name-directory (car cmd)))
+                    invocation-directory
                     temporary-file-directory))
                (process-environment (if (plist-get resolved :python-fallback)
                                         (cons "PYTHONSAFEPATH=1" process-environment)
