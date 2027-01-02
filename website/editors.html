@@ -521,7 +521,7 @@
         <li><a class="toc-sub" href="#vscode-security">Security &amp; Trust</a></li>
         <li><a href="#emacs">3. Emacs (27.1+)</a></li>
         <li><a class="toc-sub" href="#emacs-install">Install &amp; Prerequisites</a></li>
-        <li><a class="toc-sub" href="#emacs-commands">Commands &amp; Mode (10 + mode)</a></li>
+        <li><a class="toc-sub" href="#emacs-commands">Commands &amp; Mode (9 + mode)</a></li>
         <li><a class="toc-sub" href="#emacs-options">Customization (8)</a></li>
         <li><a class="toc-sub" href="#emacs-safety">Safety &amp; Backoff</a></li>
         <li><a href="#troubleshooting">4. Troubleshooting</a></li>
@@ -1059,7 +1059,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
 
         <div class="doc-subsection" id="emacs-install">
           <h3>Prerequisites &amp; Installation</h3>
-          <p>Requires <strong>Python 3.11+</strong> with <code>vice-core</code> installed (either <code>vice</code> on <code>PATH</code> or importable via <code>python3 -m vice_core</code>; zero runtime Python dependencies):</p>
+          <p>Requires <strong>Python 3.11+</strong> with <code>vice-core</code> installed (either <code>vice</code> on <code>PATH</code> or importable via <code>python3</code>/<code>python</code>/<code>py -3 -m vice_core</code>; zero runtime Python dependencies):</p>
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
             <pre class="vimdoc-code"><code>pip install vice-core</code></pre>
@@ -1179,7 +1179,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-emacs-vice-toggle-dead-lines">vice-toggle-dead-lines</a>
             </div>
             <div class="entry-body">
-              <p>Toggles opt-in soft dimming (<code>vice-dead-line-face</code>) for source lines inside compiled functions with no directly attributed code — possibly folded or elided (bound to <code>e</code> in <code>vice-command-map</code>). <code>vice-asm-mode</code> also registers an <code>xref</code> backend (<code>M-.</code>, <code>M-?</code>, <code>M-,</code>) powered by cached <code>pane_symbols</code>.</p>
+              <p>Toggles opt-in soft dimming (<code>vice-dead-line-face</code>) for source lines inside compiled functions with no directly attributed code — possibly folded or elided (bound to <code>e</code> in <code>vice-command-map</code>).</p>
             </div>
           </article>
         </div>
@@ -1193,7 +1193,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <span class="opt-meta"><span class="scope-badge">:risky t</span><span>default: <code>'("vice" "serve")</code></span></span>
             </div>
             <div class="entry-body">
-              <p>Command and arguments used to launch the <code>vice serve</code> RPC worker. Marked <code>:risky t</code> so untrusted file-local or dir-local variables cannot override the worker executable. When left at the default and <code>vice</code> is not on <code>PATH</code>, falls back safely to Python 3.11+ (<code>-P -m vice_core serve</code> with <code>PYTHONSAFEPATH=1</code>, skipping Windows Store <code>WindowsApps</code> stubs).</p>
+              <p>Command and arguments used to launch the <code>vice serve</code> RPC worker. Marked <code>:risky t</code> so untrusted file-local or dir-local variables cannot override the worker executable. When left at the default and <code>vice</code> is not on <code>PATH</code>, falls back safely to Python 3.11+ (<code>py -3</code>/<code>python</code>/<code>python3</code> on Windows, <code>python3</code>/<code>python</code> on POSIX, running <code>-P -m vice_core serve</code> with <code>PYTHONSAFEPATH=1</code>, pinned <code>default-directory</code>, and skipping Windows Store <code>WindowsApps</code> stubs).</p>
             </div>
           </article>
 
@@ -1271,7 +1271,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
         <div class="doc-subsection" id="emacs-safety">
           <h3>Safety, Crash Backoff &amp; Tests</h3>
           <ul class="vimdoc-list">
-            <li><strong>File/dir-local safety</strong>: <code>vice-command</code> is marked <code>:risky t</code> so opening a file in an untrusted repository cannot execute an arbitrary subprocess. When left at the default and <code>vice</code> is not on <code>PATH</code>, it falls back safely to Python 3.11+ (<code>-P -m vice_core serve</code> with <code>PYTHONSAFEPATH=1</code>, skipping Windows Store <code>WindowsApps</code> stubs).</li>
+            <li><strong>File/dir-local safety</strong>: <code>vice-command</code> is marked <code>:risky t</code> so opening a file in an untrusted repository cannot execute an arbitrary subprocess. When left at the default and <code>vice</code> is not on <code>PATH</code>, it falls back safely to Python 3.11+ (<code>py -3</code>/<code>python</code>/<code>python3</code> on Windows, <code>python3</code>/<code>python</code> on POSIX; <code>-P -m vice_core serve</code> with <code>PYTHONSAFEPATH=1</code>, pinned <code>default-directory</code>, and skipping Windows Store <code>WindowsApps</code> stubs).</li>
             <li><strong>Theme adaptation</strong>: Overlay faces (<code>vice-sync-face-1</code>..<code>16</code>, <code>vice-cursor-sync</code>, <code>vice-stale-face</code>, and <code>vice-dead-line-face</code>) automatically adapt to light and dark frame backgrounds.</li>
             <li><strong>Syntax, navigation, eldoc &amp; folding</strong>: <code>vice-asm-mode</code> ships linear-time <code>font-lock-defaults</code>, <code>imenu-generic-expression</code> (skipping local labels), <code>outline-regexp</code> for <code>outline-minor-mode</code>, a buffer-local <code>xref</code> backend (<code>M-.</code>, <code>M-?</code>, <code>M-,</code>), and cached <code>eldoc</code> summaries (with Emacs 27.1 <code>eldoc-documentation-function</code> fallback).</li>
             <li><strong>Exponential crash backoff</strong>: After 3 quick consecutive worker exits, restarts back off from 1s up to a 30s cap until the worker responds cleanly or <code>M-x vice-stop</code> resets the counter.</li>

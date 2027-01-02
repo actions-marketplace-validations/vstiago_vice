@@ -47,7 +47,7 @@ See the full searchable reference on [vstiago.github.io/vice/editors.html#emacs-
 
 ## Customization & Safety
 
-- `vice-command` (default `'("vice" "serve")`, marked `:risky t` so untrusted file/dir-local variables cannot override the worker command). When left at the default and `vice` is not on `PATH`, falls back safely to Python 3.11+ (`python3`/`python`/`py -3`, skipping Windows Store `WindowsApps` stubs) running `-P -m vice_core serve` with `PYTHONSAFEPATH=1`.
+- `vice-command` (default `'("vice" "serve")`, marked `:risky t` so untrusted file/dir-local variables cannot override the worker command). When left at the default and `vice` is not on `PATH`, falls back safely to Python 3.11+ (`py -3`/`python`/`python3` on Windows; `python3`/`python` on POSIX, skipping Windows Store `WindowsApps` stubs) running `-P -m vice_core serve` with `PYTHONSAFEPATH=1` and pinned `default-directory`.
 - `vice-default-compiler` (default `"auto"`)
 - `vice-debounce-seconds` (default `0.4`)
 - `vice-syntax` (default `"intel"`)
