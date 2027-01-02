@@ -69,7 +69,24 @@ If Python 3.11+ or a compiler for the current language is missing, `vice` shows 
 - **Unified EOL Badges & Optimization Remarks (`Vice: Toggle Remarks`)**: Collects structured Clang/GCC/rustc optimization remarks (`vice.remarks` / `vice.remarksDefault`) and merges them with Source Cost Heatmap badges into a single coordinated end-of-line annotation joined with ` · ` (priority `missed` > `passed` > `analysis` > neutral, `(+N)` for extras) with combined hover details.
 - **Deterministic Columns, Rename & Reload Resilience**: Opens single mirror and 2-pane compare splits in deterministic adjacent columns without stealing focus, carries active panes across file/directory renames and untitled-to-saved transitions, and silently re-attaches open `vice://` tabs via validated `workspaceState` metadata when `vice` activates after a window reload (preserving command-only `activationEvents` with zero eager startup).
 - **Health Check & Guided Recovery (`Vice: Check Health`)**: Re-runs engine discovery, queries available compilers and demanglers via the `health` RPC, prints diagnostics to the `vice` Output channel, and surfaces actionable recovery prompts when Python 3.11+ or a compiler is missing.
-- **Diagnostics, Output Channel & Workspace Trust**: Maps compiler errors/warnings to VS Code Problems, logs worker stderr/lifecycle events to the `vice` Output channel, surfaces a 1-time non-blocking banner when `discover_untrusted` finds `.vice.toml` or `compile_commands.json` (`Trust & Use`, `Pick Different Build`, `Ignore`), and backs `Vice: Trust Project Config` with a QuickPick listing discovered files plus a `Browse file…` fallback. `vice.pythonPath` is restricted to user/application scope and is ignored in workspace settings and untrusted workspaces.
+- **Diagnostics, Output Channel & Workspace Trust**: Maps compiler errors/warnings to VS Code Problems, logs worker stderr/lifecycle events to the `vice` Output channel, surfaces a 1-time non-blocking banner when `discover_untrusted` finds `.vice.toml` or `compile_commands.json` (`Trust & Use` and `Pick Different Build`, or `Review & Trust…` when truncated, plus `Ignore`), and backs `Vice: Trust Project Config` with a QuickPick listing discovered files plus a `Browse file…` fallback. `vice.pythonPath` is restricted to user/application scope and is ignored in workspace settings and untrusted workspaces.
+
+## Settings
+
+See the full searchable reference on [vstiago.github.io/vice/editors.html#vscode-settings](https://vstiago.github.io/vice/editors.html#vscode-settings).
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `vice.pythonPath` | `""` | Python 3.11+ path (`"scope": "application"`; ignored in workspace settings and untrusted workspaces). |
+| `vice.defaultCompiler` | `"auto"` | Default compiler adapter ID (`auto`, `clang`, `gcc`, `llvm-ir`, `rustc`, `cuda-ptx`, `mlir`, `python-dis`, etc.). |
+| `vice.syntax` | `"intel"` | x86/x86-64 assembly syntax dialect (`"intel"` or `"att"`). |
+| `vice.demangle` | `true` | Demangle C++/Rust/Itanium/MSVC symbols in output. |
+| `vice.debounceMs` | `400` | Debounce delay in ms before recompiling on edit (min `50`). |
+| `vice.showMetrics` | `false` | Show clickable function-level CodeLens above compiled functions. |
+| `vice.showSourceHeat` | `false` | Show per-source-line cost heatmap and unified EOL badges (yields 16-color sync fill). |
+| `vice.dimDeadLines` | `false` | Softly dim source lines inside compiled functions with no directly attributed code. |
+| `vice.remarks` | `"off"` | Optimization remarks mode (`off`, `missed`, `passed`, `analysis`, `all`). |
+| `vice.remarksDefault` | `"missed"` | Remarks mode enabled by `Vice: Toggle Remarks`. |
 
 ### Side-by-Side Compiler & Flag Comparison
 

@@ -4,7 +4,7 @@ A thin, zero-external-dependency Emacs (27.1+) client for [`vice`](https://vstia
 
 ## Prerequisites
 
-Install `vice-core` (Python 3.11+, zero runtime dependencies):
+Requires **Python 3.11+** with `vice-core` installed (either `vice` on `PATH` or importable via `python3 -m vice_core`; zero runtime dependencies):
 
 ```bash
 pip install vice-core
@@ -20,6 +20,8 @@ Add `editors/emacs/` to your `load-path` and require `vice`:
 ```
 
 ## Commands & Keymaps
+
+See the full searchable reference on [vstiago.github.io/vice/editors.html#emacs-commands](https://vstiago.github.io/vice/editors.html#emacs-commands).
 
 - `vice-mode` — minor mode enabled in source buffers with an active `vice` pane (`" vice"` lighter; `vice-mode-map` is empty by default so `C-c <letter>` is never clobbered).
 - `vice-command-map` — user-bindable prefix keymap (`o` open, `c` compile, `f` set flags, `b` select build DB, `e` toggle elided-line dimming, `d` explain opcode, `R` refresh compilers, `q` close, `s` stop). Bind explicitly, e.g.:
