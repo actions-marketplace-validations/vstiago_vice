@@ -372,9 +372,9 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defconst vice--asm-nonlocal-label-re
   (concat
    "\\(?:"
-   "[AC-KM-Za-z_][A-Za-z0-9_.$@]*"
-   "\\|L\\(?:[AC-Za-z0-9_.$@][A-Za-z0-9_.$@]*\\|B\\(?:[AC-Za-z0-9_.$@][A-Za-z0-9_.$@]*\\)?\\)?"
-   "\\|B\\(?:[AC-Za-z0-9_.$@][A-Za-z0-9_.$@]*\\|B[0-9]*[A-Za-z_.$@][A-Za-z0-9_.$@]*\\)?"
+   "[AC-KM-Zac-km-z_][A-Za-z0-9_.$@]*"
+   "\\|L\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\|B\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\)?\\)?"
+   "\\|B\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\|B[0-9]*[A-Za-z_.$@][A-Za-z0-9_.$@]*\\)?"
    "\\)")
   "Regexp matching top-level labels while skipping local labels.")
 
@@ -432,7 +432,7 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
       ("\\_<v\\(?:[0-9]\\|[12][0-9]\\|3[01]\\)\\_>" . font-lock-variable-name-face)
       (,reg-re . font-lock-variable-name-face)
       ;; Hex and decimal immediates (optional `#` or `$` prefix).
-      ("\\(?:^\\|[^A-Za-z0-9_.]\\)\\([#$]?-?0[xX][0-9a-fA-F]+\\|-?[0-9]+\\)\\_>"
+      ("\\(?:^\\|[^A-Za-z0-9_.]\\)\\([#$]?\\(?:-?0[xX][0-9a-fA-F]+\\|-?[0-9]+\\)\\)\\_>"
        (1 font-lock-constant-face))))
   "Linear-time `font-lock-keywords' for `vice-asm-mode'.")
 
@@ -480,12 +480,15 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
 `(global-set-key (kbd \"C-c v\") vice-command-map)'.")
 
+(defvar vice-mode-map (make-sparse-keymap)
+  "Keymap for `vice-mode' (empty by default; bind `vice-command-map').")
+
 ;;;###autoload
 (define-minor-mode vice-mode
   "Minor mode enabled in source buffers with an active `vice' pane."
   :init-value nil
   :lighter " vice"
-  :keymap nil
+  :keymap vice-mode-map
   :group 'vice
   (if vice-mode
       (progn

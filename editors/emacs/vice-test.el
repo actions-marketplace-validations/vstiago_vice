@@ -9,6 +9,7 @@
 
 (require 'cl-lib)
 (require 'ert)
+(require 'imenu)
 (require 'vice)
 
 (ert-deftest vice-test-ndjson-chunk-framing ()
@@ -324,6 +325,371 @@
       (should vice--compilers-refreshed)
       (vice-stop)
       (should-not vice--compilers-refreshed))))
+
+(ert-deftest vice-test-mode-and-command-map-no-cc-default ()
+  "`vice-command-map' exposes real commands and `vice-mode' binds no `C-c'."
+  (dolist (key '("o" "c" "f" "d" "R" "q" "s"))
+    (let ((cmd (lookup-key vice-command-map (kbd key))))
+      (should (symbolp cmd))
+      (should (fboundp cmd))))
+  (dolist (ch (number-sequence ?a ?z))
+    (let ((binding (lookup-key vice-mode-map (kbd (format "C-c %c" ch)))))
+      (should (or (null binding) (integerp binding)))))
+  (with-temp-buffer
+    (vice-mode 1)
+    (should vice-mode)
+    (should (memq #'vice--schedule-compile after-change-functions))
+    (should (memq #'vice--cursor-sync-post-command post-command-hook))
+    (should (memq #'vice--on-kill-buffer kill-buffer-hook))
+    (vice-mode -1)
+    (should-not vice-mode)
+    (should-not (memq #'vice--schedule-compile after-change-functions))
+    (should-not (memq #'vice--cursor-sync-post-command post-command-hook))
+    (should-not (memq #'vice--on-kill-buffer kill-buffer-hook))))
+
+(ert-deftest vice-test-asm-mode-font-lock-imenu-outline ()
+  "`vice-asm-mode' configures font-lock, imenu, and outline without local noise."
+  (with-temp-buffer
+    (insert
+     (concat
+      "  # leading comment\n"
+      "  .text\n"
+      "  .globl add\n"
+      "add:\n"
+      "  mov eax, 0x10 ; inline comment\n"
+      "  mov x0, #4\n"
+      "  .asciz \"hello; world\"\n"
+      ".LBB0_1:\n"
+      "LBB0_2:\n"
+      "BB12:\n"
+      "$Ltmp0:\n"
+      "main:\n"
+      "  ret\n"
+      "0000000000001120 <foo>:\n"
+      "  1120: add eax, edi\n"
+      "define i32 @bar(i32 %0) {\n"
+      "func.func @baz(%arg0: i32) {\n"
+      "Disassembly of compute:\n"))
+    (vice-asm-mode)
+    (font-lock-ensure)
+    ;; Leading comment and inline comment use comment face.
+    (goto-char (point-min))
+    (search-forward "# leading")
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'font-lock-comment-face))
+    ;; ARM64 immediate `#4' is NOT fontified as a comment.
+    (goto-char (point-min))
+    (search-forward "mov x0, ")
+    (should (eq (get-text-property (point) 'face) 'font-lock-constant-face))
+    ;; Register `x0' and SSA `%0' get variable-name face.
+    (goto-char (point-min))
+    (search-forward "x0")
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'font-lock-variable-name-face))
+    (goto-char (point-min))
+    (search-forward "%0")
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'font-lock-variable-name-face))
+    ;; String containing `;' stays string face.
+    (goto-char (point-min))
+    (search-forward "\"hello; world\"")
+    (should (eq (get-text-property (1+ (match-beginning 0)) 'face)
+                'font-lock-string-face))
+    ;; imenu includes top-level symbols and skips local labels.
+    (let* ((idx (funcall imenu-create-index-function))
+           (flat (cl-labels ((collect (items)
+                               (cl-loop for item in items
+                                        if (imenu--subalist-p item)
+                                        append (collect (cdr item))
+                                        else collect (car item))))
+                   (collect idx))))
+      (dolist (expected '("add" "main" "foo" "bar" "baz" "compute"))
+        (should (member expected flat)))
+      (dolist (local '(".LBB0_1" "LBB0_2" "BB12" "$Ltmp0"))
+        (should-not (member local flat))))
+    ;; outline-regexp matches headers and rejects local labels.
+    (dolist (hdr '("add:" "main:" "0000000000001120 <foo>:"
+                   "define i32 @bar(i32 %0) {"
+                   "func.func @baz(%arg0: i32) {"
+                   "Disassembly of compute:"))
+      (should (string-match-p (concat "\\`" outline-regexp) hdr)))
+    (dolist (local '(".LBB0_1:" "LBB0_2:" "BB12:" "$Ltmp0:"))
+      (should-not (string-match-p (concat "\\`" outline-regexp) local)))))
+
+(ert-deftest vice-test-eldoc-source-summary ()
+  "Source-buffer `eldoc' summarizes mapped cost, elided lines, and skips noise."
+  (let ((src-buf (generate-new-buffer " *vice-test-eldoc-src*"))
+        (asm-buf (generate-new-buffer " *vice-test-eldoc-asm*")))
+    (unwind-protect
+        (with-current-buffer src-buf
+          (insert "int f(int x) {\n")     ; 1
+          (insert "  int y = x * 2;\n")   ; 2 mapped
+          (insert "  int dead = 7;\n")    ; 3 elided candidate
+          (insert "  // comment line\n")  ; 4 boilerplate
+          (insert "  return y;\n")        ; 5 mapped
+          (insert "}\n")                  ; 6
+          (setq vice--asm-buffer asm-buf)
+          (setq vice--last-result
+                '((lines . (((asm_line . 1) (kind . "label") (text . "f:"))
+                            ((asm_line . 2) (kind . "instruction") (text . "lea eax, [rdi+rdi]"))
+                            ((asm_line . 3) (kind . "instruction") (text . "ret"))))))
+          (vice--update-line-maps
+           src-buf asm-buf
+           '((source_to_asm . ((2 . (1 2)) (5 . (3))))))
+          (goto-char (point-min))
+          (forward-line 1)
+          (should (string= (vice--eldoc-function nil) "vice: 1 insn"))
+          (forward-line 1)
+          (should (string= (vice--eldoc-function nil)
+                           "vice: no directly attributed code (possibly folded or elided)"))
+          (forward-line 1)
+          (should-not (vice--eldoc-function nil))
+          ;; Cached source_cost enriches summary with bytes and cycles.
+          (vice--store-source-cost
+           src-buf
+           '((ok . t)
+             (lines . (((file_id . 0) (line . 2)
+                        (instruction_count . 4)
+                        (byte_count . 12)
+                        (mca_latency . 6))))
+             (elided_lines . (3))))
+          (goto-char (point-min))
+          (forward-line 1)
+          (should (string= (vice--eldoc-function nil) "vice: 4 insns [12B · 6c]")))
+      (when (buffer-live-p src-buf) (kill-buffer src-buf))
+      (when (buffer-live-p asm-buf) (kill-buffer asm-buf)))))
+
+(ert-deftest vice-test-eldoc-asm-cache-and-nonblocking ()
+  "Asm `eldoc' serves cache hits without RPC, deduplicates misses, and bounds."
+  (let ((vice--opcode-cache (make-hash-table :test 'equal))
+        (vice--opcode-cache-keys nil)
+        (vice--opcode-inflight (make-hash-table :test 'equal))
+        (vice--process 'live-proc)
+        (rpc-calls 0)
+        (saved-cb nil)
+        (delivered nil))
+    (with-temp-buffer
+      (insert "  mov eax, ebx\n")
+      (vice-asm-mode)
+      (goto-char (point-min))
+      (search-forward "mo")
+      ;; Miss with no live process triggers zero RPC calls.
+      (let ((vice--process nil))
+        (should-not (vice--eldoc-function (lambda (s) (setq delivered s))))
+        (should (= rpc-calls 0)))
+      ;; Miss with live process sends exactly one async RPC even on repeated calls.
+      (cl-letf (((symbol-function 'process-live-p) (lambda (_p) t))
+                ((symbol-function 'vice--rpc-request)
+                 (lambda (method _params cb)
+                   (should (string= method "explain_opcode"))
+                   (setq rpc-calls (1+ rpc-calls)
+                         saved-cb cb)
+                   1)))
+        (should (eq (vice--eldoc-function (lambda (s) (setq delivered s))) t))
+        ;; Duplicate inflight lookup does not spawn another RPC.
+        (should-not (vice--eldoc-function (lambda (s) (setq delivered s))))
+        (should (= rpc-calls 1))
+        (funcall saved-cb
+                 '((found . t) (arch . "x86-64") (summary . "Move data"))
+                 nil)
+        (should (string= delivered "mov [x86-64]: Move data"))
+        ;; Subsequent lookup is a synchronous cache hit with zero RPC calls.
+        (should (string= (vice--eldoc-function nil) "mov [x86-64]: Move data"))
+        (should (= rpc-calls 1))))
+    ;; Cache stays bounded at vice--opcode-cache-max.
+    (dotimes (i (+ vice--opcode-cache-max 40))
+      (vice--cache-opcode-summary (cons "auto" (format "op%d" i)) "summary"))
+    (should (<= (hash-table-count vice--opcode-cache) vice--opcode-cache-max))))
+
+(ert-deftest vice-test-cursor-sync-and-cleanup ()
+  "Cursor sync updates dedicated overlays without touching sync bands."
+  (let ((src-buf (generate-new-buffer " *vice-test-csync-src*"))
+        (asm-buf (generate-new-buffer " *vice-test-csync-asm*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer src-buf
+            (insert "line1\nline2\nline3\n")
+            (setq vice--asm-buffer asm-buf)
+            (vice-mode 1))
+          (with-current-buffer asm-buf
+            (vice-asm-mode)
+            (setq vice--source-buffer src-buf))
+          (vice--render-result
+           src-buf asm-buf
+           '((lines . (((text . "a1")) ((text . "a2")) ((text . "a3"))))
+             (mappings . ((source_to_asm . ((2 . (1 3))))))))
+          (with-current-buffer src-buf
+            (goto-char (point-min))
+            (forward-line 1)
+            (vice--cursor-sync-update t)
+            (should (= (length vice--cursor-sync-overlays) 1))
+            (should (= (length vice--sync-overlays) 1)))
+          (with-current-buffer asm-buf
+            (should (= (length vice--cursor-sync-overlays) 2))
+            (should (= (length vice--sync-overlays) 2))
+            ;; Move to unmapped line 2 clears cursor-sync overlays but keeps bands.
+            (goto-char (point-min))
+            (forward-line 1)
+            (vice--cursor-sync-update)
+            (should (null vice--cursor-sync-overlays))
+            (should (= (length vice--sync-overlays) 2))
+            ;; Move to mapped line 3 highlights src line 2.
+            (forward-line 1)
+            (vice--cursor-sync-update)
+            (should (= (length vice--cursor-sync-overlays) 1)))
+          (with-current-buffer src-buf
+            (should (= (length vice--cursor-sync-overlays) 1))
+            ;; Re-entrancy guard skips nested updates.
+            (let ((vice--in-cursor-sync t))
+              (goto-char (point-min))
+              (vice--cursor-sync-update t)
+              (should (= (length vice--cursor-sync-overlays) 1)))
+            (vice-close)
+            (should (null vice--cursor-sync-overlays))
+            (should-not (memq #'vice--cursor-sync-post-command post-command-hook))))
+      (when (buffer-live-p src-buf) (kill-buffer src-buf))
+      (when (buffer-live-p asm-buf) (kill-buffer asm-buf)))))
+
+(ert-deftest vice-test-stale-output-dimming-and-recovery ()
+  "Transient errors dim previous output as stale and recovery clears it."
+  (let ((src-buf (generate-new-buffer " *vice-test-stale-src*"))
+        (asm-buf (generate-new-buffer " *vice-test-stale-asm*"))
+        (saved-cb nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'vice--rpc-request)
+                   (lambda (method _params cb)
+                     (when (string= method "compile")
+                       (setq saved-cb cb))
+                     1)))
+          (with-current-buffer asm-buf (vice-asm-mode))
+          (with-current-buffer src-buf
+            (setq vice--asm-buffer asm-buf)
+            (vice-compile)
+            (funcall saved-cb '((ok . t) (lines . (((text . "ret"))))) nil))
+          (with-current-buffer asm-buf
+            (should-not vice--is-stale)
+            (should (null vice--stale-overlay))
+            (should (string= mode-name "Vice-Asm")))
+          ;; Explicit compile failure retains output and applies stale dimming.
+          (vice--render-result
+           src-buf asm-buf
+           '((ok . :false) (diagnostics . (((message . "missing semicolon"))))))
+          (with-current-buffer asm-buf
+            (should vice--is-stale)
+            (should (overlayp vice--stale-overlay))
+            (should (eq (overlay-get vice--stale-overlay 'face) 'vice-stale-face))
+            (should (string-match-p "(stale)" mode-name))
+            (should (string-match-p "missing semicolon" header-line-format))
+            (should (string-match-p "ret" (buffer-string))))
+          ;; Next successful compile clears stale overlay and restores mode-name.
+          (vice--render-result
+           src-buf asm-buf
+           '((ok . t) (lines . (((text . "nop"))))))
+          (with-current-buffer asm-buf
+            (should-not vice--is-stale)
+            (should (null vice--stale-overlay))
+            (should (string= mode-name "Vice-Asm"))
+            (should (null header-line-format))
+            (should (string-match-p "nop" (buffer-string))))
+          ;; RPC error callback also dims retained output.
+          (with-current-buffer src-buf
+            (vice-compile)
+            (funcall saved-cb nil '((code . -32000) (message . "worker timeout"))))
+          (with-current-buffer asm-buf
+            (should vice--is-stale)
+            (should (string-match-p "worker timeout" header-line-format))
+            (should (string-match-p "nop" (buffer-string)))))
+      (when (buffer-live-p src-buf) (kill-buffer src-buf))
+      (when (buffer-live-p asm-buf) (kill-buffer asm-buf)))))
+
+(ert-deftest vice-test-open-plain-vs-prefix-and-annotations ()
+  "Plain `vice-open' uses default compiler; prefix arg prompts with annotations."
+  (let ((prompted nil)
+        (captured-table nil)
+        (vice-default-compiler "clang")
+        (vice--cached-compiler-entries (make-hash-table :test 'equal)))
+    (puthash "clang" '((id . "clang") (available . t) (target . "x86_64-pc-linux-gnu"))
+             vice--cached-compiler-entries)
+    (puthash "zig" '((id . "zig") (available . :false))
+             vice--cached-compiler-entries)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table &rest _args)
+                 (setq prompted t
+                       captured-table table)
+                 "zig")))
+      (let ((current-prefix-arg nil))
+        (should (equal (eval (cadr (interactive-form 'vice-open))) '("clang")))
+        (should-not prompted))
+      (let ((current-prefix-arg '(4)))
+        (should (equal (eval (cadr (interactive-form 'vice-open))) '("zig")))
+        (should prompted)
+        (let* ((meta (funcall captured-table "" nil 'metadata))
+               (annot (cdr (assq 'annotation-function (cdr meta)))))
+          (should (functionp annot))
+          (should (string= (funcall annot "clang")
+                           "  [available · x86_64-pc-linux-gnu]"))
+          (should (string= (funcall annot "zig") "  [not installed]")))))))
+
+(ert-deftest vice-test-set-flags-prefill-history-and-windows-paths ()
+  "`vice-set-flags' pre-fills flags, uses history, and keeps backslashes."
+  (should (null (vice--split-flags "")))
+  (should (equal (vice--split-flags "-O2 -IC:\\dev\\inc")
+                 '("-O2" "-IC:\\dev\\inc")))
+  (should (equal (vice--split-flags "-I\"C:\\Program Files\\Inc\" -DFOO='a b'")
+                 '("-IC:\\Program Files\\Inc" "-DFOO=a b")))
+  (let ((sample '("-O2" "-IC:\\Program Files\\Inc" "-DEND=C:\\dir\\")))
+    (should (equal (vice--split-flags (vice--join-flags sample)) sample)))
+  (let ((seen-init nil)
+        (seen-hist nil)
+        (vice-flags-history nil))
+    (with-temp-buffer
+      (setq vice--extra-args '("-O2" "-Wall"))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (_prompt &optional init hist &rest _args)
+                   (setq seen-init init
+                         seen-hist hist)
+                   "-O3")))
+        (let ((args (eval (cadr (interactive-form 'vice-set-flags)))))
+          (should (equal args '("-O3")))
+          (should (string= seen-init "-O2 -Wall"))
+          (should (eq seen-hist 'vice-flags-history)))))))
+
+(ert-deftest vice-test-python-fallback-and-windowsapps-stub ()
+  "Python fallback skips WindowsApps stubs and keeps `vice-command' risky."
+  (should (get 'vice-command 'risky-local-variable))
+  (should (vice--windows-store-stub-p
+           "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe"))
+  (should (vice--windows-store-stub-p "/x/Microsoft/WindowsApps/python3"))
+  (should-not (vice--windows-store-stub-p "/usr/bin/python3"))
+  ;; Customized vice-command is returned verbatim.
+  (let ((vice-command '("/opt/custom-vice" "serve")))
+    (should (equal (vice--resolve-command)
+                   '(:cmd ("/opt/custom-vice" "serve") :python-fallback nil))))
+  ;; Missing `vice' falls back to Python 3.11+ with -P -m vice_core serve.
+  (let ((vice-command '("vice" "serve")))
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (name)
+                 (cond ((string= name "vice") nil)
+                       ((string= name "python3") "/usr/bin/python3")
+                       (t nil))))
+              ((symbol-function 'vice--probe-python-candidate)
+               (lambda (_cand)
+                 '(:cmd ("/usr/bin/python3" "-P" "-m" "vice_core" "serve")
+                   :version "3.12"
+                   :has-vice-core t))))
+      (should (equal (vice--resolve-command)
+                     '(:cmd ("/usr/bin/python3" "-P" "-m" "vice_core" "serve")
+                       :python-fallback t)))))
+  ;; Python 3.11+ without vice_core raises an actionable error.
+  (let ((vice-command '("vice" "serve")))
+    (cl-letf (((symbol-function 'executable-find) (lambda (_name) nil))
+              ((symbol-function 'vice--probe-python-candidate)
+               (lambda (_cand)
+                 '(:cmd ("/usr/bin/python3" "-P" "-m" "vice_core" "serve")
+                   :version "3.12"
+                   :has-vice-core nil))))
+      (let ((err (should-error (vice--resolve-command) :type 'error)))
+        (should (string-match-p "pip install vice-core" (error-message-string err)))))))
 
 (provide 'vice-test)
 
