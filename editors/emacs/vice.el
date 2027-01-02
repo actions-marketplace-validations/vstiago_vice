@@ -192,6 +192,18 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
     vice-sync-face-13 vice-sync-face-14 vice-sync-face-15 vice-sync-face-16)
   "Ordered list of 16 theme-aware sync overlay faces.")
 
+(defface vice-cursor-sync
+  '((((class color) (background light)) :underline "#3b82f6" :extend t)
+    (((class color) (background dark))  :underline "#7aa2f7" :extend t)
+    (t :underline t :extend t))
+  "Subtle face highlighting the active line and its mapped counterparts."
+  :group 'vice)
+
+(defface vice-stale-face
+  '((t :inherit shadow))
+  "Face dimming stale compiler output after a transient compile error."
+  :group 'vice)
+
 (defconst vice--builtin-compilers
   '("auto"
     "clang" "clang++" "gcc" "g++"
@@ -252,6 +264,18 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defvar vice--cached-compilers nil
   "Compiler IDs dynamically fetched from `vice serve' via `list_compilers'.")
 
+(defvar vice--cached-compiler-entries (make-hash-table :test 'equal)
+  "Map from compiler ID string to descriptor alist from `list_compilers'.")
+
+(defvar vice-flags-history nil
+  "Minibuffer history list for `vice-set-flags'.")
+
+(defconst vice--flags-history-max 50
+  "Maximum number of entries retained in `vice-flags-history'.")
+
+(defconst vice--flags-history-entry-max 4096
+  "Maximum character length retained for a `vice-flags-history' entry.")
+
 (defvar vice--compilers-refreshed nil
   "Non-nil after auto-refreshing compilers for the active worker session.")
 
@@ -285,12 +309,209 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
 (defvar-local vice--closing nil
   "Re-entrancy guard preventing recursive `vice-close' during `kill-buffer-hook'.")
 
+(defconst vice--opcode-cache-max 512
+  "Maximum number of cached `explain_opcode' summaries for `eldoc'.")
+
+(defconst vice--max-elided-source-bytes (* 2 1024 1024)
+  "Maximum UTF-8 source byte size sent to `source_cost' for elided lines.")
+
+(defvar eldoc-documentation-functions)
+(defvar eldoc-documentation-function)
+
+(defvar vice--opcode-cache (make-hash-table :test 'equal)
+  "Bounded cache mapping `(COMPILER-ID . MNEMONIC)' to 1-line opcode summary.")
+
+(defvar vice--opcode-cache-keys nil
+  "Insertion-order queue of keys in `vice--opcode-cache' for FIFO eviction.")
+
+(defvar vice--opcode-inflight (make-hash-table :test 'equal)
+  "Set of `(COMPILER-ID . MNEMONIC)' keys with active `eldoc' RPC requests.")
+
+(defvar vice--in-cursor-sync nil
+  "Re-entrancy guard preventing recursive cursor-sync updates.")
+
 (defvar-local vice--sync-overlays nil
   "List of bidirectional sync overlays owned by vice in this buffer.")
 
+(defvar-local vice--cursor-sync-overlays nil
+  "List of active cursor-sync overlays owned by vice in this buffer.")
+
+(defvar-local vice--last-sync-line nil
+  "Last 1-based line number processed by `vice--cursor-sync-post-command'.")
+
+(defvar-local vice--src-to-asm-map nil
+  "Hash table mapping 1-based source lines to lists of 1-based asm lines.")
+
+(defvar-local vice--asm-to-src-map nil
+  "Hash table mapping 1-based asm lines to lists of 1-based source lines.")
+
+(defvar-local vice--mapped-min-line nil
+  "Lowest mapped 1-based source line in the latest compilation result.")
+
+(defvar-local vice--mapped-max-line nil
+  "Highest mapped 1-based source line in the latest compilation result.")
+
+(defvar-local vice--last-result nil
+  "Latest successful `compile' RPC result alist for the current source buffer.")
+
+(defvar-local vice--source-cost-cache nil
+  "Cached `source_cost' tables (`lines' and `elided') for the source buffer.")
+
+(defvar-local vice--has-rendered-output nil
+  "Non-nil once `vice--render-result' has displayed compiled output lines.")
+
+(defvar-local vice--stale-overlay nil
+  "Overlay dimming stale compiler output after a transient compile error.")
+
+(defvar-local vice--is-stale nil
+  "Non-nil when the current `vice-asm-mode' buffer shows stale output.")
+
+(defvar-local vice--stale-error nil
+  "Latest transient compile error string while output is marked stale.")
+
+(defvar-local vice--prev-eldoc-function nil
+  "Previous `eldoc-documentation-function' value saved on Emacs 27.")
+
+(defconst vice--asm-nonlocal-label-re
+  (concat
+   "\\(?:"
+   "[AC-KM-Zac-km-z_][A-Za-z0-9_.$@]*"
+   "\\|[Ll]\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\|[Bb]\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\)?\\)?"
+   "\\|[Bb]\\(?:[AC-Zac-z0-9_.$@][A-Za-z0-9_.$@]*\\|[Bb][A-Za-z_.$@][A-Za-z0-9_.$@]*\\)?"
+   "\\)")
+  "Regexp matching top-level labels while skipping local labels.")
+
+(defvar vice--asm-font-lock-keywords
+  (let ((reg-re
+         (concat
+          "\\_<"
+          (regexp-opt
+           '("rax" "rbx" "rcx" "rdx" "rsi" "rdi" "rbp" "rsp" "rip"
+             "eax" "ebx" "ecx" "edx" "esi" "edi" "ebp" "esp" "eip"
+             "ax" "bx" "cx" "dx" "si" "di" "bp" "sp"
+             "al" "ah" "bl" "bh" "cl" "ch" "dl" "dh"
+             "sil" "dil" "bpl" "spl"
+             "r8" "r9" "r10" "r11" "r12" "r13" "r14" "r15"
+             "r8d" "r9d" "r10d" "r11d" "r12d" "r13d" "r14d" "r15d"
+             "r8w" "r9w" "r10w" "r11w" "r12w" "r13w" "r14w" "r15w"
+             "r8b" "r9b" "r10b" "r11b" "r12b" "r13b" "r14b" "r15b"
+             "lr" "fp" "xzr" "wzr"
+             "a0" "a1" "a2" "a3" "a4" "a5" "a6" "a7"
+             "t0" "t1" "t2" "t3" "t4" "t5" "t6"
+             "s0" "s1" "s2" "s3" "s4" "s5" "s6" "s7" "s8" "s9" "s10" "s11"))
+          "\\_>")))
+    `(;; String literals first so embedded delimiters stay intact.
+      ("\"[^\"\\\\\n]*\\(?:\\\\.[^\"\\\\\n]*\\)*\"" . font-lock-string-face)
+      ;; Line comments (`#', `;', `//', `--') and inline comments (`;', `//', `--').
+      ("^[ \t]*#.*$" . font-lock-comment-face)
+      ("\\(?:;\\|//\\|--\\).*$" . font-lock-comment-face)
+      ;; Objdump function header and address prefix.
+      ("^[ \t]*[0-9a-fA-F]+[ \t]+\\(<[^>\n]+>\\):"
+       (1 font-lock-function-name-face))
+      ("^[ \t]*[0-9a-fA-F]+:" . font-lock-constant-face)
+      ;; Local labels (before top-level labels).
+      ("^[ \t]*\\(?:\\.L\\|LBB\\|BB[0-9]+\\|\\$L\\)[A-Za-z0-9_.$@]*:"
+       . font-lock-preprocessor-face)
+      ;; Top-level labels.
+      ("^[ \t]*\\([A-Za-z_.$@][A-Za-z0-9_.$@]*\\):"
+       (1 font-lock-function-name-face))
+      ;; LLVM IR, MLIR, and Python disassembly headers.
+      ("^\\(define\\|declare\\)\\_>" (1 font-lock-keyword-face))
+      ("^[ \t]*\\(func\\.func\\)\\_>" (1 font-lock-keyword-face))
+      ("^Disassembly of .*:$" . font-lock-function-name-face)
+      ;; Assembler directives.
+      ("^[ \t]*\\.[A-Za-z_][A-Za-z0-9_.]*\\_>" . font-lock-preprocessor-face)
+      ;; Instruction mnemonics (indented or following objdump address prefix).
+      ("^[ \t]*[0-9a-fA-F]+:[ \t]+\\([A-Za-z][A-Za-z0-9_.]*\\)\\_>"
+       (1 font-lock-keyword-face))
+      ("^[ \t]+\\([A-Za-z][A-Za-z0-9_.]*\\)\\_>"
+       (1 font-lock-keyword-face))
+      ;; AT&T / LLVM IR / MLIR registers and SSA values (`%rax', `%0', `%foo').
+      ("\\(?:^\\|[^A-Za-z0-9_]\\)\\(%[A-Za-z0-9_.]+\\)"
+       (1 font-lock-variable-name-face))
+      ;; ARM64 / vector / named registers.
+      ("\\_<\\(?:[xw][0-9]\\|[xw][12][0-9]\\|[xw]30\\)\\_>" . font-lock-variable-name-face)
+      ("\\_<[xyz]mm\\(?:[0-9]\\|[12][0-9]\\|3[01]\\)\\_>" . font-lock-variable-name-face)
+      ("\\_<v\\(?:[0-9]\\|[12][0-9]\\|3[01]\\)\\_>" . font-lock-variable-name-face)
+      (,reg-re . font-lock-variable-name-face)
+      ;; Hex and decimal immediates (optional `#` or `$` prefix).
+      ("\\(?:^\\|[^A-Za-z0-9_.]\\)\\([#$]?\\(?:-?0[xX][0-9a-fA-F]+\\|-?[0-9]+\\)\\)\\_>"
+       (1 font-lock-constant-face))))
+  "Linear-time `font-lock-keywords' for `vice-asm-mode'.")
+
+(defvar vice--asm-imenu-generic-expression
+  `(("LLVM IR" "^define[ \t]+[^@\n]*@\\(\"[^\"]+\"\\|[-A-Za-z0-9_.$]+\\)" 1)
+    ("MLIR" "^[ \t]*func\\.func[ \t]+\\(?:private[ \t]+\\|public[ \t]+\\)?@\\(\"[^\"]+\"\\|[-A-Za-z0-9_.$]+\\)" 1)
+    ("Python" "^Disassembly of \\([^:\n]+\\):" 1)
+    ("JVM" "^[ \t]*\\(?:public\\|private\\|protected\\|static\\|final\\)\\b[^(\n]*[ \t]\\([A-Za-z0-9_$<>]+\\)(" 1)
+    ("Objdump" "^[ \t]*[0-9a-fA-F]+[ \t]+<\\([^>\n]+\\)>:" 1)
+    (nil ,(concat "^\\(" vice--asm-nonlocal-label-re "\\):") 1))
+  "`imenu-generic-expression' matching top-level symbols in `vice-asm-mode'.")
+
+(defvar vice--asm-outline-regexp
+  (concat
+   "\\(?:"
+   "define[ \t]+[^@\n]*@"
+   "\\|[ \t]*func\\.func[ \t]+"
+   "\\|Disassembly of [^\n]+:"
+   "\\|[ \t]*[0-9a-fA-F]+[ \t]+<[^>\n]+>:"
+   "\\|" vice--asm-nonlocal-label-re ":"
+   "\\)")
+  "`outline-regexp' matching top-level function headers in `vice-asm-mode'.")
+
 (define-derived-mode vice-asm-mode special-mode "Vice-Asm"
   "Major mode for read-only `vice' compiler output buffers."
-  (setq-local truncate-lines t))
+  (setq-local truncate-lines t)
+  (setq-local font-lock-defaults '(vice--asm-font-lock-keywords t))
+  (setq-local imenu-generic-expression vice--asm-imenu-generic-expression)
+  (setq-local outline-regexp vice--asm-outline-regexp)
+  (setq-local outline-level (lambda () 1))
+  (vice--install-eldoc)
+  (add-hook 'post-command-hook #'vice--cursor-sync-post-command nil t))
+
+(defvar vice-command-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "o") #'vice-open)
+    (define-key map (kbd "c") #'vice-compile)
+    (define-key map (kbd "f") #'vice-set-flags)
+    (define-key map (kbd "d") #'vice-explain-opcode)
+    (define-key map (kbd "R") #'vice-refresh-compilers)
+    (define-key map (kbd "q") #'vice-close)
+    (define-key map (kbd "s") #'vice-stop)
+    map)
+  "User-bindable prefix keymap for `vice' commands.
+Never bound to `C-c <letter>' by default; bind it explicitly, e.g.
+`(global-set-key (kbd \"C-c v\") vice-command-map)'.")
+
+(defvar vice-mode-map (make-sparse-keymap)
+  "Keymap for `vice-mode' (empty by default; bind `vice-command-map').")
+
+;;;###autoload
+(define-minor-mode vice-mode
+  "Minor mode enabled in source buffers with an active `vice' pane."
+  :init-value nil
+  :lighter " vice"
+  :keymap vice-mode-map
+  :group 'vice
+  (if vice-mode
+      (progn
+        (add-hook 'after-change-functions #'vice--schedule-compile nil t)
+        (add-hook 'post-command-hook #'vice--cursor-sync-post-command nil t)
+        (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t)
+        (vice--install-eldoc))
+    (remove-hook 'after-change-functions #'vice--schedule-compile t)
+    (remove-hook 'post-command-hook #'vice--cursor-sync-post-command t)
+    (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
+    (vice--remove-eldoc)
+    (when (timerp vice--debounce-timer)
+      (cancel-timer vice--debounce-timer)
+      (setq vice--debounce-timer nil))
+    (vice--clear-cursor-sync-overlays (current-buffer))
+    (vice--clear-overlays (current-buffer))
+    (when (and (not vice--closing)
+               vice--asm-buffer
+               (buffer-live-p vice--asm-buffer))
+      (vice-close))))
 
 (defun vice--line-color (source-line)
   "Return theme-appropriate sync overlay hex color for 1-based SOURCE-LINE."
@@ -309,6 +530,355 @@ Overlays read `vice-sync-face-1' through `vice-sync-face-16'."
     (with-current-buffer buf
       (mapc #'delete-overlay vice--sync-overlays)
       (setq vice--sync-overlays nil))))
+
+(defun vice--clear-cursor-sync-overlays (buf)
+  "Remove active cursor-sync overlays in buffer BUF."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (mapc #'delete-overlay vice--cursor-sync-overlays)
+      (setq vice--cursor-sync-overlays nil))))
+
+(defun vice--make-cursor-sync-overlay (line)
+  "Create a cursor-sync highlight overlay at 1-based LINE."
+  (save-excursion
+    (goto-char (point-min))
+    (when (zerop (forward-line (1- line)))
+      (let* ((beg (line-beginning-position))
+             (end (min (point-max) (1+ (line-end-position))))
+             (ov (make-overlay beg end)))
+        (overlay-put ov 'face 'vice-cursor-sync)
+        (overlay-put ov 'priority 10)
+        (overlay-put ov 'vice-cursor-sync t)
+        (push ov vice--cursor-sync-overlays)
+        ov))))
+
+(defun vice--parse-line-key (raw-key)
+  "Parse JSON alist key RAW-KEY into a positive 1-based line number or 0."
+  (cond
+   ((integerp raw-key) (if (> raw-key 0) raw-key 0))
+   ((symbolp raw-key) (string-to-number (symbol-name raw-key)))
+   ((stringp raw-key) (string-to-number raw-key))
+   (t 0)))
+
+(defun vice--update-line-maps (src-buf asm-buf mappings)
+  "Rebuild O(1) bidirectional line lookup tables from MAPPINGS."
+  (let ((src-map (make-hash-table :test 'eql))
+        (asm-map (make-hash-table :test 'eql))
+        (src-to-asm (alist-get 'source_to_asm mappings))
+        (asm-to-src (alist-get 'asm_to_source mappings))
+        (min-line nil)
+        (max-line nil))
+    (dolist (entry src-to-asm)
+      (let ((sline (vice--parse-line-key (car entry)))
+            (alines (cl-remove-if-not #'integerp (cdr entry))))
+        (when (and (> sline 0) alines)
+          (puthash sline alines src-map)
+          (setq min-line (if min-line (min min-line sline) sline))
+          (setq max-line (if max-line (max max-line sline) sline))
+          (dolist (aline alines)
+            (when (> aline 0)
+              (let ((existing (gethash aline asm-map)))
+                (unless (memq sline existing)
+                  (puthash aline (append existing (list sline)) asm-map))))))))
+    (dolist (entry asm-to-src)
+      (let* ((aline (vice--parse-line-key (car entry)))
+             (val (cdr entry))
+             (sline (cond
+                     ((integerp val) val)
+                     ((and (listp val) (consp (car-safe val)))
+                      (let ((fid (alist-get 'file_id val))
+                            (line-val (alist-get 'line val)))
+                        (if (and (or (null fid) (and (integerp fid) (eql fid 0)))
+                                 (integerp line-val))
+                            line-val
+                          0)))
+                     (t 0))))
+        (when (and (> aline 0) (> sline 0))
+          (let ((existing (gethash aline asm-map)))
+            (unless (memq sline existing)
+              (puthash aline (append existing (list sline)) asm-map))))))
+    (when (buffer-live-p src-buf)
+      (with-current-buffer src-buf
+        (setq vice--src-to-asm-map src-map
+              vice--mapped-min-line min-line
+              vice--mapped-max-line max-line
+              vice--last-sync-line nil)))
+    (when (buffer-live-p asm-buf)
+      (with-current-buffer asm-buf
+        (setq vice--asm-to-src-map asm-map
+              vice--last-sync-line nil)))))
+
+(defun vice--cursor-sync-update (&optional force)
+  "Update cursor-sync overlays for the current buffer and its linked peer.
+When FORCE is non-nil, ignore `vice--last-sync-line'."
+  (unless vice--in-cursor-sync
+    (let* ((cur-buf (current-buffer))
+           (in-asm (derived-mode-p 'vice-asm-mode))
+           (peer-buf (if in-asm vice--source-buffer vice--asm-buffer))
+           (line-map (if in-asm vice--asm-to-src-map vice--src-to-asm-map))
+           (cur-line (line-number-at-pos)))
+      (when (and (buffer-live-p peer-buf)
+                 (hash-table-p line-map)
+                 (or force (not (eql cur-line vice--last-sync-line))))
+        (let ((vice--in-cursor-sync t))
+          (setq vice--last-sync-line cur-line)
+          (vice--clear-cursor-sync-overlays cur-buf)
+          (vice--clear-cursor-sync-overlays peer-buf)
+          (setf (buffer-local-value 'vice--last-sync-line peer-buf) nil)
+          (let ((mapped (gethash cur-line line-map)))
+            (when mapped
+              (with-current-buffer cur-buf
+                (vice--make-cursor-sync-overlay cur-line))
+              (with-current-buffer peer-buf
+                (dolist (mline mapped)
+                  (when (and (integerp mline) (> mline 0))
+                    (vice--make-cursor-sync-overlay mline)))))))))))
+
+(defun vice--cursor-sync-post-command ()
+  "Post-command hook keeping active cursor-sync overlays in lockstep."
+  (let* ((in-asm (derived-mode-p 'vice-asm-mode))
+         (peer-buf (if in-asm vice--source-buffer vice--asm-buffer))
+         (line-map (if in-asm vice--asm-to-src-map vice--src-to-asm-map)))
+    (when (and (buffer-live-p peer-buf) (hash-table-p line-map))
+      (vice--cursor-sync-update))))
+
+(defun vice--set-stale (asm-buf stale-p &optional reason)
+  "Toggle stale-output dimming overlay and status in ASM-BUF.
+When STALE-P is non-nil, dim existing output and note optional REASON."
+  (when (buffer-live-p asm-buf)
+    (with-current-buffer asm-buf
+      (if stale-p
+          (progn
+            (setq vice--is-stale t
+                  vice--stale-error reason
+                  mode-name "Vice-Asm (stale)"
+                  header-line-format
+                  (let* ((raw (or reason "compile error"))
+                         (one-line (replace-regexp-in-string "[\r\n]+" " " raw))
+                         (escaped (replace-regexp-in-string "%" "%%" one-line t t)))
+                    (format "vice: stale output — %s" escaped)))
+            (when (> (buffer-size) 0)
+              (if (overlayp vice--stale-overlay)
+                  (move-overlay vice--stale-overlay (point-min) (point-max) asm-buf)
+                (setq vice--stale-overlay (make-overlay (point-min) (point-max) asm-buf))
+                (overlay-put vice--stale-overlay 'face 'vice-stale-face)
+                (overlay-put vice--stale-overlay 'priority 20)
+                (overlay-put vice--stale-overlay 'vice-stale t))))
+        (when (overlayp vice--stale-overlay)
+          (delete-overlay vice--stale-overlay)
+          (setq vice--stale-overlay nil))
+        (setq vice--is-stale nil
+              vice--stale-error nil
+              mode-name "Vice-Asm"
+              header-line-format nil))
+      (force-mode-line-update))))
+
+(defun vice--cache-opcode-summary (key summary)
+  "Store SUMMARY (or `:not-found') under KEY with FIFO eviction."
+  (unless (gethash key vice--opcode-cache)
+    (while (>= (length vice--opcode-cache-keys) vice--opcode-cache-max)
+      (let ((oldest (pop vice--opcode-cache-keys)))
+        (remhash oldest vice--opcode-cache)))
+    (setq vice--opcode-cache-keys (nconc vice--opcode-cache-keys (list key))))
+  (puthash key summary vice--opcode-cache))
+
+(defun vice--format-opcode-summary (mnemonic result)
+  "Format a concise 1-line `eldoc' summary for MNEMONIC from RESULT."
+  (when (eq (alist-get 'found result) t)
+    (let* ((arch (alist-get 'arch result))
+           (summary (or (alist-get 'summary result)
+                        (cadr (alist-get 'lines result))
+                        (car (alist-get 'lines result))
+                        ""))
+           (clean (replace-regexp-in-string "[\r\n]+" " " (string-trim summary))))
+      (when (not (string-empty-p clean))
+        (if (and (stringp arch) (not (string-empty-p arch)))
+            (format "%s [%s]: %s" mnemonic arch clean)
+          (format "%s: %s" mnemonic clean))))))
+
+(defun vice--asm-mnemonic-at-point ()
+  "Return candidate instruction mnemonic at point in `vice-asm-mode', or nil."
+  (let* ((face (get-text-property (point) 'face))
+         (faces (if (listp face) face (list face)))
+         (sym (and (not (memq 'font-lock-comment-face faces))
+                   (not (memq 'font-lock-string-face faces))
+                   (thing-at-point 'symbol t))))
+    (when (and sym
+               (<= (length sym) 64)
+               (string-match-p "\\`[A-Za-z][A-Za-z0-9_.]*\\'" sym)
+               (not (looking-at-p "[A-Za-z0-9_.]*:")))
+      sym)))
+
+(defun vice--boilerplate-line-p (line-text)
+  "Return non-nil when LINE-TEXT is blank, comment-only, or punctuation."
+  (let ((trimmed (string-trim (or line-text ""))))
+    (or (string-empty-p trimmed)
+        (string-match-p "\\`\\(//\\|/\\*\\|\\*/\\|\\*\\|#\\|;\\|--\\)" trimmed)
+        (string-match-p "\\`[{}();, \t]+\\'" trimmed))))
+
+(defun vice--format-source-cost-entry (entry)
+  "Format a `source_cost' line ENTRY alist into a 1-line `eldoc' string."
+  (let ((insns (or (alist-get 'instruction_count entry) 0))
+        (bytes (or (alist-get 'byte_count entry) 0))
+        (cycles (or (alist-get 'mca_latency entry) 0))
+        (inlined (or (alist-get 'inlined_instruction_count entry) 0)))
+    (when (> insns 0)
+      (let ((unit (if (= insns 1) "insn" "insns"))
+            (parts nil))
+        (when (> bytes 0) (push (format "%dB" bytes) parts))
+        (when (> cycles 0) (push (format "%dc" cycles) parts))
+        (when (> inlined 0) (push (format "+%d inl" inlined) parts))
+        (if parts
+            (format "vice: %d %s [%s]" insns unit (mapconcat #'identity (nreverse parts) " · "))
+          (format "vice: %d %s" insns unit))))))
+
+(defun vice--eldoc-source-summary (line)
+  "Return a 1-line `vice' cost summary for 1-based source LINE, or nil."
+  (let* ((cost-lines (and vice--source-cost-cache (alist-get 'lines vice--source-cost-cache)))
+         (cost-elided (and vice--source-cost-cache (alist-get 'elided vice--source-cost-cache)))
+         (entry (and (hash-table-p cost-lines) (gethash line cost-lines)))
+         (line-text (buffer-substring-no-properties
+                     (line-beginning-position) (line-end-position))))
+    (cond
+     (entry
+      (vice--format-source-cost-entry entry))
+     ((and (hash-table-p cost-elided) (gethash line cost-elided))
+      "vice: no directly attributed code (possibly folded or elided)")
+     ((and vice--last-result (hash-table-p vice--src-to-asm-map))
+      (let ((mapped (gethash line vice--src-to-asm-map)))
+        (if mapped
+            (let* ((asm-lines (alist-get 'lines vice--last-result))
+                   (count 0))
+              (if (and asm-lines (cl-some (lambda (ln) (alist-get 'kind ln)) asm-lines))
+                  (let ((by-num (make-hash-table :test 'eql)))
+                    (dolist (ln asm-lines)
+                      (let ((num (alist-get 'asm_line ln)))
+                        (when (integerp num) (puthash num ln by-num))))
+                    (dolist (al mapped)
+                      (let ((rec (gethash al by-num)))
+                        (when (or (null rec) (equal (alist-get 'kind rec) "instruction"))
+                          (setq count (1+ count))))))
+                (setq count (length mapped)))
+              (when (> count 0)
+                (format "vice: %d %s" count (if (= count 1) "insn" "insns"))))
+          (when (and vice--mapped-min-line vice--mapped-max-line
+                     (> line vice--mapped-min-line)
+                     (< line vice--mapped-max-line)
+                     (not (vice--boilerplate-line-p line-text)))
+            "vice: no directly attributed code (possibly folded or elided)"))))
+     (t nil))))
+
+(defun vice--eldoc-function (callback &rest _ignored)
+  "Provide non-blocking 1-line `eldoc' docs for `vice' buffers.
+In `vice-asm-mode', returns cached opcode summaries and optionally triggers
+one async `explain_opcode' RPC when CALLBACK is non-nil.  In source buffers,
+returns cached instruction/cost or elided-line summaries synchronously."
+  (if (derived-mode-p 'vice-asm-mode)
+      (let ((mnem (vice--asm-mnemonic-at-point)))
+        (when mnem
+          (let* ((src-buf vice--source-buffer)
+                 (last-res (and (buffer-live-p src-buf)
+                                (buffer-local-value 'vice--last-result src-buf)))
+                 (comp-info (and last-res (alist-get 'compiler last-res)))
+                 (resolved-cid (and comp-info (alist-get 'id comp-info)))
+                 (resolved-target (and comp-info (alist-get 'target comp-info)))
+                 (cid (or (and (stringp resolved-cid)
+                               (not (string-empty-p resolved-cid))
+                               resolved-cid)
+                          (and (buffer-live-p src-buf)
+                               (buffer-local-value 'vice--compiler-id src-buf))
+                          "auto"))
+                 (target (and (stringp resolved-target)
+                              (not (string-empty-p resolved-target))
+                              resolved-target))
+                 (key (list cid (or target "") (downcase mnem)))
+                 (cached (gethash key vice--opcode-cache :miss)))
+            (cond
+             ((eq cached :not-found) nil)
+             ((stringp cached) cached)
+             ((and vice--process
+                   (process-live-p vice--process)
+                   (not (gethash key vice--opcode-inflight)))
+              (puthash key t vice--opcode-inflight)
+              (let* ((params `((mnemonic . ,mnem)
+                               (arch . "auto")
+                               (compiler_id . ,cid)
+                               ,@(when target `((target . ,target)))))
+                     (req-id (vice--rpc-request
+                              "explain_opcode"
+                              params
+                              (lambda (result err)
+                                (remhash key vice--opcode-inflight)
+                                (unless err
+                                  (let ((summary (vice--format-opcode-summary mnem result)))
+                                    (vice--cache-opcode-summary key (or summary :not-found))
+                                    (when (and callback summary)
+                                      (funcall callback summary))))))))
+                (and callback req-id t)))
+             (t nil)))))
+    (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
+      (vice--eldoc-source-summary (line-number-at-pos)))))
+
+(defun vice--eldoc-function-legacy ()
+  "Emacs 27.1 `eldoc-documentation-function' adapter."
+  (let ((res (vice--eldoc-function nil)))
+    (and (stringp res) res)))
+
+(defun vice--install-eldoc ()
+  "Register `vice' documentation hook compatibly on Emacs 27.1+."
+  (if (>= emacs-major-version 28)
+      (add-hook 'eldoc-documentation-functions #'vice--eldoc-function nil t)
+    (unless (and (boundp 'eldoc-documentation-function)
+                 (eq eldoc-documentation-function #'vice--eldoc-function-legacy))
+      (setq vice--prev-eldoc-function
+            (and (boundp 'eldoc-documentation-function) eldoc-documentation-function)))
+    (setq-local eldoc-documentation-function #'vice--eldoc-function-legacy)))
+
+(defun vice--remove-eldoc ()
+  "Unregister `vice' documentation hook compatibly on Emacs 27.1+."
+  (if (>= emacs-major-version 28)
+      (remove-hook 'eldoc-documentation-functions #'vice--eldoc-function t)
+    (when (and (boundp 'eldoc-documentation-function)
+               (eq eldoc-documentation-function #'vice--eldoc-function-legacy))
+      (setq-local eldoc-documentation-function vice--prev-eldoc-function))))
+
+(defun vice--store-source-cost (src-buf report)
+  "Index `source_cost' RPC REPORT into SRC-BUF's local cache."
+  (when (and (buffer-live-p src-buf) (eq (alist-get 'ok report) t))
+    (let ((lines-tbl (make-hash-table :test 'eql))
+          (elided-tbl (make-hash-table :test 'eql)))
+      (dolist (entry (alist-get 'lines report))
+        (let ((ln (alist-get 'line entry))
+              (fid (or (alist-get 'file_id entry) 0)))
+          (when (and (integerp ln) (> ln 0) (= fid 0))
+            (puthash ln entry lines-tbl))))
+      (dolist (ln (alist-get 'elided_lines report))
+        (when (and (integerp ln) (> ln 0))
+          (puthash ln t elided-tbl)))
+      (with-current-buffer src-buf
+        (setq vice--source-cost-cache
+              `((lines . ,lines-tbl) (elided . ,elided-tbl)))))))
+
+(defun vice--fetch-source-cost (src-buf asm-buf seq)
+  "Asynchronously request `source_cost' for SRC-BUF guarded by SEQ."
+  (when (and (buffer-live-p src-buf) vice--process (process-live-p vice--process))
+    (let* ((pane-id (format "emacs-%s" (buffer-name src-buf)))
+           (text (with-current-buffer src-buf
+                   (buffer-substring-no-properties (point-min) (point-max))))
+           (params `((pane_id . ,pane-id)
+                     (file_id . 0)
+                     ,@(when (<= (string-bytes text) vice--max-elided-source-bytes)
+                         `((source_text . ,text))))))
+      (vice--rpc-request
+       "source_cost"
+       params
+       (lambda (report err)
+         (when (and (not err)
+                    (buffer-live-p src-buf)
+                    (buffer-live-p asm-buf)
+                    (= seq (buffer-local-value 'vice--compile-seq src-buf))
+                    (eq asm-buf (buffer-local-value 'vice--asm-buffer src-buf)))
+           (vice--store-source-cost src-buf report)))))))
 
 (defun vice--make-line-overlay (line face-or-color)
   "Create a full-line background overlay at 1-based LINE with FACE-OR-COLOR.
@@ -445,6 +1015,79 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
       (vice--record-process-exit event uptime)
       (vice--fail-all-pending (format "vice serve exited: %s" (string-trim event))))))
 
+(defun vice--windows-store-stub-p (path)
+  "Return non-nil when PATH points to a Windows Store Python alias stub."
+  (and (stringp path)
+       (let ((case-fold-search t))
+         (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" path))))
+
+(defun vice--python-candidates ()
+  "Return ordered Python command prefixes to probe on the current OS."
+  (if (eq system-type 'windows-nt)
+      '(("py" "-3") ("python") ("python3"))
+    '(("python3") ("python"))))
+
+(defun vice--probe-python-candidate (cmd-prefix)
+  "Probe Python CMD-PREFIX for version >= 3.11 and `vice_core' availability.
+Returns a plist with `:cmd', `:version', and `:has-vice-core', or nil."
+  (let ((resolved (executable-find (car cmd-prefix))))
+    (when (and resolved (not (vice--windows-store-stub-p resolved)))
+      (let* ((probe-code
+              (concat
+               "import sys, importlib.util; "
+               "print('%d.%d|%d' % (sys.version_info[0], sys.version_info[1], "
+               "1 if importlib.util.find_spec('vice_core') else 0))"))
+             (args (append (cdr cmd-prefix) (list "-P" "-c" probe-code)))
+             (default-directory (or (file-name-directory resolved) invocation-directory))
+             (process-environment (cons "PYTHONSAFEPATH=1" process-environment)))
+        (with-temp-buffer
+          (let ((status (condition-case nil
+                            (apply #'call-process resolved nil '(t nil) nil args)
+                          (error nil))))
+            (when (eql status 0)
+              (let ((lines (nreverse (split-string (buffer-string) "\r?\n" t "[ \t]+"))))
+                (cl-loop for line in lines
+                         when (string-match "\\`\\([0-9]+\\)\\.\\([0-9]+\\)|\\([01]\\)\\'" line)
+                         return (let ((major (string-to-number (match-string 1 line)))
+                                      (minor (string-to-number (match-string 2 line)))
+                                      (has-core (string= (match-string 3 line) "1")))
+                                  (when (or (> major 3) (and (= major 3) (>= minor 11)))
+                                    (list :cmd (append (list resolved)
+                                                       (cdr cmd-prefix)
+                                                       '("-P" "-m" "vice_core" "serve"))
+                                          :version (format "%d.%d" major minor)
+                                          :has-vice-core has-core))))))))))))
+
+(defun vice--resolve-command ()
+  "Resolve the command used to launch `vice serve'.
+Uses `vice-command' when customized; otherwise tries `vice' on `PATH'
+and falls back to Python 3.11+ running `-P -m vice_core serve'."
+  (if (and vice-command (not (equal vice-command '("vice" "serve"))))
+      (list :cmd vice-command :python-fallback nil)
+    (let ((vice-exe (executable-find "vice")))
+      (if (and vice-exe (not (vice--windows-store-stub-p vice-exe)))
+          (list :cmd (list vice-exe "serve") :python-fallback nil)
+        (let ((found nil)
+              (python-without-core nil))
+          (dolist (candidate (vice--python-candidates))
+            (unless found
+              (let ((info (vice--probe-python-candidate candidate)))
+                (when info
+                  (if (plist-get info :has-vice-core)
+                      (setq found info)
+                    (unless python-without-core
+                      (setq python-without-core info)))))))
+          (cond
+           (found
+            (list :cmd (plist-get found :cmd) :python-fallback t))
+           (python-without-core
+            (error
+             "vice engine not found: Python %s detected without `vice_core'; run `pip install vice-core' or customize `vice-command'"
+             (plist-get python-without-core :version)))
+           (t
+            (error
+             "vice engine not found: install `vice-core' with Python 3.11+ or customize `vice-command'"))))))))
+
 (defun vice--ensure-process ()
   "Return live `vice serve' process, starting one if necessary."
   (unless (and vice--process (process-live-p vice--process))
@@ -458,15 +1101,24 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
     (setq vice--rx-buffer "")
     (setq vice--process-start-time (float-time))
     (condition-case err
-        (setq vice--process
-              (make-process
-               :name "vice-serve"
-               :command vice-command
-               :connection-type 'pipe
-               :coding 'utf-8-unix
-               :noquery t
-               :filter #'vice--process-filter
-               :sentinel #'vice--process-sentinel))
+        (let* ((resolved (vice--resolve-command))
+               (cmd (plist-get resolved :cmd))
+               (default-directory
+                (or (and (stringp (car-safe cmd))
+                         (file-name-directory (car cmd)))
+                    temporary-file-directory))
+               (process-environment (if (plist-get resolved :python-fallback)
+                                        (cons "PYTHONSAFEPATH=1" process-environment)
+                                      process-environment)))
+          (setq vice--process
+                (make-process
+                 :name "vice-serve"
+                 :command cmd
+                 :connection-type 'pipe
+                 :coding 'utf-8-unix
+                 :noquery t
+                 :filter #'vice--process-filter
+                 :sentinel #'vice--process-sentinel)))
       (error
        (setq vice--process nil)
        (vice--record-process-exit "spawn failed" 0.0)
@@ -513,9 +1165,11 @@ When CALLBACK is non-nil, call it with the updated choice list."
              (message "vice list_compilers error: %s" (or (alist-get 'message err) err)))
          (let ((entries (alist-get 'compilers result))
                (ids nil))
+           (clrhash vice--cached-compiler-entries)
            (dolist (entry entries)
              (let ((cid (alist-get 'id entry)))
                (when (and (stringp cid) (not (string-empty-p cid)))
+                 (puthash cid entry vice--cached-compiler-entries)
                  (push cid ids))))
            (setq vice--cached-compilers (nreverse ids))
            (when (functionp callback)
@@ -538,26 +1192,44 @@ When CALLBACK is non-nil, call it with the updated choice list."
         (demangle . ,(if vice-demangle t :false))))))
 
 (defun vice--render-result (src-buf asm-buf result)
-  "Render `compile' RPC RESULT into read-only ASM-BUF and paint sync overlays."
+  "Render `compile' RPC RESULT into read-only ASM-BUF and paint sync overlays.
+When RESULT reports failure (`ok' is `:false') with no lines after prior
+output was rendered, retain previous output and dim it as stale."
   (when (buffer-live-p asm-buf)
     (let* ((lines (alist-get 'lines result))
            (mappings (alist-get 'mappings result))
            (src-to-asm (alist-get 'source_to_asm mappings))
            (diags (alist-get 'diagnostics result))
-           (text (if lines
-                     (mapconcat (lambda (ln) (or (alist-get 'text ln) "")) lines "\n")
-                   (if diags
-                       (mapconcat (lambda (d)
-                                    (format "; %s" (or (alist-get 'message d) "error")))
-                                  diags "\n")
-                     "; (no output)"))))
-      (with-current-buffer asm-buf
-        (let ((inhibit-read-only t)
-              (pos (point)))
-          (erase-buffer)
-          (insert text "\n")
-          (goto-char (min pos (point-max)))))
-      (vice--apply-sync-overlays src-buf asm-buf src-to-asm))))
+           (has-prev (buffer-local-value 'vice--has-rendered-output asm-buf))
+           (explicit-fail (eq (alist-get 'ok result) :false)))
+      (if (and explicit-fail (null lines) has-prev)
+          (let ((reason (or (and diags (alist-get 'message (car diags)))
+                            "compile error")))
+            (vice--set-stale asm-buf t reason))
+        (let ((text (if lines
+                        (mapconcat (lambda (ln) (or (alist-get 'text ln) "")) lines "\n")
+                      (if diags
+                          (mapconcat (lambda (d)
+                                       (format "; %s" (or (alist-get 'message d) "error")))
+                                     diags "\n")
+                        "; (no output)"))))
+          (with-current-buffer asm-buf
+            (let ((inhibit-read-only t)
+                  (pos (point)))
+              (erase-buffer)
+              (insert text "\n")
+              (goto-char (min pos (point-max))))
+            (setq vice--has-rendered-output (not (null lines))))
+          (vice--set-stale asm-buf nil)
+          (when (buffer-live-p src-buf)
+            (with-current-buffer src-buf
+              (setq vice--last-result (if lines result nil)
+                    vice--source-cost-cache nil)))
+          (vice--update-line-maps src-buf asm-buf mappings)
+          (vice--apply-sync-overlays src-buf asm-buf src-to-asm)
+          (when (buffer-live-p src-buf)
+            (with-current-buffer src-buf
+              (vice--cursor-sync-update t))))))))
 
 (defun vice--format-explain-result (mnemonic result)
   "Format `explain_opcode' RPC RESULT for MNEMONIC, handling JSON `:false'."
@@ -607,18 +1279,110 @@ When CALLBACK is non-nil, call it with the updated choice list."
                     (= seq (buffer-local-value 'vice--compile-seq src-buf))
                     (eq asm-buf (buffer-local-value 'vice--asm-buffer src-buf)))
            (if err
-               (message "vice error: %s" (or (alist-get 'message err) err))
-             (vice--render-result src-buf asm-buf result))))))))
+               (let ((msg (or (alist-get 'message err) (format "%s" err))))
+                 (when (buffer-local-value 'vice--has-rendered-output asm-buf)
+                   (vice--set-stale asm-buf t msg))
+                 (message "vice error: %s" msg))
+             (vice--render-result src-buf asm-buf result)
+             (when (and (alist-get 'lines result)
+                        (not (eq (alist-get 'ok result) :false)))
+               (vice--fetch-source-cost src-buf asm-buf seq)))))))))
+
+(defun vice--compiler-annotation (compiler-id)
+  "Return completion annotation describing COMPILER-ID availability and target."
+  (let ((entry (gethash compiler-id vice--cached-compiler-entries)))
+    (if (not entry)
+        ""
+      (let ((avail (alist-get 'available entry))
+            (target (alist-get 'target entry)))
+        (cond
+         ((eq avail t)
+          (if (and (stringp target) (not (string-empty-p target)))
+              (format "  [available · %s]" target)
+            "  [available]"))
+         ((eq avail :false)
+          "  [not installed]")
+         (t ""))))))
+
+(defun vice--compiler-completion-table (candidates)
+  "Return a completion table over CANDIDATES with compiler annotations."
+  (lambda (str pred action)
+    (if (eq action 'metadata)
+        '(metadata (annotation-function . vice--compiler-annotation))
+      (complete-with-action action candidates str pred))))
+
+(defun vice--split-flags (flags)
+  "Split compiler FLAGS string into argv tokens without mangling backslashes."
+  (let ((tokens nil)
+        (buf nil)
+        (in-quote nil)
+        (in-token nil)
+        (len (length (or flags "")))
+        (i 0))
+    (while (< i len)
+      (let ((ch (aref flags i)))
+        (cond
+         ((eq in-quote ?')
+          (if (eq ch ?')
+              (setq in-quote nil)
+            (push ch buf))
+          (setq i (1+ i)))
+         ((eq in-quote ?\")
+          (cond
+           ((eq ch ?\")
+            (setq in-quote nil)
+            (setq i (1+ i)))
+           ((and (eq ch ?\\)
+                 (< (1+ i) len)
+                 (memq (aref flags (1+ i)) '(?\" ?\\)))
+            (push (aref flags (1+ i)) buf)
+            (setq i (+ i 2)))
+           (t
+            (push ch buf)
+            (setq i (1+ i)))))
+         ((memq ch '(?\s ?\t ?\n ?\r))
+          (when in-token
+            (push (apply #'string (nreverse buf)) tokens)
+            (setq buf nil
+                  in-token nil))
+          (setq i (1+ i)))
+         ((memq ch '(?' ?\"))
+          (setq in-quote ch
+                in-token t
+                i (1+ i)))
+         (t
+          (push ch buf)
+          (setq in-token t
+                i (1+ i))))))
+    (when in-token
+      (push (apply #'string (nreverse buf)) tokens))
+    (nreverse tokens)))
+
+(defun vice--join-flags (args)
+  "Format compiler ARGS list as an editable flag string for `vice-set-flags'."
+  (mapconcat
+   (lambda (arg)
+     (if (or (string-empty-p arg) (string-match-p "[ \t\n\r'\"]" arg))
+         (let* ((esc (replace-regexp-in-string "\\(\\\\*\\)\"" "\\1\\1\\\\\"" arg t))
+                (esc (replace-regexp-in-string "\\\\+\\'" "\\&\\&" esc t)))
+           (format "\"%s\"" esc))
+       arg))
+   args
+   " "))
 
 ;;;###autoload
 (defun vice-open (&optional compiler-id)
   "Open a side-by-side `vice' compiler output pane for the current buffer.
-With optional COMPILER-ID, select that compiler adapter."
+Without a prefix argument, open immediately using `vice-default-compiler'.
+With a prefix argument (`C-u M-x vice-open'), prompt for COMPILER-ID with
+availability and target annotations."
   (interactive
-   (list (completing-read
-          (format "Compiler (%s): " vice-default-compiler)
-          (vice--compiler-choices)
-          nil nil nil nil vice-default-compiler)))
+   (list (if current-prefix-arg
+             (completing-read
+              (format "Compiler (%s): " vice-default-compiler)
+              (vice--compiler-completion-table (vice--compiler-choices))
+              nil nil nil nil vice-default-compiler)
+           vice-default-compiler)))
   (let* ((src-buf (current-buffer))
          (cid (if (and compiler-id (not (string-empty-p compiler-id)))
                   compiler-id
@@ -626,21 +1390,34 @@ With optional COMPILER-ID, select that compiler adapter."
          (asm-name (format "*vice: %s*" (buffer-name src-buf)))
          (asm-buf (get-buffer-create asm-name)))
     (with-current-buffer asm-buf
+      (vice--set-stale asm-buf nil)
+      (vice--clear-cursor-sync-overlays asm-buf)
+      (vice--clear-overlays asm-buf)
       (vice-asm-mode)
       (setq vice--source-buffer src-buf)
       (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t))
     (setq vice--compiler-id cid)
     (setq vice--asm-buffer asm-buf)
-    (add-hook 'after-change-functions #'vice--schedule-compile nil t)
-    (add-hook 'kill-buffer-hook #'vice--on-kill-buffer nil t)
+    (vice-mode 1)
     (display-buffer-in-side-window asm-buf '((side . right) (slot . 0) (window-width . 0.5)))
     (vice-compile)))
 
 ;;;###autoload
 (defun vice-set-flags (flags)
   "Set compiler FLAGS string for the current buffer and recompile."
-  (interactive "sCompiler flags: ")
-  (setq vice--extra-args (split-string-and-unquote flags))
+  (interactive
+   (list (read-string "Compiler flags: "
+                      (vice--join-flags vice--extra-args)
+                      'vice-flags-history)))
+  (setq vice-flags-history
+        (cl-remove-if
+         (lambda (entry)
+           (or (not (stringp entry))
+               (> (length entry) vice--flags-history-entry-max)))
+         vice-flags-history))
+  (when (> (length vice-flags-history) vice--flags-history-max)
+    (setq vice-flags-history (cl-subseq vice-flags-history 0 vice--flags-history-max)))
+  (setq vice--extra-args (vice--split-flags flags))
   (when (and vice--asm-buffer (buffer-live-p vice--asm-buffer))
     (vice-compile)))
 
@@ -689,9 +1466,20 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
                   (cancel-timer vice--debounce-timer)
                   (setq vice--debounce-timer nil))
                 (remove-hook 'after-change-functions #'vice--schedule-compile t)
+                (remove-hook 'post-command-hook #'vice--cursor-sync-post-command t)
                 (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
+                (vice--remove-eldoc)
+                (vice--clear-cursor-sync-overlays src-buf)
                 (vice--clear-overlays src-buf)
-                (setq vice--asm-buffer nil))
+                (setq vice--asm-buffer nil
+                      vice--last-result nil
+                      vice--source-cost-cache nil
+                      vice--src-to-asm-map nil
+                      vice--mapped-min-line nil
+                      vice--mapped-max-line nil
+                      vice--last-sync-line nil)
+                (when (bound-and-true-p vice-mode)
+                  (vice-mode -1)))
             (setq vice--closing nil)))))
     (when (buffer-live-p asm-buf)
       (with-current-buffer asm-buf
@@ -699,9 +1487,16 @@ When FROM-KILL-HOOK is non-nil, avoids re-killing the buffer being killed."
           (setq vice--closing t)
           (unwind-protect
               (progn
+                (remove-hook 'post-command-hook #'vice--cursor-sync-post-command t)
                 (remove-hook 'kill-buffer-hook #'vice--on-kill-buffer t)
+                (vice--remove-eldoc)
+                (vice--set-stale asm-buf nil)
+                (vice--clear-cursor-sync-overlays asm-buf)
                 (vice--clear-overlays asm-buf)
-                (setq vice--source-buffer nil)
+                (setq vice--source-buffer nil
+                      vice--asm-to-src-map nil
+                      vice--has-rendered-output nil
+                      vice--last-sync-line nil)
                 (unless (and from-kill-hook (eq asm-buf trigger-buf))
                   (kill-buffer asm-buf)))
             (setq vice--closing nil)))))))

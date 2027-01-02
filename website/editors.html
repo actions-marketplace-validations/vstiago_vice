@@ -520,7 +520,7 @@
         <li><a class="toc-sub" href="#vscode-security">Security &amp; Trust</a></li>
         <li><a href="#emacs">3. Emacs (27.1+)</a></li>
         <li><a class="toc-sub" href="#emacs-install">Install &amp; Prerequisites</a></li>
-        <li><a class="toc-sub" href="#emacs-commands">Commands (7)</a></li>
+        <li><a class="toc-sub" href="#emacs-commands">Commands &amp; Mode (8)</a></li>
         <li><a class="toc-sub" href="#emacs-options">Customization (7)</a></li>
         <li><a class="toc-sub" href="#emacs-safety">Safety &amp; Backoff</a></li>
         <li><a href="#troubleshooting">4. Troubleshooting</a></li>
@@ -588,19 +588,19 @@
               <tr>
                 <td>Register family &amp; LLVM SSA highlighting</td>
                 <td class="yes">Yes</td>
-                <td class="yes">Yes</td>
+                <td class="yes">Yes (function-scoped, RISC-V/AMDGPU)</td>
                 <td class="no">—</td>
               </tr>
               <tr>
-                <td>Instruction counts (CodeLens / virtual text)</td>
+                <td>Instruction counts &amp; source hover</td>
                 <td class="yes">Yes</td>
-                <td class="yes">Yes (CodeLens)</td>
-                <td class="no">—</td>
+                <td class="yes">Yes (function CodeLens + 0 ms hover)</td>
+                <td class="yes">Yes (<code>eldoc</code>)</td>
               </tr>
               <tr>
                 <td>Source cost heatmap</td>
                 <td class="yes">Yes (<code>:ViceSourceHeat</code>)</td>
-                <td class="yes">Yes</td>
+                <td class="yes">Yes (yields sync tint)</td>
                 <td class="no">—</td>
               </tr>
               <tr>
@@ -671,9 +671,10 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <ul class="vimdoc-list">
                 <li>Move the cursor in either pane to highlight matching source and assembly lines.</li>
                 <li>Hover any opcode (e.g. <code>imul</code>, <code>lea</code>, <code>vaddps</code>) for offline ISA docs (326 opcodes across 9 ISAs).</li>
-                <li>Click any register or SSA value (e.g. <code>eax</code>, <code>r8d</code>, <code>%0</code>) to highlight all occurrences.</li>
+                <li>Click any register or SSA value (e.g. <code>eax</code>, <code>r8d</code>, <code>a0</code>, <code>v[0:3]</code>, <code>%0</code>) to highlight occurrences inside the enclosing function (x86-64, ARM64, RISC-V, AMDGPU).</li>
                 <li>Press <code>Ctrl+K Alt+F</code> (<code>Cmd+K Alt+F</code>) for <strong><code>Vice: Set Compiler Flags</code></strong> or <code>Ctrl+K Shift+V</code> (<code>Cmd+K Shift+V</code>) for <strong><code>Vice: Compare Two Compilers / Flags</code></strong> (e.g. <code>-O0 vs -O3</code> or <code>clang -O2 vs gcc -O2</code>).</li>
-                <li>Toggle inline overlays with <strong><code>Vice: Toggle Instruction Count CodeLens</code></strong>, <strong><code>Vice: Toggle Source Cost Heatmap</code></strong>, and <strong><code>Vice: Toggle Remarks</code></strong>.</li>
+                <li>Hover any source line with an open <code>vice</code> pane for an instant 0 ms preview of emitted instructions (counts, optional cached cost, <strong>Reveal in Assembly</strong>, and <strong>Compare vs -O0</strong>).</li>
+                <li>Toggle inline overlays with <strong><code>Vice: Toggle Function CodeLens</code></strong>, <strong><code>Vice: Toggle Source Cost Heatmap</code></strong>, and <strong><code>Vice: Toggle Remarks</code></strong>.</li>
               </ul>
             </li>
           </ol>
@@ -794,67 +795,67 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-vice-open">vice.open</a>
             </div>
             <div class="entry-body">
-              <p>Opens a read-only <code>vice://</code> side pane for the active editor using <code>vice.defaultCompiler</code>, recompiling asynchronously on edits with debounce, 16-color sync highlights, diagnostics, and opcode hover.</p>
+              <p>Opens a read-only <code>vice://</code> side pane in a deterministic adjacent column using <code>vice.defaultCompiler</code>, recompiling asynchronously on edits with debounce, 16-color sync highlights, diagnostics, and opcode hover. Active panes carry across file/directory renames and untitled-to-saved transitions, and silently re-attach open <code>vice://</code> tabs without stealing focus when <code>vice</code> activates after a window reload (command-only <code>activationEvents</code>, no eager startup).</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-compare" data-search="vice.compare vice: compare two compilers flags diff semantic">
+          <article class="doc-entry cmd-entry" id="cmd-vice-compare" data-search="vice.compare vice: compare two compilers flags diff semantic git head">
             <div class="entry-head">
               <code class="entry-sig">Vice: Compare Two Compilers / Flags</code>
               <a class="vimdoc-tag" href="#cmd-vice-compare">vice.compare</a>
             </div>
             <div class="entry-body">
-              <p>Prompts for <code>&lt;left&gt; vs &lt;right&gt;</code> (for example <code>-O0 vs -O2</code> or <code>clang -O2 vs gcc -O2</code>), opens two synchronized mirrors in adjacent columns, and overlays server-cached label-normalized <code>+</code>/<code>-</code>/<code>~</code> semantic diff markers.</p>
+              <p>Opens a 2-step QuickPick with presets (<code>-O0 vs -O3</code>, <code>-O0 vs -O2</code>, availability-checked <code>clang vs gcc</code>, and <code>Current vs Git HEAD</code> via <code>git_snapshot</code>), a step-by-step compiler picker, and a <code>Custom expression…</code> fallback. Reuses two synchronized mirrors and overlays server-cached label-normalized <code>+</code>/<code>-</code>/<code>~</code> semantic diff markers.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-set-flags" data-search="vice.setflags vice: set compiler flags recompile">
+          <article class="doc-entry cmd-entry" id="cmd-vice-set-flags" data-search="vice.setflags vice: set compiler flags recompile action hub history">
             <div class="entry-head">
               <code class="entry-sig">Vice: Set Compiler Flags</code>
               <a class="vimdoc-tag" href="#cmd-vice-set-flags">vice.setFlags</a>
             </div>
             <div class="entry-body">
-              <p>Updates space-separated compiler flags (e.g. <code>-O3 -march=native</code>) for the focused <code>vice://</code> pane or all panes attached to the active source file and triggers an immediate recompile.</p>
+              <p>Updates compiler flags (quote-aware, Windows backslash-safe) with user-scoped MRU flag history stored in <code>globalState</code> and triggers an immediate recompile. Clicking the status bar pill (e.g. <code>clang &middot; -O2</code>) also opens the full Action Hub QuickPick for optimization levels, compiler switching, flags, and toggles.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-trust-config" data-search="vice.trustconfig vice: trust project config .vice.toml compile_commands.json sha-256 security">
+          <article class="doc-entry cmd-entry" id="cmd-vice-trust-config" data-search="vice.trustconfig vice: trust project config .vice.toml compile_commands.json sha-256 security discover_untrusted">
             <div class="entry-head">
               <code class="entry-sig">Vice: Trust Project Config (.vice.toml / compile_commands.json)</code>
               <a class="vimdoc-tag" href="#cmd-vice-trust-config">vice.trustConfig</a>
             </div>
             <div class="entry-body">
-              <p>Opens a file picker to approve a repository <code>.vice.toml</code> or <code>compile_commands.json</code> via the TOCTOU-free SHA-256 <code>WorkspaceTrustStore</code> (<code>trust</code> RPC). Any later edit to the file automatically revokes trust until re-approved.</p>
+              <p>Shows a QuickPick of repository <code>.vice.toml</code> and <code>compile_commands.json</code> files found via <code>discover_untrusted</code> (with a <code>Browse file…</code> fallback) to approve them in the TOCTOU-free SHA-256 <code>WorkspaceTrustStore</code> (<code>trust</code> RPC). Opening a <code>vice://</code> output pane for a saved file with untrusted config also shows a 1-time non-blocking banner (<code>Trust &amp; Use</code> when all files are shown, or <code>Review &amp; Trust…</code> when truncated, plus <code>Pick Different Build</code> and <code>Ignore</code>). Any later edit to the file automatically revokes trust until re-approved.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-metrics" data-search="vice.togglemetrics vice: toggle instruction count codelens insns">
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-metrics" data-search="vice.togglemetrics vice: toggle function codelens insns basic blocks focus">
             <div class="entry-head">
-              <code class="entry-sig">Vice: Toggle Instruction Count CodeLens</code>
+              <code class="entry-sig">Vice: Toggle Function CodeLens</code>
               <a class="vimdoc-tag" href="#cmd-vice-toggle-metrics">vice.toggleMetrics</a>
             </div>
             <div class="entry-body">
-              <p>Toggles <code>[N insns]</code> CodeLens badges above mapped primary source lines for the active compilation.</p>
+              <p>Toggles clickable function-level CodeLens (<code>N insns &middot; M BB | Focus</code>, backed by <code>pane_symbols</code>) above compiled functions. Clicking jumps directly to that function in the <code>vice://</code> output pane. Per-line instruction counts live in the 0 ms source-line hover and optional Source Cost Heatmap.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-source-heat" data-search="vice.togglesourceheat vice: toggle source cost heatmap source_cost">
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-source-heat" data-search="vice.togglesourceheat vice: toggle source cost heatmap source_cost mutual exclusion">
             <div class="entry-head">
               <code class="entry-sig">Vice: Toggle Source Cost Heatmap</code>
               <a class="vimdoc-tag" href="#cmd-vice-toggle-source-heat">vice.toggleSourceHeat</a>
             </div>
             <div class="entry-body">
-              <p>Fetches per-source-line cost data via the <code>source_cost</code> RPC and toggles gutter/overview-ruler heat plus <code>[N insns &middot; Bc &middot; Kc]</code> after-line badges on the source buffer.</p>
+              <p>Fetches per-source-line cost data via the <code>source_cost</code> RPC and toggles gutter/overview-ruler heat with a unified EOL badge. Automatically yields full-line 16-color sync fill on the source editor (demoting unheated mapped lines to subtle left borders while keeping the assembly pane synced) and shows a <code>heat</code> indicator in the status bar pill.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-remarks" data-search="vice.toggleremarks vice: toggle remarks optimization missed passed analysis all off">
+          <article class="doc-entry cmd-entry" id="cmd-vice-toggle-remarks" data-search="vice.toggleremarks vice: toggle remarks optimization missed passed analysis all off unified eol">
             <div class="entry-head">
               <code class="entry-sig">Vice: Toggle Remarks</code>
               <a class="vimdoc-tag" href="#cmd-vice-toggle-remarks">vice.toggleRemarks</a>
             </div>
             <div class="entry-body">
-              <p>Toggles structured compiler optimization remarks (Clang optimization records, GCC <code>-fopt-info</code>, rustc <code>-C remark</code>) between <code>off</code> and <code>vice.remarksDefault</code>, rendering italic after-line annotations (missed &gt; passed &gt; analysis, <code>(+N)</code> for extras) with the full list on hover.</p>
+              <p>Toggles structured compiler optimization remarks (Clang optimization records, GCC <code>-fopt-info</code>, rustc <code>-C remark</code>) between <code>off</code> and <code>vice.remarksDefault</code>. Active remark and Source Cost Heatmap badges merge into a single coordinated end-of-line annotation joined with <code> &middot; </code> (missed &gt; passed &gt; analysis &gt; neutral, <code>(+N)</code> for extras) with combined hover details.</p>
             </div>
           </article>
 
@@ -932,13 +933,13 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
             </div>
           </article>
 
-          <article class="doc-entry opt-entry" id="opt-vscode-showmetrics" data-search="vice.showmetrics codelens instruction counts">
+          <article class="doc-entry opt-entry" id="opt-vscode-showmetrics" data-search="vice.showmetrics codelens function instruction counts basic blocks focus">
             <div class="entry-head">
               <code class="entry-sig">vice.showMetrics</code>
               <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>false</code></span></span>
             </div>
             <div class="entry-body">
-              <p>Show <code>[N insns]</code> CodeLens instruction counts above mapped source lines on activation.</p>
+              <p>Show clickable function-level CodeLens (instruction count, basic blocks, <code>Focus</code>) above compiled functions on activation.</p>
             </div>
           </article>
 
@@ -1021,13 +1022,23 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
         <div class="doc-subsection" id="emacs-commands">
           <h3>Emacs Commands</h3>
 
-          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-open" data-search="m-x vice-open emacs open side window compiler completion">
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-open" data-search="m-x vice-open emacs open side window compiler completion prefix annotation">
             <div class="entry-head">
               <code class="entry-sig">M-x vice-open</code>
               <a class="vimdoc-tag" href="#cmd-emacs-vice-open">vice-open</a>
             </div>
             <div class="entry-body">
-              <p>Prompts for a compiler ID/alias via <code>completing-read</code> (defaulting to <code>vice-default-compiler</code>), opens a read-only <code>*vice: &lt;buffer&gt;*</code> side window, installs 16-color light/dark-aware sync overlays, and recompiles automatically on idle edits.</p>
+              <p>Opens a read-only <code>*vice: &lt;buffer&gt;*</code> side window immediately with <code>vice-default-compiler</code>, enables <code>vice-mode</code>, installs 16-color light/dark-aware sync overlays and <code>vice-cursor-sync</code> cursor tracking, and recompiles automatically on idle edits. Pass a prefix arg (<code>C-u M-x vice-open</code>) to pick a compiler with availability and target annotations via <code>completing-read</code>.</p>
+            </div>
+          </article>
+
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-mode" data-search="vice-mode vice-command-map minor mode prefix keymap no c-c default">
+            <div class="entry-head">
+              <code class="entry-sig">vice-mode / vice-command-map</code>
+              <a class="vimdoc-tag" href="#cmd-emacs-vice-mode">vice-mode</a>
+            </div>
+            <div class="entry-body">
+              <p>Minor mode (<code>" vice"</code> lighter) active in source buffers linked to a <code>vice</code> pane, registering idle compile, <code>eldoc</code> (Emacs 27.1+ safe), and bidirectional cursor sync hooks. <code>vice-mode-map</code> stays empty by default (no <code>C-c &lt;letter&gt;</code> bindings); opt in explicitly with <code>(global-set-key (kbd "C-c v") vice-command-map)</code>.</p>
             </div>
           </article>
 
@@ -1037,17 +1048,17 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-emacs-vice-compile">vice-compile</a>
             </div>
             <div class="entry-body">
-              <p>Manually triggers an immediate recompile of the current source buffer into its linked <code>*vice: ...*</code> pane.</p>
+              <p>Manually triggers an immediate recompile of the current source buffer into its linked <code>*vice: ...*</code> pane. Transient compile errors retain prior output dimmed with <code>vice-stale-face</code> and mark the mode-line/header-line <code>(stale)</code> until the next successful compile.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-set-flags" data-search="m-x vice-set-flags emacs compiler flags recompile">
+          <article class="doc-entry cmd-entry" id="cmd-emacs-vice-set-flags" data-search="m-x vice-set-flags emacs compiler flags recompile history windows backslash">
             <div class="entry-head">
               <code class="entry-sig">M-x vice-set-flags</code>
               <a class="vimdoc-tag" href="#cmd-emacs-vice-set-flags">vice-set-flags</a>
             </div>
             <div class="entry-body">
-              <p>Prompts for compiler flags (parsed via <code>split-string-and-unquote</code>), stores them buffer-locally, and recompiles immediately when a pane is open.</p>
+              <p>Pre-fills existing flags with dedicated <code>vice-flags-history</code>, splits tokens without mangling Windows backslashes, stores them buffer-locally, and recompiles immediately when a pane is open.</p>
             </div>
           </article>
 
@@ -1057,7 +1068,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-emacs-vice-explain-opcode">vice-explain-opcode</a>
             </div>
             <div class="entry-body">
-              <p>Queries offline ISA documentation (326 opcodes across 9 ISAs) via the <code>explain_opcode</code> RPC, defaulting to the symbol at point.</p>
+              <p>Queries offline ISA documentation (326 opcodes across 9 ISAs) via the <code>explain_opcode</code> RPC, defaulting to the symbol at point. Cached 1-line opcode summaries also appear automatically via <code>eldoc</code> in <code>vice-asm-mode</code>.</p>
             </div>
           </article>
 
@@ -1067,7 +1078,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-emacs-vice-refresh-compilers">vice-refresh-compilers</a>
             </div>
             <div class="entry-body">
-              <p>Refreshes the cached compiler ID and alias list used by <code>M-x vice-open</code> completion.</p>
+              <p>Refreshes the cached compiler ID, alias, availability, and target metadata used by <code>C-u M-x vice-open</code> completion.</p>
             </div>
           </article>
 
@@ -1077,7 +1088,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-emacs-vice-close">vice-close</a>
             </div>
             <div class="entry-body">
-              <p>Closes the linked output buffer/window, cancels pending debounce timers, detaches buffer hooks, and clears sync overlays. Works from either the source buffer or the <code>*vice: ...*</code> pane.</p>
+              <p>Closes the linked output buffer/window, cancels pending debounce timers, detaches buffer hooks (<code>after-change-functions</code>, <code>post-command-hook</code>, <code>eldoc</code>), clears sync/cursor-sync/stale overlays, and disables <code>vice-mode</code>. Works from either the source buffer or the <code>*vice: ...*</code> pane.</p>
             </div>
           </article>
 
@@ -1095,13 +1106,13 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
         <div class="doc-subsection" id="emacs-options">
           <h3>Emacs Customization (<code>defcustom</code>)</h3>
 
-          <article class="doc-entry opt-entry" id="opt-emacs-vice-command" data-search="vice-command emacs serve executable risky">
+          <article class="doc-entry opt-entry" id="opt-emacs-vice-command" data-search="vice-command emacs serve executable risky python fallback">
             <div class="entry-head">
               <code class="entry-sig">vice-command</code>
               <span class="opt-meta"><span class="scope-badge">:risky t</span><span>default: <code>'("vice" "serve")</code></span></span>
             </div>
             <div class="entry-body">
-              <p>Command and arguments used to launch the <code>vice serve</code> RPC worker. Marked <code>:risky t</code> so untrusted file-local or dir-local variables cannot override the worker executable.</p>
+              <p>Command and arguments used to launch the <code>vice serve</code> RPC worker. Marked <code>:risky t</code> so untrusted file-local or dir-local variables cannot override the worker executable. When left at the default and <code>vice</code> is not on <code>PATH</code>, falls back safely to Python 3.11+ (<code>-P -m vice_core serve</code> with <code>PYTHONSAFEPATH=1</code>, skipping Windows Store <code>WindowsApps</code> stubs).</p>
             </div>
           </article>
 
@@ -1170,7 +1181,8 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
           <h3>Safety, Crash Backoff &amp; Tests</h3>
           <ul class="vimdoc-list">
             <li><strong>File/dir-local safety</strong>: <code>vice-command</code> is marked <code>:risky t</code> so opening a file in an untrusted repository cannot execute an arbitrary subprocess.</li>
-            <li><strong>Theme adaptation</strong>: Overlay faces (<code>vice-sync-face-1</code>..<code>16</code>) automatically select dark or light backgrounds based on the active Emacs frame.</li>
+            <li><strong>Theme adaptation</strong>: Overlay faces (<code>vice-sync-face-1</code>..<code>16</code>, <code>vice-cursor-sync</code>, and <code>vice-stale-face</code>) automatically adapt to light and dark frame backgrounds.</li>
+            <li><strong>Syntax, navigation &amp; folding</strong>: <code>vice-asm-mode</code> ships linear-time <code>font-lock-defaults</code>, <code>imenu-generic-expression</code> (skipping local labels), and <code>outline-regexp</code> for <code>outline-minor-mode</code>.</li>
             <li><strong>Exponential crash backoff</strong>: After 3 quick consecutive worker exits, restarts back off from 1s up to a 30s cap until the worker responds cleanly or <code>M-x vice-stop</code> resets the counter.</li>
           </ul>
           <div class="code-wrap">
