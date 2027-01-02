@@ -20,7 +20,7 @@ import {
 const EOL_COLORS: Record<EolBadgeKind, { dark: string; light: string; italic: boolean }> = {
   missed: { dark: "#e5a050", light: "#b35900", italic: true },
   passed: { dark: "#8fbf7f", light: "#2e7d32", italic: true },
-  analysis: { dark: "#8b949e", light: "#7a7a7a", italic: true },
+  analysis: { dark: "#8b949e", light: "#57606a", italic: true },
   neutral: { dark: "#8b949e", light: "#57606a", italic: false },
 };
 
