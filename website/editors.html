@@ -799,33 +799,33 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-compare" data-search="vice.compare vice: compare two compilers flags diff semantic">
+          <article class="doc-entry cmd-entry" id="cmd-vice-compare" data-search="vice.compare vice: compare two compilers flags diff semantic git head">
             <div class="entry-head">
               <code class="entry-sig">Vice: Compare Two Compilers / Flags</code>
               <a class="vimdoc-tag" href="#cmd-vice-compare">vice.compare</a>
             </div>
             <div class="entry-body">
-              <p>Prompts for <code>&lt;left&gt; vs &lt;right&gt;</code> (for example <code>-O0 vs -O2</code> or <code>clang -O2 vs gcc -O2</code>), opens two synchronized mirrors in adjacent columns, and overlays server-cached label-normalized <code>+</code>/<code>-</code>/<code>~</code> semantic diff markers.</p>
+              <p>Opens a 2-step QuickPick with presets (<code>-O0 vs -O3</code>, <code>-O0 vs -O2</code>, availability-checked <code>clang vs gcc</code>, and <code>Current vs Git HEAD</code> via <code>git_snapshot</code>), a step-by-step compiler picker, and a <code>Custom expression…</code> fallback. Reuses two synchronized mirrors and overlays server-cached label-normalized <code>+</code>/<code>-</code>/<code>~</code> semantic diff markers.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-set-flags" data-search="vice.setflags vice: set compiler flags recompile">
+          <article class="doc-entry cmd-entry" id="cmd-vice-set-flags" data-search="vice.setflags vice: set compiler flags recompile action hub history">
             <div class="entry-head">
               <code class="entry-sig">Vice: Set Compiler Flags</code>
               <a class="vimdoc-tag" href="#cmd-vice-set-flags">vice.setFlags</a>
             </div>
             <div class="entry-body">
-              <p>Updates space-separated compiler flags (e.g. <code>-O3 -march=native</code>) for the focused <code>vice://</code> pane or all panes attached to the active source file and triggers an immediate recompile.</p>
+              <p>Updates compiler flags (quote-aware, Windows backslash-safe) with user-scoped MRU flag history stored in <code>globalState</code> and triggers an immediate recompile. Clicking the status bar pill (e.g. <code>clang &middot; -O2</code>) also opens the full Action Hub QuickPick for optimization levels, compiler switching, flags, and toggles.</p>
             </div>
           </article>
 
-          <article class="doc-entry cmd-entry" id="cmd-vice-trust-config" data-search="vice.trustconfig vice: trust project config .vice.toml compile_commands.json sha-256 security">
+          <article class="doc-entry cmd-entry" id="cmd-vice-trust-config" data-search="vice.trustconfig vice: trust project config .vice.toml compile_commands.json sha-256 security discover_untrusted">
             <div class="entry-head">
               <code class="entry-sig">Vice: Trust Project Config (.vice.toml / compile_commands.json)</code>
               <a class="vimdoc-tag" href="#cmd-vice-trust-config">vice.trustConfig</a>
             </div>
             <div class="entry-body">
-              <p>Opens a file picker to approve a repository <code>.vice.toml</code> or <code>compile_commands.json</code> via the TOCTOU-free SHA-256 <code>WorkspaceTrustStore</code> (<code>trust</code> RPC). Any later edit to the file automatically revokes trust until re-approved.</p>
+              <p>Shows a QuickPick of repository <code>.vice.toml</code> and <code>compile_commands.json</code> files found via <code>discover_untrusted</code> (with a <code>Browse file…</code> fallback) to approve them in the TOCTOU-free SHA-256 <code>WorkspaceTrustStore</code> (<code>trust</code> RPC). Opening a saved file with untrusted config also shows a 1-time non-blocking banner (<code>Trust &amp; Use</code>, <code>Pick Different Build</code>, <code>Ignore</code>). Any later edit to the file automatically revokes trust until re-approved.</p>
             </div>
           </article>
 
