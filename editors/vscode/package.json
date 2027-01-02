@@ -184,7 +184,7 @@
           {
             "id": "vice.verifyEngine",
             "title": "Verify Engine & Python 3.11+",
-            "description": "The extension bundles the zero-dependency `vice_core` engine and only requires Python 3.11+ (or `vice` on `PATH`). Run a health check to inspect detected compilers and demanglers.\n[Check Health](command:vice.healthCheck)",
+            "description": "The extension bundles the zero-dependency **`vice-core`** engine and only requires Python 3.11+ (or `vice` on `PATH`). Run a health check to inspect detected compilers and demanglers.\n\n[Check Health](command:vice.healthCheck)",
             "media": {
               "markdown": "walkthrough/step1-health.md"
             },
@@ -195,7 +195,7 @@
           {
             "id": "vice.openOutput",
             "title": "Open Live Compiler Output",
-            "description": "Open a supported source file and click the chip icon in the editor toolbar, right-click → **vice**, or press `Ctrl+K V` (`Cmd+K V`). Output panes are automatically highlighted by built-in TextMate grammars.\n[Open Compiler Output](command:vice.open)",
+            "description": "Open a supported source file and click the chip icon in the editor toolbar, right-click → **vice**, or press `Ctrl+K V` (`Cmd+K V`). Output panes are automatically highlighted by built-in TextMate grammars.\n\n[Open Compiler Output](command:vice.open)",
             "media": {
               "markdown": "walkthrough/step2-open.md"
             },
@@ -206,7 +206,7 @@
           {
             "id": "vice.compareCompilers",
             "title": "Compare Compilers & Optimization Levels",
-            "description": "Press `Ctrl+K Shift+V` (`Cmd+K Shift+V`) to compare two compilers or flag sets (e.g. `-O0 vs -O3` or `clang -O2 vs gcc -O2`) with semantic `+`/`-`/`~` diff markers.\n[Compare Compilers / Flags](command:vice.compare)",
+            "description": "Press `Ctrl+K Shift+V` (`Cmd+K Shift+V`) to compare two compilers or flag sets (e.g. `-O0 vs -O3` or `clang -O2 vs gcc -O2`) with semantic `+`/`-`/`~` diff markers.\n\n[Compare Compilers / Flags](command:vice.compare)",
             "media": {
               "markdown": "walkthrough/step3-compare.md"
             },

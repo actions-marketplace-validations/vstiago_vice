@@ -680,6 +680,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
 
           <p>First-time users can also open the 3-step <strong>Get Started with vice</strong> walkthrough from VS Code&rsquo;s Getting Started page to verify Python 3.11+ / compilers, open live output, and run a side-by-side comparison. Toolbar icons, context menus, and chord keybindings are statically gated to supported languages (no eager activation, and Markdown Preview&rsquo;s <code>Ctrl+K V</code> shortcut stays untouched).</p>
 
+          <h4>Keybindings</h4>
           <div class="table-wrap">
             <table>
               <thead>
@@ -687,7 +688,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
                   <th>Action</th>
                   <th>Windows / Linux</th>
                   <th>macOS</th>
-                  <th>Built-in Syntax Tier</th>
+                  <th>Scope</th>
                 </tr>
               </thead>
               <tbody>
@@ -695,19 +696,49 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
                   <td><code>Vice: Open Compiler Output</code></td>
                   <td><code>Ctrl+K V</code></td>
                   <td><code>Cmd+K V</code></td>
-                  <td><code>vice-asm</code> (x86-64, ARM64, RISC-V, PTX, AMDGPU, SASS, objdump, <code>llvm-mca</code>)</td>
+                  <td>Supported source languages (leaves Markdown Preview untouched)</td>
                 </tr>
                 <tr>
                   <td><code>Vice: Compare Two Compilers / Flags</code></td>
                   <td><code>Ctrl+K Shift+V</code></td>
                   <td><code>Cmd+K Shift+V</code></td>
-                  <td><code>vice-ir</code> (LLVM IR, MLIR, SPIR-V, WAT/WASM, GHC Core)</td>
+                  <td>Supported source languages</td>
                 </tr>
                 <tr>
                   <td><code>Vice: Set Compiler Flags</code></td>
                   <td><code>Ctrl+K Alt+F</code></td>
                   <td><code>Cmd+K Alt+F</code></td>
-                  <td><code>vice-bytecode</code> (Python <code>dis</code>/AST, JVM <code>javap</code>, Node/V8, LuaJIT, SQLite VDBE)</td>
+                  <td>Supported source languages or <code>vice://</code> panes</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h4>Built-in Syntax Tiers</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Grammar Language ID</th>
+                  <th>TextMate Scope</th>
+                  <th>Covered Outputs</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>vice-asm</code></td>
+                  <td><code>source.vice-asm</code></td>
+                  <td>x86-64, ARM64, RISC-V, PTX, AMDGPU, SASS, objdump, <code>llvm-mca</code></td>
+                </tr>
+                <tr>
+                  <td><code>vice-ir</code></td>
+                  <td><code>source.vice-ir</code></td>
+                  <td>LLVM IR, MLIR, SPIR-V, WAT/WASM, GHC Core</td>
+                </tr>
+                <tr>
+                  <td><code>vice-bytecode</code></td>
+                  <td><code>source.vice-bytecode</code></td>
+                  <td>Python <code>dis</code>/AST, JVM <code>javap</code>, Node/V8, LuaJIT, SQLite VDBE</td>
                 </tr>
               </tbody>
             </table>
