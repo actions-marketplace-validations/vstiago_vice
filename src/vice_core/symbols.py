@@ -86,7 +86,7 @@ _MLIR_BB_REF_RE = re.compile(r"\^(?P<label>[A-Za-z0-9_.$]+)")
 
 # Python bytecode headers (supports `<module>`, `<lambda>`, comprehensions, `<locals>`), offsets, refs.
 _PY_IDENT_SEG = r"(?:[A-Za-z_][A-Za-z0-9_]*|<[A-Za-z_][A-Za-z0-9_]*>)"
-_PY_DIS_HDR_RE = re.compile(r"^Disassembly of <code object (?P<name>[^ ]+)")
+_PY_DIS_HDR_RE = re.compile(r"^Disassembly of <code object (?P<name>\S+)")
 _PY_LABEL_HDR_RE = re.compile(
     rf"^(?P<name>{_PY_IDENT_SEG}(?:\.{_PY_IDENT_SEG})*):(?:\s*;\s*@line\s+(?P<line>\d+))?\s*$"
 )

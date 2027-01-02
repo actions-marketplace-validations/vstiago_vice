@@ -687,6 +687,7 @@ def _cmd_cost(args: argparse.Namespace) -> int:
         mca_metrics=mca_metrics,
         file_id=args.file_id,
         source_text=source_text,
+        language=args.lang,
     )
     if args.format == "json":
         indent = 2 if args.pretty else None
