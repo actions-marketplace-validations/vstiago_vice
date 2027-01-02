@@ -843,7 +843,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <a class="vimdoc-tag" href="#cmd-vice-trust-config">vice.trustConfig</a>
             </div>
             <div class="entry-body">
-              <p>Shows a QuickPick of repository <code>.vice.toml</code> and <code>compile_commands.json</code> files found via <code>discover_untrusted</code> (with a <code>Browse file…</code> fallback) to approve them in the TOCTOU-free SHA-256 <code>WorkspaceTrustStore</code> (<code>trust</code> RPC). Opening a <code>vice://</code> output pane for a saved file with untrusted config also shows a 1-time non-blocking banner (<code>Trust &amp; Use</code> when all files are shown, or <code>Review &amp; Trust…</code> when truncated, plus <code>Pick Different Build</code> and <code>Ignore</code>). Any later edit to the file automatically revokes trust until re-approved.</p>
+              <p>Shows a QuickPick of repository <code>.vice.toml</code> and <code>compile_commands.json</code> files found via <code>discover_untrusted</code> (with a <code>Browse file…</code> fallback) to approve them in the TOCTOU-free SHA-256 <code>WorkspaceTrustStore</code> (<code>trust</code> RPC). Opening a <code>vice://</code> output pane for a saved file with untrusted config also shows a 1-time non-blocking banner (<code>Trust &amp; Use</code> and <code>Pick Different Build</code> when all files are shown, or <code>Review &amp; Trust…</code> when truncated, plus <code>Ignore</code>). Any later edit to the file automatically revokes trust until re-approved.</p>
             </div>
           </article>
 
@@ -967,7 +967,7 @@ code --install-extension vice-vscode-&lt;version&gt;.vsix</code></pre>
               <span class="opt-meta"><span>type: <code>boolean</code></span><span>default: <code>false</code></span></span>
             </div>
             <div class="entry-body">
-              <p>Enable per-source-line cost heatmaps (gutter/overview-ruler heat and <code>[N insns &middot; Bc &middot; Kc]</code> badges) on activation.</p>
+              <p>Enable per-source-line cost heatmaps (gutter/overview-ruler heat and unified end-of-line <code>[N insns &middot; Bc &middot; Kc]</code> badges; yields 16-color sync highlights while active) on activation.</p>
             </div>
           </article>
 

@@ -1651,17 +1651,17 @@ export function buildMissingEngineMessage(
 ): string {
   const trustSuffix = untrustedIgnored
     ? " (configured vice.pythonPath is ignored in untrusted workspaces)."
-    : "";
+    : ".";
   if (reason === "configured_python_invalid") {
     return `vice: Configured vice.pythonPath ('${configuredPythonPath.trim()}') could not launch vice-core (requires Python 3.11+). Update User settings or clear it to use auto-detection.`;
   }
   if (reason === "python_too_old") {
-    return `vice: Found Python, but Python 3.11+ is required to run vice-core. Install Python 3.11+ or configure vice.pythonPath in User settings.${trustSuffix}`;
+    return `vice: Found Python, but Python 3.11+ is required to run vice-core. Install Python 3.11+ or configure vice.pythonPath in User settings${trustSuffix}`;
   }
   if (reason === "vice_core_missing") {
-    return `vice: Python 3.11+ was found, but vice-core is not installed and no bundled core is present. Install vice-core or configure vice.pythonPath in User settings.${trustSuffix}`;
+    return `vice: Python 3.11+ was found, but vice-core is not installed and no bundled core is present. Install vice-core or configure vice.pythonPath in User settings${trustSuffix}`;
   }
-  return `vice: Python 3.11+ or \`vice\` CLI was not found. Install Python 3.11+ or configure vice.pythonPath in User settings.${trustSuffix}`;
+  return `vice: Python 3.11+ or \`vice\` CLI was not found. Install Python 3.11+ or configure vice.pythonPath in User settings${trustSuffix}`;
 }
 
 export interface MissingCompilerPrompt {
@@ -3008,8 +3008,13 @@ export function formatFlagsForInput(args: readonly string[]): string {
       if (arg.length === 0) {
         return '""';
       }
-      if (/[ \t\r\n]/.test(arg) && !arg.includes('"')) {
-        return `"${arg}"`;
+      if (/[ \t\r\n]/.test(arg)) {
+        if (!arg.includes('"')) {
+          return `"${arg}"`;
+        }
+        if (!arg.includes("'")) {
+          return `'${arg}'`;
+        }
       }
       return arg;
     })

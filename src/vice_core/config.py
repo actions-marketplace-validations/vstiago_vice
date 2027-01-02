@@ -238,13 +238,15 @@ class WorkspaceTrustStore:
             text = _retry_transient_oserror(lambda: self._path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
+        except UnicodeDecodeError:
+            return {}
         except OSError:
             if strict:
                 raise
             return {}
         try:
             raw = json.loads(text)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return {}
         if not isinstance(raw, dict):
             return {}

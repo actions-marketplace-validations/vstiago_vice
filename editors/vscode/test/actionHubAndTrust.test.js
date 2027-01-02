@@ -414,9 +414,18 @@ test("shiftDiffCueLines and sanitizeSingleLineLabel align Git snapshot header an
 });
 
 test("formatFlagsForInput round-trips paths with spaces cleanly through splitCompilerFlags", () => {
-  const args = ["-O2", "-IC:\\Program Files\\SDK\\include", "-DMSG=hello world", "-Wall"];
+  const args = [
+    "-O2",
+    "-IC:\\Program Files\\SDK\\include",
+    "-DMSG=hello world",
+    '-DQUOTED="hi there"',
+    "-Wall",
+  ];
   const formatted = formatFlagsForInput(args);
-  assert.equal(formatted, '-O2 "-IC:\\Program Files\\SDK\\include" "-DMSG=hello world" -Wall');
+  assert.equal(
+    formatted,
+    `-O2 "-IC:\\Program Files\\SDK\\include" "-DMSG=hello world" '-DQUOTED="hi there"' -Wall`,
+  );
   assert.deepEqual(splitCompilerFlags(formatted), args);
   assert.equal(formatFlagsForInput([]), "");
 });

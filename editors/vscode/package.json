@@ -305,7 +305,7 @@
         "vice.showSourceHeat": {
           "type": "boolean",
           "default": false,
-          "description": "Show per-source-line cost heatmap (gutter/overview-ruler heat and [N insns · Bc · Kc] badges)."
+          "description": "Show per-source-line cost heatmap (gutter/overview-ruler heat and unified end-of-line [N insns · Bc · Kc] badges; yields 16-color sync highlights while active)."
         },
         "vice.dimDeadLines": {
           "type": "boolean",
