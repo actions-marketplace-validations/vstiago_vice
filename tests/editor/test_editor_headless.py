@@ -3211,20 +3211,30 @@ let s:pane = s:sess.mirrors[s:pid]
 let s:dst = s:pane.dst_bufnr
 call s:wait('type(s:pane.last_result) == v:t_dict', 5000)
 
-" 1. Pre-filled flags helper
+" 1. Pre-filled flags helper & feedkeys K_SPECIAL/C1/control sanitization
 let s:res.flags_prefill = vice#core#flags_prefill()
 let s:res.flags_plug_rhs = maparg('<Plug>(ViceFlags)', 'n')
+let g:_vice_test_cmd_flags = []
+command! -nargs=* ViceTestCmdFlags let g:_vice_test_cmd_flags = [<f-args>]
+let @" = 'INJECTED_REG'
+let s:evil = "-O2 \x80\xfc\x04r\" \x9b" . "31m \r\n\x1b" . nr2char(0x80) . nr2char(0x9b) . " -DFOO=caféÀĀ€"
+let s:san = vice#core#_sanitize_feedkeys_text(s:evil)
+call feedkeys(':ViceTestCmdFlags ' . s:san . "\<CR>", 'ntx')
+let s:res.san_has_raw_80 = (match(s:san, '\%x80') >= 0)
+let s:res.san_has_raw_9b = (match(s:san, '\%x9b') >= 0)
+let s:res.san_has_utf8 = (stridx(s:san, 'caféÀĀ€') >= 0)
+let s:res.san_injected = (stridx(join(g:_vice_test_cmd_flags, ' '), 'INJECTED_REG') >= 0)
 
 " 2. :ViceOpt 3 preserves -std=, -march=, -D while rewriting -O2 -> -O3
 ViceOpt 3
-call s:wait('index(s:pane.extra_args, "-O3") >= 0', 5000)
+call s:wait('index(s:pane.extra_args, "-O3") >= 0 && s:pane.compiling == 0', 5000)
 let s:res.args_after_opt3 = copy(s:pane.extra_args)
 
 " Cycle: 3 -> s -> z -> 0 -> 1 -> 2 -> 3
 let s:res.cycle_levels = []
 for s:expected in ['-Os', '-Oz', '-O0', '-O1', '-O2', '-O3']
   call vice#core#cycle_opt()
-  call s:wait('index(s:pane.extra_args, ' . string(s:expected) . ') >= 0', 5000)
+  call s:wait('index(s:pane.extra_args, ' . string(s:expected) . ') >= 0 && s:pane.compiling == 0', 5000)
   call add(s:res.cycle_levels, copy(s:pane.extra_args))
 endfor
 
@@ -3236,12 +3246,16 @@ let s:res.dst_buf_same = (s:pane.dst_bufnr == s:dst)
 let s:res.args_preserved_after_switch = copy(s:pane.extra_args)
 call s:wait('s:pane.compiling == 0', 5000)
 
-" Unsupported compiler (go) must not clobber extra_args
+" Unsupported compiler (go) must not clobber extra_args (synchronized via FIFO ping sentinel)
 ViceCompiler go
+call s:wait('s:pane.compiling == 0', 5000)
 let s:before_go = copy(s:pane.extra_args)
 ViceOpt 2
-sleep 150m
-let s:res.go_args_unchanged = (s:pane.extra_args == s:before_go)
+let s:ping_box = {'done': 0}
+call vice#rpc#request('ping', {}, {err, res -> extend(s:ping_box, {'done': 1})})
+call s:wait('s:ping_box.done == 1 && s:pane.compiling == 0', 5000)
+let s:res.go_args_unchanged = (s:pane.extra_args ==# s:before_go)
+let s:res.go_ping_done = s:ping_box.done
 
 " 4. :VicePeek leaves K free in source buffers & renders mapped / truncated / elided previews
 call win_gotoid(bufwinid(s:src))
@@ -3283,7 +3297,7 @@ let s:sess.source_cost = {'ok': 1, 'lines': [{'file_id': 0, 'line': 5, 'badge': 
 let s:res.summary_cost = vice#view#cursor_summary()
 let s:sess.source_cost = {}
 
-" Mirror buffer cursor summary
+" Mirror buffer cursor summary & null mappings safety
 call win_gotoid(bufwinid(s:dst))
 call setbufvar(s:dst, '&modifiable', 1)
 call setbufline(s:dst, 1, repeat(['nop'], 17))
@@ -3292,6 +3306,11 @@ call cursor(17, 1)
 let s:res.summary_mirror_mapped = vice#view#cursor_summary()
 call cursor(2, 1)
 let s:res.summary_mirror_unmapped = vice#view#cursor_summary()
+let s:saved_mappings = s:pane.last_result.mappings
+let s:pane.last_result.mappings = v:null
+let s:res.peek_null_mappings = vice#view#peek_lines_for(s:sess, s:pane, 3)
+let s:res.summary_null_mappings = vice#view#cursor_summary()
+let s:pane.last_result.mappings = s:saved_mappings
 call win_gotoid(bufwinid(s:src))
 
 " 5. Heat-vs-Sync mutual exclusion
@@ -3320,9 +3339,11 @@ let s:res.sync_src_updated_while_heated = s:sync_count(s:src)
 call vice#compat#set_heat_overlay(s:src, 'profile', 0)
 let s:res.sync_src_restored = s:sync_count(s:src)
 
-" MCA heatmap suspends and restores sync on dst
+" MCA heatmap suspends, stays suppressed across recompile updates, and restores sync on dst
 call vice#compat#set_heatmap(s:dst, [{'asm_line': 1, 'heat': 'hot', 'badge': '[4c]'}])
 let s:res.sync_dst_with_heatmap = s:sync_count(s:dst)
+call vice#compat#set_heatmap(s:dst, [{'asm_line': 1, 'heat': 'warm', 'badge': '[2c]'}])
+let s:res.sync_dst_with_heatmap_updated = s:sync_count(s:dst)
 call vice#compat#clear_heatmap(s:dst)
 let s:res.sync_dst_restored = s:sync_count(s:dst)
 
@@ -3331,6 +3352,17 @@ call vice#compat#set_heat_overlay(s:src, 'profile', 1)
 call vice#compat#clear_highlights(s:src)
 call vice#compat#set_heat_overlay(s:src, 'profile', 0)
 let s:res.sync_src_explicit_clear = s:sync_count(s:src)
+
+" :ViceClose must prune saved_sync_items and heat_active_bufs for src and dst
+call vice#compat#highlight_lines(s:src, [[3, 1]])
+call vice#compat#highlight_lines(s:dst, [[1, 1]])
+call vice#compat#set_heat_overlay(s:src, 'profile', 1)
+call vice#compat#set_heatmap(s:dst, [{'asm_line': 1, 'heat': 'hot', 'badge': '[4c]'}])
+ViceClose
+let s:res.cache_cleared_after_close = !vice#compat#has_cached_sync(s:src)
+      \ && !vice#compat#has_cached_sync(s:dst)
+      \ && !vice#compat#is_heat_active(s:src)
+      \ && !vice#compat#is_heat_active(s:dst)
 
 call vice#core#shutdown_all()
 call writefile([json_encode(s:res)], $VICE_TEST_OUT)
@@ -3357,6 +3389,10 @@ qa!
 
     assert res["flags_prefill"] == "-std=c++20 -march=native -DFOO=1 -O2", res
     assert "vice#core#prompt_flags" in str(res["flags_plug_rhs"]), res
+    assert res["san_has_raw_80"] == 0, res
+    assert res["san_has_raw_9b"] == 0, res
+    assert res["san_has_utf8"] == 1, res
+    assert res["san_injected"] == 0, res
 
     assert res["args_after_opt3"] == ["-std=c++20", "-march=native", "-DFOO=1", "-O3"], res
     expected_cycle = ["-Os", "-Oz", "-O0", "-O1", "-O2", "-O3"]
@@ -3372,6 +3408,7 @@ qa!
         "-DFOO=1",
         "-O3",
     ], res
+    assert res["go_ping_done"] == 1, res
     assert res["go_args_unchanged"] == 1, res
 
     peek_many = res["peek_many"]
@@ -3382,6 +3419,8 @@ qa!
         "; No direct emitted code (0 insns — possibly folded or elided)"
     ], res
     assert res["peek_one"] == ["  ret"], res
+    assert res["peek_null_mappings"] == ["; No mapped output for this line"], res
+    assert res["summary_null_mappings"] == "", res
 
     assert res["summary_elided"] == "[0 insns — possibly folded/elided]", res
     assert res["summary_mapped"] == "[1 insn]", res
@@ -3398,5 +3437,7 @@ qa!
     assert res["sync_src_updated_while_heated"] == 0, res
     assert res["sync_src_restored"] == 3, res
     assert res["sync_dst_with_heatmap"] == 0, res
+    assert res["sync_dst_with_heatmap_updated"] == 0, res
     assert res["sync_dst_restored"] == 2, res
     assert res["sync_src_explicit_clear"] == 0, res
+    assert res["cache_cleared_after_close"] == 1, res
