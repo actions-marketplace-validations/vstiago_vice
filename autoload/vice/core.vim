@@ -396,9 +396,27 @@ function! vice#core#flags_prefill() abort
   return join(get(l:panes[0], 'extra_args', []), ' ')
 endfunction
 
+function! vice#core#_sanitize_feedkeys_text(text) abort
+  let l:out = ''
+  let l:i = 0
+  let l:n = strchars(a:text)
+  while l:i < l:n
+    let l:ch = strcharpart(a:text, l:i, 1)
+    let l:c = char2nr(l:ch)
+    if l:c < 0x20 || (l:c >= 0x7f && l:c <= 0x9f)
+          \ || (len(l:ch) == 1 && l:ch >=# "\x80" && l:ch <=# "\x9f")
+      let l:out .= ' '
+    else
+      let l:out .= l:ch
+    endif
+    let l:i += 1
+  endwhile
+  return l:out
+endfunction
+
 function! vice#core#prompt_flags() abort
   let l:prefill = vice#core#flags_prefill()
-  let l:safe = substitute(l:prefill, "[\x01-\x1f\x7f]", ' ', 'g')
+  let l:safe = vice#core#_sanitize_feedkeys_text(l:prefill)
   call feedkeys(':ViceFlags ' . l:safe, 'n')
 endfunction
 
@@ -469,7 +487,7 @@ function! s:on_rewrite_opt_response(src_bufnr, pane_id, dst_bufnr, req_seq, orig
     call vice#compat#notify('Failed to set optimization level: invalid response', 'error')
     return
   endif
-  if l:p.compiler_id !=# a:orig_comp || l:p.extra_args != a:orig_args
+  if l:p.compiler_id !=# a:orig_comp || l:p.extra_args !=# a:orig_args
     return
   endif
   if !get(a:res, 'supported', 0)
@@ -478,13 +496,14 @@ function! s:on_rewrite_opt_response(src_bufnr, pane_id, dst_bufnr, req_seq, orig
   endif
   let l:new_args = get(a:res, 'args', l:p.extra_args)
   if type(l:new_args) != v:t_list
+        \ || !empty(filter(copy(l:new_args), {_, x -> type(x) != v:t_string}))
     return
   endif
   let l:p.extra_args = copy(l:new_args)
   let l:p.last_opt_level = a:level
   call vice#view#update_pane_status(l:p)
   call vice#core#compile_pane(l:p.src_bufnr, l:p.pane_id)
-  call vice#compat#notify('Optimization level: -O' . a:level, 'info')
+  call vice#compat#notify('Optimization level: ' . a:level, 'info')
 endfunction
 
 function! vice#core#set_opt(level) abort
@@ -623,19 +642,36 @@ function! s:show_compiler_picker(items, src_bufnr, pane_id, single_only) abort
   endif
 endfunction
 
+function! s:picker_items_with_auto(ids) abort
+  let l:out = copy(a:ids)
+  if index(l:out, 'auto') < 0
+    call insert(l:out, 'auto', 0)
+  endif
+  return l:out
+endfunction
+
 function! s:on_list_compilers_for_picker(src_bufnr, pane_id, single_only, err, res) abort
+  if empty(vice#core#get_session(a:src_bufnr))
+    return
+  endif
   let l:items = []
   if type(a:err) != v:t_dict && type(a:res) == v:t_dict
-    let l:ids = []
-    for l:c in get(a:res, 'compilers', [])
-      let l:cid = get(l:c, 'id', '')
-      if !empty(l:cid)
-        call add(l:ids, l:cid)
+    let l:raw_compilers = get(a:res, 'compilers', [])
+    if type(l:raw_compilers) == v:t_list
+      let l:ids = []
+      for l:c in l:raw_compilers
+        if type(l:c) != v:t_dict
+          continue
+        endif
+        let l:cid = get(l:c, 'id', '')
+        if type(l:cid) == v:t_string && !empty(l:cid)
+          call add(l:ids, l:cid)
+        endif
+      endfor
+      if !empty(l:ids)
+        let s:cached_compiler_ids = l:ids
+        let l:items = s:picker_items_with_auto(l:ids)
       endif
-    endfor
-    if !empty(l:ids)
-      let s:cached_compiler_ids = l:ids
-      let l:items = l:ids
     endif
   endif
   if empty(l:items)
@@ -656,7 +692,7 @@ function! vice#core#switch_compiler(compiler_id) abort
     let l:pid = l:panes[0].pane_id
     let l:single = len(l:panes) == 1
     if !empty(s:cached_compiler_ids)
-      call s:show_compiler_picker(copy(s:cached_compiler_ids), l:src_bufnr, l:pid, l:single)
+      call s:show_compiler_picker(s:picker_items_with_auto(s:cached_compiler_ids), l:src_bufnr, l:pid, l:single)
     elseif vice#rpc#is_running()
       call vice#rpc#request(
             \ 'list_compilers',
@@ -1166,6 +1202,9 @@ endfunction
 function! vice#core#on_dst_closed(dst_bufnr) abort
   let l:dst_key = string(a:dst_bufnr)
   call s:clear_augroup('ViceDst_' . a:dst_bufnr)
+  call vice#compat#clear_highlights(a:dst_bufnr)
+  call vice#compat#clear_heatmap(a:dst_bufnr)
+  call vice#compat#forget_buffer(a:dst_bufnr)
   if !has_key(s:dst_to_pane, l:dst_key)
     return
   endif
@@ -1212,6 +1251,7 @@ function! s:cleanup_session_only(src_bufnr) abort
     call vice#view#clear_remarks_list(a:src_bufnr)
     call vice#view#remove_remark_mappings(a:src_bufnr)
   endif
+  call vice#compat#forget_buffer(a:src_bufnr)
 endfunction
 
 function! vice#core#on_src_closed(src_bufnr) abort
@@ -1219,6 +1259,7 @@ function! vice#core#on_src_closed(src_bufnr) abort
   let l:sess = get(s:sessions, l:src_key, {})
   if empty(l:sess)
     call s:clear_augroup('ViceSrc_' . a:src_bufnr)
+    call vice#compat#forget_buffer(a:src_bufnr)
     return
   endif
 
@@ -1235,6 +1276,9 @@ function! vice#core#on_src_closed(src_bufnr) abort
 
   for l:dbuf in l:dst_bufs
     call s:clear_augroup('ViceDst_' . l:dbuf)
+    call vice#compat#clear_highlights(l:dbuf)
+    call vice#compat#clear_heatmap(l:dbuf)
+    call vice#compat#forget_buffer(l:dbuf)
     if bufexists(l:dbuf)
       silent! execute 'bwipeout! ' . l:dbuf
     endif
