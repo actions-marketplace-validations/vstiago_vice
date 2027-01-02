@@ -8,8 +8,8 @@
     { "include": "#identifiers" },
     { "include": "#metadata-and-attrs" },
     { "include": "#types" },
-    { "include": "#keywords" },
     { "include": "#opcodes" },
+    { "include": "#keywords" },
     { "include": "#numbers" },
     { "include": "#punctuation" }
   ],
