@@ -86,8 +86,10 @@ def main() -> int:
     last_matrix: dict[str, object] = {}
     last_explain: dict[str, object] = {}
     last_trust: dict[str, object] = {}
+    last_source_cost: dict[str, object] = {}
     trust_count = 0
     discover_cfg: dict[str, object] | None = None
+    compile_dbs_cfg: list[dict[str, object]] | None = None
     while True:
         raw = sys.stdin.buffer.readline()
         if not raw:
@@ -147,6 +149,9 @@ def main() -> int:
             else:
                 _write(_result(req_id, discover_cfg.get("result", {})))
         elif method == "source_cost":
+            sc_params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            last_source_cost = dict(sc_params)
+            elided = [2, 4] if isinstance(sc_params.get("source_text"), str) else []
             _write(
                 _result(
                     req_id,
@@ -158,6 +163,7 @@ def main() -> int:
                         "has_bytes": False,
                         "has_mca": False,
                         "files": ["loops.c"],
+                        "elided_lines": elided,
                         "lines": [
                             {
                                 "file_id": 0,
@@ -185,6 +191,79 @@ def main() -> int:
                     },
                 )
             )
+        elif method == "last_source_cost":
+            _write(_result(req_id, last_source_cost))
+        elif method == "pane_symbols":
+            _write(
+                _result(
+                    req_id,
+                    {
+                        "ok": True,
+                        "functions": [
+                            {
+                                "name": "foo",
+                                "asm_start": 1,
+                                "asm_end": 5,
+                                "source_line": 1,
+                                "source_line_kind": "header",
+                                "insn_count": 3,
+                                "byte_count": 8,
+                                "labels": {
+                                    ".LBB0_1": {"def_line": 4, "ref_lines": [2]},
+                                },
+                            },
+                            {
+                                "name": "bar",
+                                "asm_start": 6,
+                                "asm_end": 9,
+                                "source_line": 5,
+                                "source_line_kind": "header",
+                                "insn_count": 2,
+                                "byte_count": 4,
+                                "labels": {
+                                    ".LBB0_1": {"def_line": 8, "ref_lines": [7]},
+                                },
+                            },
+                        ],
+                        "labels": {
+                            ".Lorphan": {"def_line": 10, "ref_lines": [9]},
+                        },
+                    },
+                )
+            )
+        elif method == "set_compile_dbs":
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            raw_dbs = params.get("databases")
+            compile_dbs_cfg = (
+                [dict(d) for d in raw_dbs if isinstance(d, dict)]
+                if isinstance(raw_dbs, list)
+                else None
+            )
+            _write(_result(req_id, {"ok": True}))
+        elif method == "list_compile_dbs":
+            dbs = (
+                compile_dbs_cfg
+                if compile_dbs_cfg is not None
+                else [
+                    {
+                        "path": "/repo/build-rel/compile_commands.json",
+                        "rel_path": "build-rel/compile_commands.json",
+                        "trusted": True,
+                        "has_entry_for_file": True,
+                        "build_type_hint": "Release",
+                        "error": "",
+                    },
+                    {
+                        "path": "/repo/build-dbg/compile_commands.json",
+                        "rel_path": "build-dbg/compile_commands.json",
+                        "trusted": False,
+                        "has_entry_for_file": None,
+                        "build_type_hint": "Debug",
+                        "error": "",
+                    },
+                ]
+            )
+            _write(_result(req_id, {"ok": True, "databases": dbs}))
         elif method == "compile_matrix":
             m_params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
             last_matrix = dict(m_params)
