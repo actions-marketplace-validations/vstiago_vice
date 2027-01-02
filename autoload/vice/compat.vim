@@ -41,6 +41,8 @@ let s:eol_layer_prop_types = {
 let s:eol_layers = {}
 
 let s:applied_hl_defs = {}
+let s:heat_active_bufs = {}
+let s:saved_sync_items = {}
 
 function! vice#compat#hl_count() abort
   return s:hl_count
@@ -228,7 +230,20 @@ function! vice#compat#define_default_highlights(...) abort
   call vice#compat#ensure_signs_defined()
 endfunction
 
-function! vice#compat#clear_highlights(bufnr) abort
+function! s:prune_heat_sync_caches() abort
+  for l:k in keys(s:heat_active_bufs)
+    if !bufexists(str2nr(l:k))
+      call remove(s:heat_active_bufs, l:k)
+    endif
+  endfor
+  for l:k in keys(s:saved_sync_items)
+    if !bufexists(str2nr(l:k))
+      call remove(s:saved_sync_items, l:k)
+    endif
+  endfor
+endfunction
+
+function! s:clear_sync_render(bufnr) abort
   if !bufexists(a:bufnr)
     return
   endif
@@ -239,7 +254,7 @@ function! vice#compat#clear_highlights(bufnr) abort
   endif
 endfunction
 
-function! vice#compat#highlight_lines(bufnr, items) abort
+function! s:render_sync_items(bufnr, items) abort
   if !bufexists(a:bufnr) || empty(a:items)
     return
   endif
@@ -278,6 +293,70 @@ function! vice#compat#highlight_lines(bufnr, items) abort
       call sign_placelist(l:signs)
     endif
   endif
+endfunction
+
+function! vice#compat#is_heat_active(bufnr) abort
+  return !empty(get(s:heat_active_bufs, string(a:bufnr), {}))
+endfunction
+
+function! vice#compat#set_heat_overlay(bufnr, overlay, active) abort
+  call s:prune_heat_sync_caches()
+  if !bufexists(a:bufnr)
+    return 0
+  endif
+  let l:bkey = string(a:bufnr)
+  let l:was_active = !empty(get(s:heat_active_bufs, l:bkey, {}))
+  if a:active
+    if !has_key(s:heat_active_bufs, l:bkey)
+      let s:heat_active_bufs[l:bkey] = {}
+    endif
+    let s:heat_active_bufs[l:bkey][a:overlay] = 1
+  elseif has_key(s:heat_active_bufs, l:bkey)
+    if has_key(s:heat_active_bufs[l:bkey], a:overlay)
+      call remove(s:heat_active_bufs[l:bkey], a:overlay)
+    endif
+    if empty(s:heat_active_bufs[l:bkey])
+      call remove(s:heat_active_bufs, l:bkey)
+    endif
+  endif
+  let l:is_active = !empty(get(s:heat_active_bufs, l:bkey, {}))
+  if !l:was_active && l:is_active
+    call s:clear_sync_render(a:bufnr)
+  elseif l:was_active && !l:is_active
+    let l:saved = get(s:saved_sync_items, l:bkey, [])
+    if !empty(l:saved)
+      call s:render_sync_items(a:bufnr, l:saved)
+    endif
+  endif
+  return l:is_active
+endfunction
+
+function! vice#compat#clear_highlights(bufnr) abort
+  let l:bkey = string(a:bufnr)
+  if has_key(s:saved_sync_items, l:bkey)
+    call remove(s:saved_sync_items, l:bkey)
+  endif
+  call s:clear_sync_render(a:bufnr)
+endfunction
+
+function! vice#compat#highlight_lines(bufnr, items) abort
+  if !bufexists(a:bufnr)
+    return
+  endif
+  let l:bkey = string(a:bufnr)
+  if empty(a:items)
+    if has_key(s:saved_sync_items, l:bkey)
+      call remove(s:saved_sync_items, l:bkey)
+    endif
+    call s:clear_sync_render(a:bufnr)
+    return
+  endif
+  let s:saved_sync_items[l:bkey] = deepcopy(a:items)
+  call s:clear_sync_render(a:bufnr)
+  if vice#compat#is_heat_active(a:bufnr)
+    return
+  endif
+  call s:render_sync_items(a:bufnr, a:items)
 endfunction
 
 function! vice#compat#highlight_line(bufnr, lnum, color_index) abort
@@ -621,6 +700,65 @@ function! vice#compat#show_hover(lines, ...) abort
   endfor
 endfunction
 
+function! vice#compat#show_peek(lines, ft, ...) abort
+  let g:vice_last_hover_lines = copy(a:lines)
+  if empty(a:lines)
+    return
+  endif
+  let l:origin_buf = a:0 >= 1 ? a:1 : bufnr('%')
+  let l:origin_line = a:0 >= 2 ? a:2 : line('.')
+  let l:ft = empty(a:ft) ? 'asm' : a:ft
+  call vice#compat#close_hover()
+
+  if has('nvim') && exists('*nvim_open_win') && !empty(nvim_list_uis())
+    let l:split_lines = vice#compat#split_lines(a:lines)
+    let l:buf = nvim_create_buf(v:false, v:true)
+    call nvim_buf_set_lines(l:buf, 0, -1, v:false, l:split_lines)
+    call setbufvar(l:buf, '&filetype', l:ft)
+    call setbufvar(l:buf, '&modifiable', 0)
+    call setbufvar(l:buf, '&bufhidden', 'wipe')
+    call setbufvar(l:buf, '&modeline', 0)
+    let l:cfg = vice#compat#compute_hover_layout(l:split_lines, &columns, &lines, screenrow(), screencol())
+    let s:hover_winid = nvim_open_win(l:buf, v:false, l:cfg)
+    let s:hover_origin_buf = l:origin_buf
+    let s:hover_origin_line = l:origin_line
+    silent! call win_execute(s:hover_winid, 'setlocal nowrap nospell nonumber norelativenumber')
+    call nvim_buf_set_keymap(l:buf, 'n', 'q', ':<C-u>call vice#compat#close_hover()<CR>', {'noremap': v:true, 'silent': v:true})
+    call nvim_buf_set_keymap(l:buf, 'n', '<Esc>', ':<C-u>call vice#compat#close_hover()<CR>', {'noremap': v:true, 'silent': v:true})
+    augroup ViceHoverClose
+      autocmd!
+      autocmd CursorMoved,CursorMovedI,InsertEnter,WinEnter * call s:maybe_close_hover()
+      autocmd BufLeave * call timer_start(0, {-> s:maybe_close_hover()})
+      execute 'autocmd BufWipeout <buffer=' . l:buf . '> call vice#compat#close_hover()'
+    augroup END
+    return
+  endif
+
+  if !has('nvim') && exists('*popup_atcursor') && has('popupwin')
+    try
+      let s:hover_winid = popup_atcursor(a:lines, {
+            \ 'border': [],
+            \ 'padding': [0, 1, 0, 1],
+            \ 'moved': 'any',
+            \ 'close': 'click',
+            \ })
+      if s:hover_winid > 0
+        silent! call setbufvar(winbufnr(s:hover_winid), '&filetype', l:ft)
+      endif
+      return
+    catch
+      " Fallback to echom in headless / --not-a-term sessions
+    endtry
+  endif
+
+  echohl Title
+  echom a:lines[0]
+  echohl None
+  for l:extra in a:lines[1:]
+    echom '  ' . l:extra
+  endfor
+endfunction
+
 " ---------------------------------------------------------------------------
 " Coordinated stacked EOL virtual text layers (metrics, source_heat, profile, remarks)
 " ---------------------------------------------------------------------------
@@ -924,6 +1062,7 @@ endfunction
 
 function! vice#compat#clear_heatmap(bufnr) abort
   if !bufexists(a:bufnr)
+    call vice#compat#set_heat_overlay(a:bufnr, 'heatmap', 0)
     return
   endif
   if has('nvim')
@@ -934,6 +1073,7 @@ function! vice#compat#clear_heatmap(bufnr) abort
       silent! call prop_remove({'type': 'ViceHeatProp', 'bufnr': a:bufnr, 'all': 1})
     endif
   endif
+  call vice#compat#set_heat_overlay(a:bufnr, 'heatmap', 0)
 endfunction
 
 function! vice#compat#set_heatmap(bufnr, metrics) abort
@@ -1008,6 +1148,7 @@ function! vice#compat#set_heatmap(bufnr, metrics) abort
       call sign_placelist(l:signs)
     endif
   endif
+  call vice#compat#set_heat_overlay(a:bufnr, 'heatmap', l:applied > 0)
   return l:applied
 endfunction
 
@@ -1016,6 +1157,7 @@ function! vice#compat#clear_source_heat(bufnr) abort
     call sign_unplace('vice_source_heat', {'buffer': a:bufnr})
   endif
   call s:clear_eol_layer(a:bufnr, 'source_heat')
+  call vice#compat#set_heat_overlay(a:bufnr, 'source_heat', 0)
 endfunction
 
 " items: list of source_cost line dicts ({'line', 'heat', 'badge', ...}).
@@ -1029,6 +1171,7 @@ function! vice#compat#set_source_heat(bufnr, items) abort
   endif
   if empty(a:items)
     call s:clear_eol_layer(a:bufnr, 'source_heat')
+    call vice#compat#set_heat_overlay(a:bufnr, 'source_heat', 0)
     return 'none'
   endif
 
@@ -1067,6 +1210,7 @@ function! vice#compat#set_source_heat(bufnr, items) abort
   if !has('nvim') && !empty(l:signs)
     call sign_placelist(l:signs)
   endif
+  call vice#compat#set_heat_overlay(a:bufnr, 'source_heat', !empty(l:entries))
   if l:has_virt
     call s:set_eol_layer(a:bufnr, 'source_heat', l:entries)
     return 'virtual'
