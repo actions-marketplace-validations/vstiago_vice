@@ -603,8 +603,16 @@ function getEnvCaseInsensitive(
   return undefined;
 }
 
+function isAbsolutePathEntry(dir: string, isWin: boolean): boolean {
+  if (isWin) {
+    return /^[A-Za-z]:[\\/]/.test(dir) || dir.startsWith("\\\\");
+  }
+  return dir.startsWith("/");
+}
+
 /**
- * Resolve a bare command name on PATH while skipping Windows Store `WindowsApps` stubs.
+ * Resolve a bare command name on PATH while skipping non-absolute entries, Windows Store
+ * `WindowsApps` stubs, and shell-only `.cmd`/`.bat` scripts on Windows (`shell: false`).
  * Returns the first matching non-stub regular file, or null if not found.
  */
 export function resolveExecutableOnPath(
@@ -627,18 +635,24 @@ export function resolveExecutableOnPath(
   const sep = isWin ? "\\" : "/";
   const delimiter = isWin ? ";" : ":";
   const rawExts = isWin
-    ? (getEnvCaseInsensitive(env, "PATHEXT", platform) || ".EXE;.CMD;.BAT;.COM")
+    ? (getEnvCaseInsensitive(env, "PATHEXT", platform) || ".EXE;.COM")
         .split(";")
         .map((ext) => ext.trim())
-        .filter((ext) => ext.length > 0)
+        .filter((ext) => {
+          const lower = ext.toLowerCase();
+          return lower.length > 0 && lower !== ".cmd" && lower !== ".bat";
+        })
     : [""];
   const lowerCmd = command.toLowerCase();
+  if (isWin && (lowerCmd.endsWith(".cmd") || lowerCmd.endsWith(".bat"))) {
+    return null;
+  }
   const hasKnownExt = isWin && rawExts.some((ext) => lowerCmd.endsWith(ext.toLowerCase()));
   const candidatesForDir = hasKnownExt ? [""] : rawExts;
 
   for (const rawDir of pathVal.split(delimiter)) {
     const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
-    if (!dir) {
+    if (!dir || !isAbsolutePathEntry(dir, isWin)) {
       continue;
     }
     const baseDir = dir.endsWith("/") || dir.endsWith("\\") ? dir.slice(0, -1) : dir;
@@ -656,29 +670,61 @@ export function resolveExecutableOnPath(
 }
 
 /**
- * Return a shallow-cloned env map with `bundledDir` prepended to `PYTHONPATH`.
- * Never mutates `baseEnv` and folds case-insensitive `PYTHONPATH` keys on Windows.
+ * Return a shallow-cloned env map with `PYTHONSAFEPATH=1` set to avoid CWD `sys.path[0]` hijacking.
+ * Never mutates `baseEnv` and folds case-insensitive `PYTHONSAFEPATH` keys on Windows.
+ */
+export function buildSafePythonEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  platform: string = "linux",
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...baseEnv };
+  if (platform === "win32") {
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === "PYTHONSAFEPATH" && key !== "PYTHONSAFEPATH") {
+        delete env[key];
+      }
+    }
+  }
+  env.PYTHONSAFEPATH = "1";
+  return env;
+}
+
+/**
+ * Return a shallow-cloned env map with `PYTHONSAFEPATH=1` and `bundledDir` prepended to `PYTHONPATH`.
+ * Never mutates `baseEnv`, folds case-insensitive keys on Windows, and deduplicates entries
+ * (case-insensitively on Windows).
  */
 export function buildEnvWithPythonPath(
   baseEnv: Readonly<Record<string, string | undefined>>,
   bundledDir: string,
   platform: string = "linux",
 ): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...baseEnv };
-  const delimiter = platform === "win32" ? ";" : ":";
+  const env = buildSafePythonEnv(baseEnv, platform);
+  const isWin = platform === "win32";
+  const delimiter = isWin ? ";" : ":";
   const existingVal = getEnvCaseInsensitive(env, "PYTHONPATH", platform) ?? "";
-  if (platform === "win32") {
+  if (isWin) {
     for (const key of Object.keys(env)) {
       if (key.toUpperCase() === "PYTHONPATH" && key !== "PYTHONPATH") {
         delete env[key];
       }
     }
   }
-  const parts = existingVal
-    .split(delimiter)
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0 && p !== bundledDir);
-  env.PYTHONPATH = [bundledDir, ...parts].join(delimiter);
+  const seen = new Set<string>([isWin ? bundledDir.toLowerCase() : bundledDir]);
+  const deduped: string[] = [bundledDir];
+  for (const rawPart of existingVal.split(delimiter)) {
+    const part = rawPart.trim();
+    if (!part) {
+      continue;
+    }
+    const key = isWin ? part.toLowerCase() : part;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    deduped.push(part);
+  }
+  env.PYTHONPATH = deduped.join(delimiter);
   return env;
 }
 
@@ -750,7 +796,8 @@ export function discoverRpcEngine(options: EngineDiscoveryOptions): EngineDiscov
       return {
         candidate: {
           command: configured,
-          args: ["-m", "vice_core", "serve"],
+          args: ["-P", "-m", "vice_core", "serve"],
+          env: buildSafePythonEnv(baseEnv, platform),
           source: "pythonPath",
           pythonVersion: version,
         },
@@ -762,7 +809,7 @@ export function discoverRpcEngine(options: EngineDiscoveryOptions): EngineDiscov
       return {
         candidate: {
           command: configured,
-          args: ["-m", "vice_core", "serve"],
+          args: ["-P", "-m", "vice_core", "serve"],
           env: buildEnvWithPythonPath(baseEnv, bundledDir, platform),
           source: "pythonPath+bundled",
           pythonVersion: version,
@@ -853,7 +900,8 @@ export function discoverRpcEngine(options: EngineDiscoveryOptions): EngineDiscov
       return {
         candidate: {
           command: resolvedCmd,
-          args: [...spec.prefixArgs, "-m", "vice_core", "serve"],
+          args: [...spec.prefixArgs, "-P", "-m", "vice_core", "serve"],
+          env: buildSafePythonEnv(baseEnv, platform),
           source: "system-python",
           pythonVersion: version,
         },
@@ -865,7 +913,7 @@ export function discoverRpcEngine(options: EngineDiscoveryOptions): EngineDiscov
       return {
         candidate: {
           command: resolvedCmd,
-          args: [...spec.prefixArgs, "-m", "vice_core", "serve"],
+          args: [...spec.prefixArgs, "-P", "-m", "vice_core", "serve"],
           env: buildEnvWithPythonPath(baseEnv, bundledDir, platform),
           source: "system-python+bundled",
           pythonVersion: version,
@@ -887,6 +935,14 @@ export function discoverRpcEngine(options: EngineDiscoveryOptions): EngineDiscov
 }
 
 export const VICE_EDITORS_DOCS_URL = "https://vstiago.github.io/vice/editors.html#vscode";
+export const PYTHON_DOWNLOAD_URL = "https://www.python.org/downloads/";
+
+/** Return true when discovery ignored a configured global `vice.pythonPath` due to untrusted workspace. */
+export function isUntrustedPythonPathIgnored(
+  discovery: EngineDiscoveryResult | null | undefined,
+): boolean {
+  return discovery?.notes.some((n) => n.includes("untrusted workspace")) ?? false;
+}
 
 /** Return the platform-appropriate pip install command to pre-type (never auto-execute). */
 export function getViceInstallCommand(platform: string = "linux"): string {
@@ -897,17 +953,21 @@ export function getViceInstallCommand(platform: string = "linux"): string {
 export function buildMissingEngineMessage(
   reason: EngineFailureReason | null,
   configuredPythonPath: string = "",
+  untrustedIgnored: boolean = false,
 ): string {
+  const trustSuffix = untrustedIgnored
+    ? " (configured vice.pythonPath is ignored in untrusted workspaces)."
+    : "";
   if (reason === "configured_python_invalid") {
     return `vice: Configured vice.pythonPath ('${configuredPythonPath.trim()}') could not launch vice-core (requires Python 3.11+). Update User settings or clear it to use auto-detection.`;
   }
   if (reason === "python_too_old") {
-    return "vice: Found Python, but Python 3.11+ is required to run vice-core. Install Python 3.11+ or configure vice.pythonPath in User settings.";
+    return `vice: Found Python, but Python 3.11+ is required to run vice-core. Install Python 3.11+ or configure vice.pythonPath in User settings.${trustSuffix}`;
   }
   if (reason === "vice_core_missing") {
-    return "vice: Python 3.11+ was found, but vice-core is not installed and no bundled core is present. Install vice-core or configure vice.pythonPath in User settings.";
+    return `vice: Python 3.11+ was found, but vice-core is not installed and no bundled core is present. Install vice-core or configure vice.pythonPath in User settings.${trustSuffix}`;
   }
-  return "vice: Python 3.11+ or `vice` CLI was not found. Install Python 3.11+ (or `vice-core`) or configure vice.pythonPath in User settings.";
+  return `vice: Python 3.11+ or \`vice\` CLI was not found. Install Python 3.11+ or configure vice.pythonPath in User settings.${trustSuffix}`;
 }
 
 export interface MissingCompilerPrompt {

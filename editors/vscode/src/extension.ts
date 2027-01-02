@@ -5,6 +5,7 @@
 
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { ViceDecorationManager } from "./decorations";
@@ -14,11 +15,13 @@ import {
   DiffResult,
   EngineDiscoveryResult,
   HealthResult,
+  PYTHON_DOWNLOAD_URL,
   RemarksMode,
   ResolvedRpcCommand,
   SourceCostReport,
   buildMissingCompilerPrompt,
   buildMissingEngineMessage,
+  buildSafePythonEnv,
   computeRemarkDecorations,
   computeSourceHeatDecorations,
   discoverRpcEngine,
@@ -28,6 +31,7 @@ import {
   getViceInstallCommand,
   isRemarksMode,
   isSpawnNotFoundError,
+  isUntrustedPythonPathIgnored,
   mapAsmLineToSourceLine,
   mapLanguageIdToFiletype,
   mapSourceLineToAsmLines,
@@ -111,7 +115,13 @@ function isRegularFileNoFollow(filePath: string): boolean {
 
 function isExistingFile(filePath: string): boolean {
   try {
-    return fs.statSync(filePath).isFile();
+    if (!fs.statSync(filePath).isFile()) {
+      return false;
+    }
+    if (process.platform !== "win32") {
+      fs.accessSync(filePath, fs.constants.X_OK);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -132,26 +142,39 @@ function notifyMissingEngine(
   configuredPythonPath: string,
   force = false,
 ): void {
-  const key = `${discovery?.reason ?? "spawn_enoent"}|${configuredPythonPath}`;
+  const reason = discovery?.reason ?? "python_missing";
+  const untrustedIgnored = isUntrustedPythonPathIgnored(discovery);
+  const key = `${reason}|${configuredPythonPath}|${untrustedIgnored ? "1" : "0"}`;
   if (!force && shownEngineMissingKey === key) {
     return;
   }
   shownEngineMissingKey = key;
-  const message = buildMissingEngineMessage(discovery?.reason ?? "python_missing", configuredPythonPath);
-  const installBtn = "Open Terminal with Install Command";
+  const message = buildMissingEngineMessage(reason, configuredPythonPath, untrustedIgnored);
+  const pipBtn = "Open Terminal with Install Command";
+  const pythonBtn = "Install Python 3.11+";
   const configureBtn = "Configure vice.pythonPath";
   const outputBtn = "Show Output";
-  void vscode.window
-    .showErrorMessage(message, installBtn, configureBtn, outputBtn)
-    .then((choice) => {
-      if (choice === installBtn) {
-        openSetupTerminalWithCommand(getViceInstallCommand(process.platform));
-      } else if (choice === configureBtn) {
-        void vscode.commands.executeCommand("workbench.action.openSettings", "@id:vice.pythonPath");
-      } else if (choice === outputBtn) {
-        outputChannel?.show(true);
-      }
-    });
+
+  let buttons: string[];
+  if (reason === "vice_core_missing") {
+    buttons = [pipBtn, configureBtn, outputBtn];
+  } else if (reason === "configured_python_invalid") {
+    buttons = [configureBtn, outputBtn];
+  } else {
+    buttons = [pythonBtn, configureBtn, outputBtn];
+  }
+
+  void vscode.window.showErrorMessage(message, ...buttons).then((choice) => {
+    if (choice === pipBtn) {
+      openSetupTerminalWithCommand(getViceInstallCommand(process.platform));
+    } else if (choice === pythonBtn) {
+      void vscode.env.openExternal(vscode.Uri.parse(PYTHON_DOWNLOAD_URL));
+    } else if (choice === configureBtn) {
+      void vscode.commands.executeCommand("workbench.action.openSettings", "@id:vice.pythonPath");
+    } else if (choice === outputBtn) {
+      outputChannel?.show(true);
+    }
+  });
 }
 
 function notifyMissingCompiler(compilerId: string, filetype: string, rawStderr?: string): void {
@@ -383,6 +406,8 @@ function runEngineDiscovery(): EngineDiscoveryResult {
   const rawGlobal = resolveGlobalPythonPath(inspected, true);
   const isTrusted = vscode.workspace.isTrusted;
   const bundledDir = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform);
+  const safeCwd = bundledDir ?? os.tmpdir();
+  const safeEnv = buildSafePythonEnv(process.env, process.platform);
 
   const discovery = discoverRpcEngine({
     globalPythonPath: rawGlobal,
@@ -394,6 +419,8 @@ function runEngineDiscovery(): EngineDiscoveryResult {
     probe: (command, args) => {
       try {
         const probe = spawnSync(command, args, {
+          cwd: safeCwd,
+          env: safeEnv,
           shell: false,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
@@ -447,15 +474,21 @@ function createRpcClient(): ViceRpcClient {
     if (!discovery.candidate) {
       notifyMissingEngine(discovery, pythonPath);
       throw new EngineUnavailableError(
-        buildMissingEngineMessage(discovery.reason, pythonPath),
+        buildMissingEngineMessage(
+          discovery.reason,
+          pythonPath,
+          isUntrustedPythonPathIgnored(discovery),
+        ),
         discovery,
       );
     }
     cachedRpcCommand = discovery.candidate;
   }
+  const safeCwd = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform) ?? os.tmpdir();
   return new ViceRpcClient({
     command: cachedRpcCommand.command,
     args: cachedRpcCommand.args,
+    cwd: safeCwd,
     env: cachedRpcCommand.env,
     onStderr: (chunk) => {
       outputChannel?.append(chunk);
@@ -470,7 +503,7 @@ function getOrCreateRpc(): ViceRpcClient {
   return rpcClient;
 }
 
-async function restartRpcClient(): Promise<void> {
+function invalidateInFlightRequests(): number {
   const myRestartSeq = ++rpcRestartSeq;
   cachedRpcCommand = null;
   lastDiscoveryResult = null;
@@ -484,6 +517,11 @@ async function restartRpcClient(): Promise<void> {
       pane.gate.latestSeq += 1;
     }
   }
+  return myRestartSeq;
+}
+
+async function restartRpcClient(): Promise<void> {
+  const myRestartSeq = invalidateInFlightRequests();
   const old = rpcClient;
   rpcClient = null;
   if (old) {
@@ -734,9 +772,19 @@ async function compilePane(pane: PaneState): Promise<void> {
     if (err instanceof EngineUnavailableError) {
       notifyMissingEngine(err.discovery, activeGlobalPythonPath);
     } else if (isSpawnNotFoundError(err)) {
+      const dead = rpcClient;
+      rpcClient = null;
+      void dead?.shutdown();
       const prevDiscovery = lastDiscoveryResult;
       cachedRpcCommand = null;
-      notifyMissingEngine(prevDiscovery, activeGlobalPythonPath);
+      lastDiscoveryResult = null;
+      const fallbackReason = activeGlobalPythonPath
+        ? "configured_python_invalid"
+        : (prevDiscovery?.reason ?? "python_missing");
+      notifyMissingEngine(
+        { candidate: null, reason: fallbackReason, notes: prevDiscovery?.notes ?? [] },
+        activeGlobalPythonPath,
+      );
     }
     pane.lastError = message;
     if (pane.lastResult?.ok) {
@@ -1172,13 +1220,14 @@ export function activate(context: vscode.ExtensionContext): void {
       outputChannel?.show(true);
     }),
     vscode.commands.registerCommand(HEALTH_CHECK_COMMAND, async () => {
-      cachedRpcCommand = null;
-      lastDiscoveryResult = null;
-      shownEngineMissingKey = null;
+      const myRestartSeq = invalidateInFlightRequests();
       const old = rpcClient;
       rpcClient = null;
       if (old) {
         await old.shutdown();
+      }
+      if (myRestartSeq !== rpcRestartSeq) {
+        return;
       }
       const cfg = vscode.workspace.getConfiguration("vice");
       const effectivePython = resolveGlobalPythonPath(
@@ -1199,6 +1248,9 @@ export function activate(context: vscode.ExtensionContext): void {
           rpcErr = err instanceof Error ? err.message : String(err);
         }
       }
+      if (myRestartSeq !== rpcRestartSeq) {
+        return;
+      }
       for (const line of formatHealthReport(discovery, health, rpcErr)) {
         outputChannel?.appendLine(line);
       }
@@ -1207,19 +1259,29 @@ export function activate(context: vscode.ExtensionContext): void {
         notifyMissingEngine(discovery, effectivePython, true);
         return;
       }
+      const outputBtn = "Show Output";
       if (rpcErr || !health) {
-        void vscode.window.showErrorMessage(
-          `vice: Health check failed: ${rpcErr ?? "no response"}`,
-          "Show Output",
-        );
+        void vscode.window
+          .showErrorMessage(`vice: Health check failed: ${rpcErr ?? "no response"}`, outputBtn)
+          .then((choice) => {
+            if (choice === outputBtn) {
+              outputChannel?.show(true);
+            }
+          });
         return;
       }
       const avail = health.compilers.filter((c) => c.available).length;
       const total = health.compilers.length;
-      void vscode.window.showInformationMessage(
-        `vice: Healthy — vice-core ${health.version} (${avail}/${total} compilers available).`,
-        "Show Output",
-      );
+      void vscode.window
+        .showInformationMessage(
+          `vice: Healthy — vice-core ${health.version} (${avail}/${total} compilers available).`,
+          outputBtn,
+        )
+        .then((choice) => {
+          if (choice === outputBtn) {
+            outputChannel?.show(true);
+          }
+        });
     }),
     vscode.commands.registerCommand("vice.close", () => {
       for (const timer of debounceTimers.values()) {
