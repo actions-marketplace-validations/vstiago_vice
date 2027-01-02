@@ -1223,11 +1223,11 @@ Returns 0.0 until `vice--crash-backoff-threshold' is reached."
 (defun vice--windows-store-stub-p (path)
   "Return non-nil when PATH points to a Windows Store Python alias stub."
   (and (stringp path)
-       (let ((case-fold-search t)
-             (real (ignore-errors (file-truename path))))
+       (let ((case-fold-search t))
          (or (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" path)
-             (and (stringp real)
-                  (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" real))))))
+             (let ((real (ignore-errors (file-truename path))))
+               (and (stringp real)
+                    (string-match-p "[\\\\/]Microsoft[\\\\/]WindowsApps[\\\\/]" real)))))))
 
 (defun vice--python-candidates ()
   "Return ordered Python command prefixes to probe on the current OS."
