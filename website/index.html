@@ -619,14 +619,14 @@
           <div class="demo-panel" data-panel="vscode">
             <img src="assets/vscode-live-sync.png" alt="vice live side-by-side disassembly, 16-color sync, source cost heatmap, optimization remarks, and offline opcode hover in VS Code" width="1280" height="610" loading="lazy">
             <div class="demo-caption">
-              Run <code>Vice: Open Compiler Output</code> in <a href="editors.html#vscode">VS Code or VSCodium</a> for 16-color bidirectional sync, source cost heatmaps, optimization remarks, CodeLens counts, and offline opcode hover.
+              Run <code>Vice: Open Compiler Output</code> (<code>Ctrl+K V</code>) in <a href="editors.html#vscode">VS Code or VSCodium</a> for bundled-engine live output with 3-tier TextMate highlighting, the Status Bar Action Hub, 0 ms source hover, function CodeLens, unified EOL heat/remark badges, navigation providers, and Build DB switching.
             </div>
           </div>
 
           <div class="demo-panel" data-panel="vscode-compare">
             <img src="assets/vscode-compare.png" alt="vice side-by-side compiler flag comparison with semantic diff markers in VS Code" width="1280" height="490" loading="lazy">
             <div class="demo-caption">
-              Compare compilers or flags inside <a href="editors.html#vscode">VS Code</a> with <code>Vice: Compare Two Compilers / Flags</code> and server-cached label-normalized <code>+</code>/<code>-</code>/<code>~</code> semantic diff markers.
+              Compare compilers or flags inside <a href="editors.html#vscode">VS Code</a> with <code>Vice: Compare Two Compilers / Flags</code> (<code>-O0 vs -O3</code>, <code>-O0 vs -O2</code>, <code>clang vs gcc</code>, <code>Current vs Git HEAD</code>) and server-cached label-normalized <code>+</code>/<code>-</code>/<code>~</code> semantic diff markers.
             </div>
           </div>
 
@@ -682,7 +682,7 @@
           <div class="demo-panel" data-panel="emacs">
             <img src="assets/demo-emacs.gif" alt="Emacs vice-mode live assembly mirror over vice serve JSON-RPC" width="960" height="540" loading="lazy">
             <div class="demo-caption">
-              Use the thin <a href="editors.html#emacs">Emacs client</a> (<code>editors/emacs/vice.el</code>) with <code>M-x vice-open</code> to stream live assembly over <code>vice serve</code> JSON-RPC 2.0.
+              Use the thin <a href="editors.html#emacs">Emacs client</a> (<code>editors/emacs/vice.el</code>) with <code>M-x vice-open</code> (<code>vice-mode</code>, <code>vice-asm-mode</code> <code>font-lock</code>/<code>imenu</code>/<code>outline</code>/<code>xref</code>, <code>eldoc</code>, cursor sync, stale dimming, and Build DB selection) over <code>vice serve</code> JSON-RPC 2.0.
             </div>
           </div>
         </div>
@@ -700,7 +700,7 @@
           <article class="card card-flex">
             <span class="card-tag tag-green">Native Plugin</span>
             <h3>Vim &amp; Neovim</h3>
-            <p>Full-featured Vimscript runtime (Vim 8.2+/9+) plus idiomatic Neovim 0.10+ Lua API with zero <code>+python3</code> builds. Includes CFG jump arrows, MCA heatmaps, <code>:VicePasses</code>, <code>:ViceInspectBin</code>, <code>:ViceProfile</code>, <code>:ViceSize</code>, and <code>nvim-dap</code> / <code>:Termdebug</code> PC sync.</p>
+            <p>Full-featured Vimscript runtime (Vim 8.2+/9+) plus idiomatic Neovim 0.10+ Lua API with zero <code>+python3</code> builds. Includes <code>:ViceOpt</code>, <code>:ViceCompiler</code>, <code>:VicePeek</code>, <code>:ViceBuildDir</code>, <code>:ViceToggleDeadLines</code>, <code>gr</code>/<code>gO</code>, <code>vice#view#cursor_summary()</code>, CFG arrows, MCA heatmaps, <code>:VicePasses</code>, <code>:ViceInspectBin</code>, <code>:ViceProfile</code>, <code>:ViceSize</code>, and <code>nvim-dap</code> / <code>:Termdebug</code> PC sync.</p>
             <div class="card-links">
               <a href="docs.html">Vim Docs</a>
               <a href="#install">Install</a>
@@ -710,7 +710,7 @@
           <article class="card card-flex">
             <span class="card-tag tag-blue">Marketplace &amp; Open VSX</span>
             <h3>VS Code &amp; VSCodium</h3>
-            <p>Official <code>vstiago.vice-vscode</code> extension with zero runtime npm deps: read-only <code>vice://</code> panes, 16-color sync, side-by-side compare diff, offline opcode hover, register/SSA highlights, CodeLens counts, source cost heatmaps, optimization remarks, and Workspace Trust.</p>
+            <p>Official <code>vstiago.vice-vscode</code> extension with zero runtime npm deps and a bundled <code>vice-core</code> engine (Python 3.11+ only): 3-tier TextMate grammars, Status Bar Action Hub, 0 ms source hover, function CodeLens, compare presets incl. Git HEAD, unified EOL badges, <code>vice://</code> navigation providers, Build DB picker, elided-line dimming, and Workspace Trust.</p>
             <div class="card-links">
               <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a>
               <a href="https://open-vsx.org/extension/vstiago/vice-vscode">Open VSX</a>
@@ -721,7 +721,7 @@
           <article class="card card-flex">
             <span class="card-tag tag-purple">Zero-Dep Elisp</span>
             <h3>Emacs (27.1+)</h3>
-            <p>Thin <code>editors/emacs/vice.el</code> client using built-in <code>make-process</code> with no MELPA dependencies: <code>M-x vice-open</code> compiler completion, 16-color dark/light sync overlays, offline opcode lookup, <code>:risky t</code> command safety, and exponential crash backoff.</p>
+            <p>Thin <code>editors/emacs/vice.el</code> client with zero MELPA dependencies: <code>vice-mode</code> &amp; user-bindable <code>vice-command-map</code>, <code>vice-asm-mode</code> (<code>font-lock</code>, <code>imenu</code>, <code>outline</code>, <code>xref</code>), Emacs 27.1+ <code>eldoc</code>, cursor sync, stale dimming, <code>vice-select-build-db</code>, <code>vice-dim-dead-lines</code>, <code>:risky t</code> safety, and crash backoff.</p>
             <div class="card-links">
               <a href="editors.html#emacs">Docs</a>
               <a href="#install">Install</a>
@@ -887,13 +887,14 @@ xmap &lt;leader&gt;vx &lt;Plug&gt;(ViceContext)</code></pre>
         <div class="install-panel" data-install-panel="vscode">
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
-            <pre><code># 1. Install the zero-dep vice-core engine (Python 3.11+)
-pip install vice-core
-
-# 2. Install the extension from VS Code Marketplace or Open VSX
+            <pre><code># Requires Python 3.11+ (the .vsix bundles vice-core; pip install is optional)
 code --install-extension vstiago.vice-vscode
-# VSCodium / Cursor / Windsurf / Theia:
-codium --install-extension vstiago.vice-vscode</code></pre>
+
+# VSCodium / Cursor / Windsurf / Theia (Open VSX):
+codium --install-extension vstiago.vice-vscode
+
+# Optional: install standalone CLI globally
+# pip install vice-core</code></pre>
           </div>
           <div class="code-links">
             <a href="https://marketplace.visualstudio.com/items?itemName=vstiago.vice-vscode">VS Code Marketplace</a>
@@ -906,14 +907,16 @@ codium --install-extension vstiago.vice-vscode</code></pre>
         <div class="install-panel" data-install-panel="emacs">
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
-            <pre><code># 1. Install the zero-dep vice-core engine (Python 3.11+)
+            <pre><code># Install the zero-dep vice-core engine (Python 3.11+; vice CLI or python3 -m vice_core)
 pip install vice-core</code></pre>
           </div>
           <p class="code-note">Add <code>editors/emacs/</code> to your <code>load-path</code> (Emacs 27.1+, zero external ELPA packages):</p>
           <div class="code-wrap">
             <button class="copy-btn" type="button">Copy</button>
             <pre><code>(add-to-list 'load-path "/path/to/vice/editors/emacs")
-(require 'vice)</code></pre>
+(require 'vice)
+;; Optional: bind prefix map (vice-mode-map stays empty by default)
+;; (global-set-key (kbd "C-c v") vice-command-map)</code></pre>
           </div>
           <div class="code-links">
             <a href="editors.html#emacs">Emacs Documentation</a>
@@ -967,11 +970,23 @@ vice mcp --workspace-root .</code></pre>
             <tbody>
               <tr>
                 <td><code>:ViceOpen [compiler] [flags...]</code></td>
-                <td>Open a synchronized assembly/CUDA/MLIR/IR/bytecode pane (auto-routes 20 primary adapters; 8 auxiliary views selected explicitly).</td>
+                <td>Open a synchronized assembly/CUDA/MLIR/IR/bytecode pane (20 auto-routed + 8 auxiliary; <code>K</code>/<code>gd</code>/<code>gD</code>/<code>gr</code>/<code>gO</code> nav inside output panes).</td>
               </tr>
               <tr>
                 <td><code>:ViceCompare [A] vs [B]</code></td>
                 <td>Side-by-side comparison with filetype-aware defaults and semantic <code>+</code>/<code>-</code>/<code>~</code> diff cues.</td>
+              </tr>
+              <tr>
+                <td><code>:ViceOpt [0|1|2|3|s|z|g]</code></td>
+                <td>Rewrite only the optimization flag preserving other flags (cycles <code>0&rarr;1&rarr;2&rarr;3&rarr;s&rarr;z&rarr;0</code> with no arg).</td>
+              </tr>
+              <tr>
+                <td><code>:ViceCompiler [compiler_id]</code></td>
+                <td>Switch the active pane&rsquo;s compiler in-place keeping flags and layout (interactive picker with no arg).</td>
+              </tr>
+              <tr>
+                <td><code>:VicePeek</code></td>
+                <td>Peek mapped assembly/IR (or folded/elided hint) for the current source line in a float/popup without remapping <code>K</code>.</td>
               </tr>
               <tr>
                 <td><code>:ViceToggleJumps</code></td>
@@ -1019,7 +1034,15 @@ vice mcp --workspace-root .</code></pre>
               </tr>
               <tr>
                 <td><code>:ViceSourceHeat</code></td>
-                <td>Source-side cost heatmap (<code>[N insns &middot; Bc &middot; Kc]</code> EOL badges &amp; gutter heat).</td>
+                <td>Source-side cost heatmap (<code>[N insns &middot; Bc &middot; Kc]</code> EOL badges, gutter heat, and <code>vice#view#cursor_summary()</code> statusline helper).</td>
+              </tr>
+              <tr>
+                <td><code>:ViceToggleDeadLines</code></td>
+                <td>Opt-in soft dimming (<code>ViceDeadLine</code>) for source lines with no directly attributed code (possibly folded or elided).</td>
+              </tr>
+              <tr>
+                <td><code>:ViceBuildDir [path|auto]</code></td>
+                <td>Select a workspace <code>compile_commands.json</code> database with explicit confirmation before trusting untrusted DBs.</td>
               </tr>
               <tr>
                 <td><code>:ViceMatrix [--preset NAME] [--discover] [--include-mca|--mca] [compilers/flags...]</code></td>
