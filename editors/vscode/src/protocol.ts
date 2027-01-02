@@ -675,22 +675,42 @@ function isLocalAsmLabel(name: string): boolean {
   if (!name) {
     return true;
   }
-  if (name.startsWith(".L") || name.startsWith(".l") || name.startsWith("$L") || name.startsWith("$l")) {
+  if (
+    name.startsWith(".L") ||
+    name.startsWith(".l") ||
+    name.startsWith("$L") ||
+    name.startsWith("$l") ||
+    name.startsWith("Lfunc_") ||
+    name.startsWith("l_") ||
+    name.startsWith("lC") ||
+    name.startsWith("ltmp") ||
+    name.startsWith("^bb")
+  ) {
     return true;
   }
   if (/^\d+$/.test(name)) {
     return true;
   }
-  if (/^(?:LBB|BB|LC|LPI|Lset)\d/.test(name)) {
+  if (/^(?:LBB|BB|LC|LPI|Lset|Ltmp)\d/.test(name)) {
     return true;
   }
   return false;
 }
 
+function isBraceBlockHeader(line: string): boolean {
+  return (
+    line.startsWith("define ") ||
+    line.startsWith("define\t") ||
+    line.startsWith("func.func ") ||
+    line.startsWith("func.func\t")
+  );
+}
+
 /**
  * Extract a top-level function label name from a line in O(n) time, or `null` if the line
  * is not a top-level function header (ignores local `.L*`, `LBB*`, `.LBB*`, `$L*`, `BB\d*`,
- * numeric `1:`, `LC*`, `LPI*`, `Lset*` labels).
+ * numeric `1:`, `LC*`, `LPI*`, `Lset*`, Mach-O `Ltmp*`/`Lfunc_*`/`l_*`/`lC*`/`ltmp*`,
+ * MLIR `^bb*` labels, and unindented objdump hex offset lines).
  */
 function extractTopLevelFunctionLabel(line: string): string | null {
   if (!line) {
@@ -699,16 +719,21 @@ function extractTopLevelFunctionLabel(line: string): string | null {
   // Objdump format: `0000000000000000 <symbol_name>:`
   const first = line[0];
   if (isDigitChar(first) || (first >= "a" && first <= "f") || (first >= "A" && first <= "F")) {
-    const objMatch = /^[0-9a-fA-F]+[ \t]+<([^>\r\n]+)>:$/.exec(line.trimEnd());
+    const trimmedObj = line.trimEnd();
+    const objMatch = /^[0-9a-fA-F]+[ \t]+<([^>\r\n]+)>:$/.exec(trimmedObj);
     if (objMatch) {
       return isLocalAsmLabel(objMatch[1]) ? null : objMatch[1];
     }
+    // Reject unindented objdump instruction offset lines (e.g. `1a4: mov eax, edi` or `0: 89 f8`).
+    if (/^[0-9][0-9a-fA-F]*:[ \t]+/.test(trimmedObj)) {
+      return null;
+    }
+    if (/^[0-9a-fA-F]+:[ \t]+[0-9a-fA-F]{2}(?:[ \t]|$)/.test(trimmedObj)) {
+      return null;
+    }
   }
   // LLVM IR / MLIR / PTX top-level function headers
-  if (line.startsWith("define ") || line.startsWith("define\t")) {
-    return line;
-  }
-  if (line.startsWith("func.func ") || line.startsWith("func.func\t")) {
+  if (isBraceBlockHeader(line)) {
     return line;
   }
   if (
@@ -765,7 +790,9 @@ function extractTopLevelFunctionLabel(line: string): string | null {
 
 /**
  * Derive enclosing function bounds `[startLine0, endLine0]` directly from assembly/IR lines
- * in O(n) time. Falls back to `[0, lines.length - 1]` when no top-level label is present.
+ * in O(n) time. For brace-delimited LLVM IR / MLIR `define` / `func.func` blocks, ignores
+ * column-0 basic-block labels (`entry:`, `if.then:`, `^bb1:`, etc.) so highlighting covers
+ * the entire function. Falls back to `[0, lines.length - 1]` when no top-level label exists.
  */
 export function inferEnclosingFunctionBounds(
   lines: readonly string[],
@@ -775,28 +802,37 @@ export function inferEnclosingFunctionBounds(
     return { startLine0: 0, endLine0: -1 };
   }
   const clampedCursor = Math.min(Math.max(0, cursorLine), lines.length - 1);
-  let startLine0 = 0;
-  let startHeader = "";
+
+  // First check whether cursor sits inside a brace-delimited LLVM IR / MLIR function block.
   for (let i = clampedCursor; i >= 0; i -= 1) {
-    const label = extractTopLevelFunctionLabel(lines[i]);
-    if (label !== null) {
+    if (i < clampedCursor && lines[i].startsWith("}")) {
+      break;
+    }
+    if (isBraceBlockHeader(lines[i])) {
+      let endLine0 = lines.length - 1;
+      for (let j = Math.max(i + 1, clampedCursor); j < lines.length; j += 1) {
+        if (lines[j].startsWith("}")) {
+          endLine0 = j;
+          break;
+        }
+        if (j > i && isBraceBlockHeader(lines[j])) {
+          endLine0 = j - 1;
+          break;
+        }
+      }
+      return { startLine0: i, endLine0 };
+    }
+  }
+
+  let startLine0 = 0;
+  for (let i = clampedCursor; i >= 0; i -= 1) {
+    if (extractTopLevelFunctionLabel(lines[i]) !== null) {
       startLine0 = i;
-      startHeader = label;
       break;
     }
   }
-  // For LLVM IR / MLIR `define`/`func.func` blocks, stop at the closing `}` at column 0.
-  const isBraceBlock =
-    startHeader.startsWith("define ") ||
-    startHeader.startsWith("define\t") ||
-    startHeader.startsWith("func.func ") ||
-    startHeader.startsWith("func.func\t");
   let endLine0 = lines.length - 1;
   for (let i = clampedCursor + 1; i < lines.length; i += 1) {
-    if (isBraceBlock && lines[i].startsWith("}")) {
-      endLine0 = i;
-      break;
-    }
     if (extractTopLevelFunctionLabel(lines[i]) !== null) {
       endLine0 = i - 1;
       break;
@@ -3775,7 +3811,7 @@ export function composeEolBadges(
     for (const h of hoverList) {
       entry.hover.push(h.trim());
     }
-    if (r.kind in EOL_KIND_RANK && EOL_KIND_RANK[r.kind] > EOL_KIND_RANK[entry.kind]) {
+    if (Object.hasOwn(EOL_KIND_RANK, r.kind) && EOL_KIND_RANK[r.kind] > EOL_KIND_RANK[entry.kind]) {
       entry.kind = r.kind;
     }
   }
@@ -3831,15 +3867,46 @@ export function migrateMapKey<V>(map: Map<string, V>, oldKey: string, newKey: st
   return true;
 }
 
+function canonicalizeWinUriForRemap(value: string): string {
+  const slashes = value.replace(/\\/g, "/");
+  return slashes.replace(/^(file:\/\/\/[a-zA-Z])%3[aA](?=\/|$)/, "$1:");
+}
+
 /**
  * Return the migrated URI string if `uriStr` matches `oldUriStr` or lies within the
  * renamed directory prefix `oldUriStr + "/"`; otherwise return `null`.
+ * On `win32`, normalizes separators, drive-letter `%3A` encoding, and casing while
+ * preserving the destination prefix's casing and enforcing segment boundaries.
  */
 export function remapRenamedUri(
   uriStr: string,
   oldUriStr: string,
   newUriStr: string,
+  platform = "linux",
 ): string | null {
+  if (!uriStr || !oldUriStr || !newUriStr) {
+    return null;
+  }
+  if (platform === "win32") {
+    const canonUri = canonicalizeWinUriForRemap(uriStr);
+    const canonOld = canonicalizeWinUriForRemap(oldUriStr);
+    const canonNew = canonicalizeWinUriForRemap(newUriStr);
+    const cmpUri = canonUri.toLowerCase();
+    const cmpOld = canonOld.toLowerCase();
+    const cmpNew = canonNew.toLowerCase();
+    if (cmpOld === cmpNew) {
+      return null;
+    }
+    if (cmpUri === cmpOld) {
+      return newUriStr;
+    }
+    const cmpPrefix = cmpOld.endsWith("/") ? cmpOld : `${cmpOld}/`;
+    if (cmpUri.startsWith(cmpPrefix)) {
+      const baseNew = canonNew.endsWith("/") ? canonNew.slice(0, -1) : canonNew;
+      return `${baseNew}${canonUri.slice(cmpPrefix.length - 1)}`;
+    }
+    return null;
+  }
   if (oldUriStr === newUriStr) {
     return null;
   }
@@ -3950,13 +4017,16 @@ export function parsePersistedPanes(
   const seen = new Set<string>();
   const out: PersistedPaneEntry[] = [];
   for (const item of raw) {
-    if (!item || typeof item !== "object") {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
       continue;
     }
     const obj = item as Record<string, unknown>;
-    const asmUriStr = typeof obj.asmUriStr === "string" ? obj.asmUriStr.trim() : "";
-    const sourceUriStr = typeof obj.sourceUriStr === "string" ? obj.sourceUriStr.trim() : "";
-    const compilerId = typeof obj.compilerId === "string" ? obj.compilerId.trim() : "";
+    const rawAsm = Object.hasOwn(obj, "asmUriStr") ? obj.asmUriStr : undefined;
+    const rawSrc = Object.hasOwn(obj, "sourceUriStr") ? obj.sourceUriStr : undefined;
+    const rawComp = Object.hasOwn(obj, "compilerId") ? obj.compilerId : undefined;
+    const asmUriStr = typeof rawAsm === "string" ? rawAsm.trim() : "";
+    const sourceUriStr = typeof rawSrc === "string" ? rawSrc.trim() : "";
+    const compilerId = typeof rawComp === "string" ? rawComp.trim() : "";
     if (
       !asmUriStr ||
       !sourceUriStr ||
@@ -3980,12 +4050,13 @@ export function parsePersistedPanes(
       continue;
     }
     const extraArgs: string[] = [];
-    if (Array.isArray(obj.extraArgs)) {
-      for (const arg of obj.extraArgs) {
+    const rawArgs = Object.hasOwn(obj, "extraArgs") ? obj.extraArgs : undefined;
+    if (Array.isArray(rawArgs)) {
+      for (const arg of rawArgs) {
         if (
           typeof arg === "string" &&
           arg.length <= MAX_PERSISTED_ARG_LENGTH &&
-          !arg.includes("\x00")
+          !hasControlChars(arg)
         ) {
           extraArgs.push(arg);
           if (extraArgs.length >= MAX_PERSISTED_ARGS) {
@@ -3994,12 +4065,13 @@ export function parsePersistedPanes(
         }
       }
     }
+    const rawLang = Object.hasOwn(obj, "languageId") ? obj.languageId : undefined;
     const languageId =
-      typeof obj.languageId === "string" &&
-      obj.languageId.trim().length > 0 &&
-      obj.languageId.length <= 64 &&
-      !hasControlChars(obj.languageId)
-        ? obj.languageId.trim()
+      typeof rawLang === "string" &&
+      rawLang.trim().length > 0 &&
+      rawLang.length <= 64 &&
+      !hasControlChars(rawLang)
+        ? rawLang.trim()
         : undefined;
     seen.add(asmUriStr);
     out.push({
