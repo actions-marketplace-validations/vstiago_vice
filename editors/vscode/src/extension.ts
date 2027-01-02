@@ -647,13 +647,16 @@ function reapplyVisibleDecorations(): void {
   }
 }
 
-function runEngineDiscovery(): EngineDiscoveryResult {
+function runEngineDiscovery(bundledDir?: string | null): EngineDiscoveryResult {
   const cfg = vscode.workspace.getConfiguration("vice");
   const inspected = cfg.inspect<string>("pythonPath");
   const rawGlobal = resolveGlobalPythonPath(inspected, true);
   const isTrusted = vscode.workspace.isTrusted;
-  const bundledDir = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform);
-  const safeCwd = bundledDir ?? os.tmpdir();
+  const resolvedBundledDir =
+    bundledDir !== undefined
+      ? bundledDir
+      : findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform);
+  const safeCwd = resolvedBundledDir ?? os.tmpdir();
   const safeEnv = buildSafePythonEnv(process.env, process.platform);
 
   const discovery = discoverRpcEngine({
@@ -661,7 +664,7 @@ function runEngineDiscovery(): EngineDiscoveryResult {
     workspaceTrusted: isTrusted,
     platform: process.platform,
     baseEnv: process.env,
-    bundledDir,
+    bundledDir: resolvedBundledDir,
     resolveOnPath: (cmd) => resolveExecutableOnPath(cmd, process.env, process.platform, isExistingFile),
     probe: (command, args) => {
       try {
@@ -716,8 +719,9 @@ function createRpcClient(): ViceRpcClient {
   }
   activeGlobalPythonPath = pythonPath;
   activeWorkspaceTrusted = isTrusted;
+  const bundledDir = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform);
   if (!cachedRpcCommand) {
-    const discovery = runEngineDiscovery();
+    const discovery = runEngineDiscovery(bundledDir);
     if (!discovery.candidate) {
       notifyMissingEngine(discovery, pythonPath);
       throw new EngineUnavailableError(
@@ -731,7 +735,7 @@ function createRpcClient(): ViceRpcClient {
     }
     cachedRpcCommand = discovery.candidate;
   }
-  const safeCwd = findBundledCoreDir(extensionPath, isRegularFileNoFollow, process.platform) ?? os.tmpdir();
+  const safeCwd = bundledDir ?? os.tmpdir();
   return new ViceRpcClient({
     command: cachedRpcCommand.command,
     args: cachedRpcCommand.args,
@@ -896,6 +900,11 @@ function migrateSourceSession(oldKey: string, newUri: vscode.Uri): boolean {
   }
 
   const oldUri = panes[0].sourceUri;
+  for (const ed of vscode.window.visibleTextEditors) {
+    if (ed.document.uri.toString() === oldKey) {
+      decorations?.clearEditor(ed);
+    }
+  }
   migrateMapKey(panesBySourceUri, oldKey, newKey);
   migrateMapKey(lastSourceCostByUri, oldKey, newKey);
   migrateMapKey(sourceCostSeqByUri, oldKey, newKey);
@@ -941,7 +950,9 @@ function migrateSourceSession(oldKey: string, newUri: vscode.Uri): boolean {
   }
   renderEolBadges(newKey);
   for (const pane of panes) {
-    if (!pane.gitRef) {
+    if (pane.gitRef) {
+      pane.gate.latestSeq += 1;
+    } else {
       void compilePane(pane);
     }
   }
@@ -1899,12 +1910,13 @@ async function refreshGitSnapshotPane(pane: PaneState, doc: vscode.TextDocument)
     return;
   }
   applyGitSnapshotToPane(pane, ref, snap);
+  const appliedRef = pane.gitRef;
   decorations?.applyStaleDim(findVisibleEditor(asmKey), false);
   await applyOutputLanguage(pane.asmUri, pane.compilerId);
   if (
     panesByAsmUri.get(asmKey) !== pane ||
     requestSeq !== pane.gate.latestSeq ||
-    pane.gitRef !== ref
+    pane.gitRef !== appliedRef
   ) {
     return;
   }
@@ -2945,6 +2957,9 @@ export function activate(context: vscode.ExtensionContext): void {
         applyGitSnapshotToPane(snapPane, "HEAD", snap);
         await vscode.workspace.openTextDocument(asmUri);
         if (!isCurrentCompare() || panesByAsmUri.get(asmKey) !== snapPane) {
+          if (panesByAsmUri.get(asmKey) === snapPane) {
+            closeAsmPane(asmKey);
+          }
           return;
         }
         const styledDoc = await applyOutputLanguage(asmUri, snapCompiler);
@@ -2954,6 +2969,9 @@ export function activate(context: vscode.ExtensionContext): void {
           !styledDoc ||
           styledDoc.isClosed
         ) {
+          if (panesByAsmUri.get(asmKey) === snapPane) {
+            closeAsmPane(asmKey);
+          }
           return;
         }
         await vscode.window.showTextDocument(styledDoc, {
@@ -2962,6 +2980,9 @@ export function activate(context: vscode.ExtensionContext): void {
           preview: false,
         });
         if (!isCurrentCompare() || panesByAsmUri.get(asmKey) !== snapPane) {
+          if (panesByAsmUri.get(asmKey) === snapPane) {
+            closeAsmPane(asmKey);
+          }
           return;
         }
         await refreshCompareDiff(doc.uri);

@@ -359,6 +359,8 @@ test("recovery helpers format platform install commands, prompts, ENOENT detecti
   assert.match(buildMissingEngineMessage("python_missing"), /Python 3\.11\+/);
   assert.match(buildMissingEngineMessage("python_missing", "", true), /untrusted workspaces/);
   assert.match(buildMissingEngineMessage("vice_core_missing", "", true), /untrusted workspaces/);
+  assert.doesNotMatch(buildMissingEngineMessage("python_missing", "", true), /\.\s*\(/);
+  assert.doesNotMatch(buildMissingEngineMessage("vice_core_missing"), /\.\./);
 
   const p1 = buildMissingCompilerPrompt("auto", "rust", "No available compiler for 'rust'");
   assert.equal(p1.key, "auto|rust");
@@ -374,7 +376,7 @@ test("recovery helpers format platform install commands, prompts, ENOENT detecti
     {
       candidate: {
         command: "python3",
-        args: ["-m", "vice_core", "serve"],
+        args: ["-P", "-m", "vice_core", "serve"],
         env: { PYTHONPATH: "/ext/bundled" },
         source: "system-python+bundled",
         pythonVersion: "3.12",
