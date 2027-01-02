@@ -6,13 +6,19 @@ A thin, zero-runtime-dependency VS Code client for [`vice`](https://vstiago.gith
 
 ## Prerequisites
 
-Install `vice-core` (Python 3.11+, zero runtime dependencies):
+Requires **Python 3.11+** (or `vice` installed on `PATH`). The published `.vsix` bundles the zero-dependency `vice_core` engine, so `pip install vice-core` is optional:
 
 ```bash
+# Optional: install CLI globally (also works without pip using the bundled core)
 pip install vice-core
 ```
 
-If `vice.pythonPath` is unset, the extension tries `vice` on `PATH` and then platform-ordered `python3` / `python` interpreters (`python` first on Windows, `python3` first on POSIX), logging worker diagnostics to the **`vice`** Output channel.
+Discovery order when `vice.pythonPath` is configured or unset:
+1. User/application `vice.pythonPath` (`"scope": "application"` — ignored in workspace settings and untrusted workspaces).
+2. `vice` on `PATH`.
+3. System Python 3.11+ (`py -3`, `python`, `python3` on Windows; `python3`, `python` on POSIX — skipping Windows Store `WindowsApps` alias stubs) running the bundled `vice_core` via `PYTHONPATH`.
+
+If Python 3.11+ or a compiler for the current language is missing, `vice` shows an actionable notification with options to open a setup terminal (pre-typed command only — never auto-executed), open `vice.pythonPath` User settings, run **`Vice: Check Health`**, or open the **`vice`** Output channel.
 
 > **`vice.pythonPath` & Remote SSH / WSL**: `vice.pythonPath` uses `"scope": "application"` so untrusted repositories cannot redirect the worker executable through workspace settings. On Remote SSH or WSL, either put `vice` / `python3` on the remote host's `PATH` (recommended) or configure `vice.pythonPath` in your User/Application settings instead of `.vscode/settings.json`.
 
