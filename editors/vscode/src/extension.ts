@@ -134,7 +134,7 @@ interface CachedSourceCostEntry {
   paneId: string;
   result: CompilationResult;
   report: SourceCostReport;
-  hasSourceText: boolean;
+  attemptedSourceText: boolean;
 }
 
 interface CachedPaneSymbolsEntry {
@@ -429,24 +429,24 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
     cached &&
     cached.paneId === okPane.paneId &&
     cached.result === targetResult &&
-    (!needSourceText || cached.hasSourceText)
+    (!needSourceText || cached.attemptedSourceText)
       ? cached.report
       : undefined;
-  let usedSourceText = cached?.hasSourceText ?? false;
+  let attemptedSourceText = cached?.attemptedSourceText ?? false;
   if (fetchFresh || !report) {
     const reqParams: Record<string, unknown> = {
       pane_id: okPane.paneId,
       file_id: 0,
     };
-    usedSourceText = false;
+    attemptedSourceText = false;
     if (needSourceText) {
       const srcDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
       if (srcDoc && !srcDoc.isClosed) {
+        attemptedSourceText = true;
         const text = srcDoc.getText();
         if (utf8ByteLengthWithinLimit(text).ok) {
           reqParams.source_text = text;
           reqParams.language = mapLanguageIdToFiletype(srcDoc.languageId, srcDoc.fileName);
-          usedSourceText = true;
         }
       }
     }
@@ -465,7 +465,7 @@ async function refreshSourceHeat(sourceUri: vscode.Uri, fetchFresh = true): Prom
         paneId: okPane.paneId,
         result: targetResult,
         report,
-        hasSourceText: usedSourceText,
+        attemptedSourceText,
       });
     } catch {
       if (sourceCostSeqByUri.get(key) === seq) {
@@ -1191,6 +1191,8 @@ function closeAsmPane(uriStr: string): void {
   applyPaneHighlights(remaining[0], true);
   if (closedPrimary) {
     lastSourceCostByUri.delete(srcKey);
+    lastDeadLinesByUri.delete(srcKey);
+    decorations?.applyDeadLines(findVisibleEditor(srcKey), []);
     paneSymbolsBySourceUri.delete(srcKey);
     paneSymbolsSeqBySourceUri.set(srcKey, (paneSymbolsSeqBySourceUri.get(srcKey) ?? 0) + 1);
     codeLensProvider?.setSymbols(pane.sourceUri, null);
@@ -2394,6 +2396,9 @@ async function openActionHub(): Promise<void> {
       await promptAndSetFlags([targetPane]);
       return;
     case "selectBuildDb": {
+      if (panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane) {
+        return;
+      }
       if (!srcDoc || srcDoc.isUntitled || !srcDoc.fileName) {
         void vscode.window.showWarningMessage("vice: Save the file before selecting a build DB.");
         return;
@@ -2413,6 +2418,15 @@ async function openActionHub(): Promise<void> {
         );
         return;
       }
+      if (panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane) {
+        return;
+      }
+      const dbErrorByPath = new Map<string, string>();
+      for (const db of dbs) {
+        if (db.error.trim()) {
+          dbErrorByPath.set(db.path, db.error.trim());
+        }
+      }
       const dbPicks = buildCompileDbQuickPickItems(dbs, targetPane.compileDbPath).map((item) => ({
         label: item.label,
         description: item.description,
@@ -2420,6 +2434,7 @@ async function openActionHub(): Promise<void> {
         entryKind: item.kind,
         dbPath: item.dbPath,
         trusted: item.trusted,
+        error: item.dbPath ? (dbErrorByPath.get(item.dbPath) ?? "") : "",
       }));
       const dbChosen = await vscode.window.showQuickPick(dbPicks, {
         title: `vice: Select Build DB — ${fileLabel}`,
@@ -2437,13 +2452,22 @@ async function openActionHub(): Promise<void> {
         return;
       }
       if (!dbChosen.trusted) {
+        if (dbChosen.error) {
+          void vscode.window.showWarningMessage(
+            `vice: Cannot trust '${dbChosen.dbPath}' (error: ${dbChosen.error}).`,
+          );
+          return;
+        }
         const confirm = await vscode.window.showWarningMessage(
           `Trust and use '${dbChosen.dbPath}'? Only trust compile_commands.json files from projects you control.`,
           { modal: true },
           "Trust & Use",
           "Cancel",
         );
-        if (confirm !== "Trust & Use") {
+        if (
+          confirm !== "Trust & Use" ||
+          panesByAsmUri.get(targetPane.asmUri.toString()) !== targetPane
+        ) {
           return;
         }
         const trustedOk = await trustFilePath(dbChosen.dbPath);
