@@ -3519,9 +3519,9 @@ ViceBuildDir auto
 call s:wait('empty(s:pane.compile_db_path)', 3000)
 let s:res.after_auto_db_path = s:pane.compile_db_path
 
-" Untrusted DB with confirm() returning No (2) must NOT invoke trust RPC.
+" Untrusted DB with input() returning 'n' must NOT invoke trust RPC.
 let s:untrusted_entry = {'path': '/repo/build-dbg/compile_commands.json', 'rel_path': 'build-dbg/compile_commands.json', 'trusted': 0}
-" Feed 'n' + CR to decline the confirm() prompt cleanly in headless mode.
+" Feed 'n' + CR to decline the y/N input() prompt cleanly in headless mode.
 call feedkeys("n\r", "t")
 let s:res.untrusted_cancelled = vice#core#_on_build_db_picked(s:src, s:pid, s:untrusted_entry)
 let s:lt = {}
@@ -3529,7 +3529,15 @@ call vice#rpc#request('last_trust', {}, {err, r -> extend(s:lt, type(r) == v:t_d
 call s:wait('!empty(s:lt)', 3000)
 let s:res.trust_count_after_cancel = get(s:lt, 'count', -1)
 
-" Untrusted DB with confirm() returning Yes (1) calls trust RPC with exact unmodified path.
+" Untrusted DB carrying error string must refuse prompting and NOT invoke trust RPC.
+let s:broken_entry = {'path': '/repo/build-bad/compile_commands.json', 'rel_path': 'build-bad/compile_commands.json', 'trusted': 0, 'error': 'unreadable'}
+let s:res.broken_rejected = vice#core#_on_build_db_picked(s:src, s:pid, s:broken_entry)
+let s:lt = {}
+call vice#rpc#request('last_trust', {}, {err, r -> extend(s:lt, type(r) == v:t_dict ? r : {})})
+call s:wait('!empty(s:lt)', 3000)
+let s:res.trust_count_after_broken = get(s:lt, 'count', -1)
+
+" Untrusted DB with input() returning 'y' calls trust RPC with exact unmodified path.
 call feedkeys("y\r", "t")
 let s:res.untrusted_confirmed = vice#core#_on_build_db_picked(s:src, s:pid, s:untrusted_entry)
 call s:wait('s:pane.compile_db_path ==# "/repo/build-dbg/compile_commands.json"', 3000)
@@ -3539,18 +3547,35 @@ call s:wait('!empty(s:lt)', 3000)
 let s:res.trust_path_after_confirm = get(s:lt, 'path', '')
 let s:res.trust_count_after_confirm = get(s:lt, 'count', -1)
 
-" Dead-line dimming: toggle ON renders elided lines [2, 4]; toggle OFF & close clear cleanly.
-function! s:dead_count(bufnr) abort
+" Dead-line dimming: toggle ON renders elided lines [2, 4] with proper priority; toggle OFF & close clear cleanly.
+function! s:dead_info(bufnr) abort
   if has('nvim')
-    return len(nvim_buf_get_extmarks(a:bufnr, nvim_create_namespace('vice_dead_lines'), 0, -1, {}))
+    let l:marks = nvim_buf_get_extmarks(a:bufnr, nvim_create_namespace('vice_dead_lines'), 0, -1, {'details': v:true})
+    let l:prio = empty(l:marks) ? 0 : get(l:marks[0][3], 'priority', 0)
+    return {'count': len(l:marks), 'priority': l:prio}
   endif
-  return len(sign_getplaced(a:bufnr, {'group': 'vice_dead_lines'})[0].signs)
+  let l:wins = win_findbuf(a:bufnr)
+  let l:total = 0
+  let l:prio = 0
+  for l:wid in l:wins
+    for l:m in getmatches(l:wid)
+      if get(l:m, 'group', '') ==# 'ViceDeadLine'
+        let l:prio = get(l:m, 'priority', 0)
+        let l:i = 1
+        while has_key(l:m, 'pos' . l:i)
+          let l:total += 1
+          let l:i += 1
+        endwhile
+      endif
+    endfor
+  endfor
+  return {'count': l:total, 'priority': l:prio}
 endfunction
 
-let s:res.dead_count_initial = s:dead_count(s:src)
+let s:res.dead_info_initial = s:dead_info(s:src)
 ViceToggleDeadLines
-call s:wait('s:dead_count(s:src) == 2', 5000)
-let s:res.dead_count_on = s:dead_count(s:src)
+call s:wait('s:dead_info(s:src).count == 2', 5000)
+let s:res.dead_info_on = s:dead_info(s:src)
 let s:res.dead_flag_on = g:vice_dim_dead_lines
 let s:lsc = {}
 call vice#rpc#request('last_source_cost', {}, {err, r -> extend(s:lsc, type(r) == v:t_dict ? r : {})})
@@ -3558,15 +3583,15 @@ call s:wait('!empty(s:lsc)', 3000)
 let s:res.source_cost_sent_text = has_key(s:lsc, 'source_text')
 
 ViceToggleDeadLines
-call s:wait('s:dead_count(s:src) == 0', 5000)
-let s:res.dead_count_off = s:dead_count(s:src)
+call s:wait('s:dead_info(s:src).count == 0', 5000)
+let s:res.dead_info_off = s:dead_info(s:src)
 let s:res.dead_flag_off = g:vice_dim_dead_lines
 
 " Re-enable and verify :ViceClose cleans up.
 ViceToggleDeadLines
-call s:wait('s:dead_count(s:src) == 2', 5000)
+call s:wait('s:dead_info(s:src).count == 2', 5000)
 ViceClose
-let s:res.dead_count_closed = s:dead_count(s:src)
+let s:res.dead_info_closed = s:dead_info(s:src)
 
 call writefile([json_encode(s:res)], $VICE_TEST_OUT)
 qa!
@@ -3596,11 +3621,15 @@ qa!
     assert res["after_auto_db_path"] == "", res
     assert res["untrusted_cancelled"] == 0, res
     assert res["trust_count_after_cancel"] == 0, res
+    assert res["broken_rejected"] == 0, res
+    assert res["trust_count_after_broken"] == 0, res
     assert res["untrusted_confirmed"] == 1, res
     assert res["trust_count_after_confirm"] == 1, res
     assert res["trust_path_after_confirm"] == "/repo/build-dbg/compile_commands.json", res
-    assert res["dead_count_initial"] == 0, res
-    assert res["dead_count_on"] == 2 and res["dead_flag_on"] == 1, res
+    assert res["dead_info_initial"]["count"] == 0, res  # type: ignore[index]
+    assert res["dead_info_on"]["count"] == 2 and res["dead_flag_on"] == 1, res  # type: ignore[index]
+    min_prio = 150 if editor == "nvim" else 50
+    assert res["dead_info_on"]["priority"] >= min_prio, res  # type: ignore[index]
     assert res["source_cost_sent_text"], res
-    assert res["dead_count_off"] == 0 and res["dead_flag_off"] == 0, res
-    assert res["dead_count_closed"] == 0, res
+    assert res["dead_info_off"]["count"] == 0 and res["dead_flag_off"] == 0, res  # type: ignore[index]
+    assert res["dead_info_closed"]["count"] == 0, res  # type: ignore[index]
