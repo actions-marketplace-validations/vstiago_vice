@@ -1212,12 +1212,16 @@ function! vice#core#_on_build_db_picked(src_bufnr, pane_id, entry) abort
   endif
   let l:exact_path = get(a:entry, 'path', '')
   if empty(l:exact_path)
-    call s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, '')
+    if s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, '') <= 0
+      return 0
+    endif
     call vice#compat#notify('Build DB reset to Auto (default).', 'info')
     return 1
   endif
   if get(a:entry, 'trusted', 0)
-    call s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, l:exact_path)
+    if s:apply_build_db_to_panes(a:src_bufnr, a:pane_id, l:exact_path) <= 0
+      return 0
+    endif
     call vice#compat#notify('Using build DB: ' . get(a:entry, 'rel_path', l:exact_path), 'info')
     return 1
   endif
